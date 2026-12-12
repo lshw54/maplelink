@@ -145,14 +145,20 @@ pub async fn open_client_manager_window(app: tauri::AppHandle) -> Result<(), Err
 /// `game_download::fetch_product_info_learning`).
 #[tauri::command]
 pub async fn client_load_manifest(
+    vpn: Option<bool>,
     jobs: tauri::State<'_, ClientJobs>,
     app: tauri::AppHandle,
 ) -> Result<ClientManifest, ErrorDto> {
     let handle = app.clone();
-    let manifest = client_manager::fetch_manifest(&app_data_dir(&app)?, move |attempt| {
-        let _ = handle.emit(MANIFEST_ATTEMPT_EVENT, attempt);
-    })
-    .await
+    let dir = app_data_dir(&app)?;
+    let manifest = if vpn.unwrap_or(false) {
+        vpn::manifest(&app, dir).await
+    } else {
+        client_manager::fetch_manifest(&dir, move |attempt| {
+            let _ = handle.emit(MANIFEST_ATTEMPT_EVENT, attempt);
+        })
+        .await
+    }
     .map_err(net("CLIENT_MANIFEST_FAILED"))?;
     let shared = Arc::new(manifest.clone());
     *jobs.manifest.write().await = Some(shared);
@@ -214,11 +220,26 @@ pub async fn client_download(
     dir: String,
     paths: Vec<String>,
     concurrency: Option<usize>,
+    preload: Option<bool>,
+    vpn: Option<bool>,
     app: tauri::AppHandle,
     jobs: tauri::State<'_, ClientJobs>,
 ) -> Result<DownloadReport, ErrorDto> {
     let manifest = manifest_of(&jobs).await?;
     let guard = jobs.start()?;
+    if vpn.unwrap_or(false) {
+        return vpn::download(
+            app,
+            dir,
+            manifest,
+            paths,
+            concurrency.unwrap_or(0),
+            preload.unwrap_or(false),
+            guard.cancel.clone(),
+        )
+        .await
+        .map_err(net("CLIENT_DOWNLOAD_FAILED"));
+    }
     let progress = Arc::new(DownloadProgress::default());
 
     // Report while the transfer runs; a single 186 MB file would otherwise be
@@ -246,23 +267,27 @@ pub async fn client_download(
         "client download route: proxy={:?}",
         crate::services::system_proxy::SystemProxy::read().describe()
     );
-    let report = client_manager::download(
-        PathBuf::from(&dir),
-        manifest,
-        paths,
-        at_once,
-        guard.cancel.clone(),
-        progress.clone(),
-        {
-            let handle = app.clone();
-            move |e| {
-                if let Err(e) = handle.emit(DOWNLOAD_FILE_EVENT, e) {
-                    tracing::warn!("client download: file emit failed: {e}");
+    let report = if preload.unwrap_or(false) {
+        client_manager::preload::download(&manifest, guard.cancel.clone(), progress.clone()).await
+    } else {
+        client_manager::download(
+            PathBuf::from(&dir),
+            manifest,
+            paths,
+            at_once,
+            guard.cancel.clone(),
+            progress.clone(),
+            {
+                let handle = app.clone();
+                move |e| {
+                    if let Err(e) = handle.emit(DOWNLOAD_FILE_EVENT, e) {
+                        tracing::warn!("client download: file emit failed: {e}");
+                    }
                 }
-            }
-        },
-    )
-    .await
+            },
+        )
+        .await
+    }
     .map_err(|e| err("CLIENT_DOWNLOAD_FAILED", e, ErrorCategory::Network));
 
     ticker.abort();
@@ -444,4 +469,57 @@ pub async fn pref_get(key: String, app: tauri::AppHandle) -> Result<Option<Strin
 pub async fn pref_set(key: String, value: String, app: tauri::AppHandle) -> Result<(), ErrorDto> {
     crate::services::prefs::set(&app_data_dir(&app)?, &key, &value)
         .map_err(|e| err("SYS_PREF_SAVE_FAILED", e, ErrorCategory::FileSystem))
+}
+
+pub(crate) mod vpn;
+
+#[tauri::command]
+pub async fn client_reset_network(
+    window: tauri::WebviewWindow,
+    jobs: tauri::State<'_, ClientJobs>,
+) -> Result<(), String> {
+    if window.label() != CLIENT_WINDOW_LABEL {
+        return Err("Unavailable in this window".into());
+    }
+    let _guard = jobs.start().map_err(|e| e.message)?;
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            if !crate::is_elevated() {
+                return Err(std::io::Error::other("Restart MapleLink as administrator"));
+            }
+            let system = std::path::PathBuf::from(
+                std::env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?,
+            )
+            .join("System32");
+            let mut failed = Vec::new();
+            for (exe, args) in [
+                ("ipconfig.exe", &["/release"][..]),
+                ("ipconfig.exe", &["/flushdns"]),
+                ("ipconfig.exe", &["/renew"]),
+                ("netsh.exe", &["int", "ip", "reset"]),
+                ("netsh.exe", &["winsock", "reset"]),
+            ] {
+                if !std::process::Command::new(system.join(exe))
+                    .args(args)
+                    .creation_flags(0x08000000)
+                    .status()
+                    .is_ok_and(|s| s.success())
+                {
+                    failed.push(format!("{exe} {}", args.join(" ")))
+                }
+            }
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(failed.join(", ")))
+            }
+        }
+        #[cfg(not(windows))]
+        Err(std::io::ErrorKind::Unsupported.into())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
