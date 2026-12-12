@@ -665,7 +665,7 @@
   "client.auto_check_yes": "好，自动检查",
   "client.auto_check_no": "不用，我自己点",
   "client.launch_after_update": "更新后自动启动游戏",
-  "client.launch_after_update_hint": "更新或修复完成后会完整检查文件，通过后以免登录方式启动。预下载不会启动游戏。",
+  "client.launch_after_update_hint": "本次检查发现的文件全部修复成功后，立即免登录启动游戏。部分修复或预下载不会启动。",
   "client.launch_mismatch": "已完成更新。游戏路径与启动器设置不同，已跳过自动启动。",
   "client.launch_failed": "更新已完成，但无法启动游戏。{{reason}}",
   "client.auto_check_toggle": "自动检查",

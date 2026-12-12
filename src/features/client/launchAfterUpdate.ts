@@ -1,26 +1,25 @@
 import type { ClientDownloadReportDto, ClientScanReportDto } from "../../lib/types";
 
-export async function launchAfterUpdate(
+// The backend verifies each downloaded or rebuilt file before counting it as written.
+export function shouldLaunchAfterUpdate(
+  scan: ClientScanReportDto,
+  paths: readonly string[],
   result: ClientDownloadReportDto,
-  verify: () => Promise<ClientScanReportDto | null>,
-  launch: () => Promise<number>,
-) {
+): boolean {
   if (
-    result.cancelled ||
-    result.requested === 0 ||
-    result.written !== result.requested ||
-    result.failures.length
-  )
-    return;
-  // A successful batch may only cover a subset of the original issues.
-  const scan = await verify();
-  if (
-    !scan ||
     scan.cancelled ||
-    scan.issueCount !== 0 ||
-    scan.totalFiles === 0 ||
-    scan.okFiles !== scan.totalFiles
+    scan.issueCount === 0 ||
+    scan.files.length !== scan.totalFiles ||
+    result.cancelled ||
+    result.failures.length > 0 ||
+    result.requested !== scan.issueCount ||
+    result.written !== result.requested
   )
-    return;
-  await launch();
+    return false;
+
+  const selected = new Set(paths);
+  return (
+    selected.size === scan.issueCount &&
+    scan.files.every((file) => file.kind === null || selected.has(file.path))
+  );
 }

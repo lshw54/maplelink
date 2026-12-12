@@ -665,7 +665,7 @@
   "client.auto_check_yes": "Yes, check automatically",
   "client.auto_check_no": "No, I'll press it",
   "client.launch_after_update": "Launch after update",
-  "client.launch_after_update_hint": "Verify all files after an update or repair, then launch without signing in. Pre-downloads will not launch the game.",
+  "client.launch_after_update_hint": "Launch without signing in as soon as all files flagged by the scan are repaired. Partial repairs and pre-downloads do not launch the game.",
   "client.launch_mismatch": "Update complete. Auto-launch skipped because the configured game path points to another installation.",
   "client.launch_failed": "Update complete. Could not launch the game. {{reason}}",
   "client.auto_check_toggle": "Auto check",

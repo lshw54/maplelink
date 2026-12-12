@@ -1,4 +1,4 @@
-import { launchAfterUpdate } from "./launchAfterUpdate";
+import { shouldLaunchAfterUpdate } from "./launchAfterUpdate";
 import { loadManifest } from "./loadManifest";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -628,7 +628,7 @@ export function ClientManagerApp() {
   }, [scanInto, requestManifest]);
 
   const downloadInto = useCallback(
-    async (target: string, paths: string[]) => {
+    async (target: string, paths: string[], scan: ClientScanReportDto) => {
       setError(null);
       setPaused(false);
       setRate(0);
@@ -647,12 +647,8 @@ export function ClientManagerApp() {
         const r = await commands.clientDownload(target, paths, concurrency, vpn);
         setOutcome(r);
         setPhase("done");
-        if (launchOnUpdate) {
-          await launchAfterUpdate(
-            r,
-            () => scanInto(target, "full"),
-            () => commands.launchGameDirect(target),
-          ).catch((e: unknown) => {
+        if (launchOnUpdate && shouldLaunchAfterUpdate(scan, paths, r)) {
+          await commands.launchGameDirect(target).catch((e: unknown) => {
             const mismatch =
               typeof e === "object" &&
               e !== null &&
@@ -679,7 +675,7 @@ export function ClientManagerApp() {
         setInFlight(new Map());
       }
     },
-    [concurrency, vpn, launchOnUpdate, scanInto, t],
+    [concurrency, vpn, launchOnUpdate, t],
   );
 
   /**
@@ -726,8 +722,8 @@ export function ClientManagerApp() {
   }, [dir, extraSelected, t]);
 
   const runDownload = useCallback(
-    () => downloadInto(dir, [...selected]),
-    [downloadInto, dir, selected],
+    () => report && downloadInto(dir, [...selected], report),
+    [downloadInto, dir, selected, report],
   );
 
   /// Pick a folder, see what is missing, then fetch it — without making the
@@ -742,6 +738,7 @@ export function ClientManagerApp() {
     await downloadInto(
       picked,
       r.files.filter((f) => f.kind !== null).map((f) => f.path),
+      r,
     );
   }, [dir, scanInto, downloadInto]);
 
