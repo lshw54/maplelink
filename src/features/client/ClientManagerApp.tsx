@@ -1,3 +1,4 @@
+import { loadManifest } from "./loadManifest";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -41,6 +42,7 @@ type ManifestMode = "auto" | ClientManifestSource;
 const MANIFEST_MODES: ManifestMode[] = ["auto", "beanfun", "catalog"];
 
 /** How many files to fetch at once, remembered between runs. */
+const VPN_KEY = "client.gaming_vpn";
 const CONCURRENCY_KEY = "client.concurrency";
 const CONCURRENCY_DEFAULT = 6;
 /**
@@ -263,6 +265,71 @@ export function ClientManagerApp() {
   const [testingSources, setTestingSources] = useState(false);
   // What the list load is trying right now, for the line that says so.
   const [manifestAttempt, setManifestAttempt] = useState<ClientManifestAttemptDto | null>(null);
+  const [vpn, setVpn] = useState(false);
+  const vpnRef = useRef<boolean | null>(null);
+  const [vpnNotice, setVpnNotice] = useState<"auto" | "unsaved" | null>(null);
+  const vpnWrite = useRef(Promise.resolve());
+  const updateVpn = useCallback((enabled: boolean, automatic = false) => {
+    vpnRef.current = enabled;
+    setVpn(enabled);
+    setVpnNotice(automatic ? "auto" : null);
+    // Preserve the user's last choice even if several toggles arrive together.
+    vpnWrite.current = vpnWrite.current
+      .then(() => commands.prefSet(VPN_KEY, enabled ? "on" : "off"))
+      .then(() => {})
+      .catch(() => {
+        if (vpnRef.current === enabled) setVpnNotice("unsaved");
+      });
+  }, []);
+  const [retryingVpn, setRetryingVpn] = useState(false);
+  const pendingManifest = useRef<Promise<ClientManifestDto> | null>(null);
+  const requestManifest = useCallback(() => {
+    if (!pendingManifest.current) {
+      pendingManifest.current = (async () => {
+        // Resolve the saved route before the first network request.
+        if (vpnRef.current === null) {
+          const saved = await commands.prefGet(VPN_KEY).catch(() => null);
+          vpnRef.current ??= saved === "on";
+          setVpn(vpnRef.current);
+        }
+        return loadManifest(vpnRef.current, commands.clientLoadManifest, () => {
+          updateVpn(true, true);
+          setManifestAttempt(null);
+          setRetryingVpn(true);
+        });
+      })().finally(() => {
+        pendingManifest.current = null;
+        setRetryingVpn(false);
+      });
+    }
+    return pendingManifest.current;
+  }, [updateVpn]);
+  const [reset, setReset] = useState<"confirm" | "done" | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const resetDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = resetDialog.current;
+    if (!dialog) return;
+    if (reset) {
+      if (!dialog.open) dialog.showModal();
+      dialog.querySelector("button")?.focus();
+    } else {
+      dialog.close();
+    }
+  }, [reset]);
+  async function resetNetwork() {
+    setResetting(true);
+    setError(null);
+    try {
+      await commands.clientResetNetwork();
+      setReset("done");
+    } catch (e) {
+      setReset(null);
+      setError(errorMessage(e));
+    } finally {
+      setResetting(false);
+    }
+  }
   const [autoCheck, setAutoCheck] = useState(false);
   // Extra files picked for the Recycle Bin, the confirmation, and its outcome.
   const [extraSelected, setExtraSelected] = useState<Set<string>>(new Set());
@@ -481,7 +548,7 @@ export function ClientManagerApp() {
     setError(null);
     setManifestAttempt(null);
     try {
-      const m = await commands.clientLoadManifest();
+      const m = await requestManifest();
       setManifest(m);
       // A result on screen describes the list it was compared against, so a
       // different version makes it wrong rather than merely old.
@@ -500,7 +567,7 @@ export function ClientManagerApp() {
       setRefreshing(false);
       setManifestAttempt(null);
     }
-  }, [t, loadedVersion]);
+  }, [t, loadedVersion, requestManifest]);
 
   /**
    * Ask both list sources once and show them side by side.
@@ -530,7 +597,7 @@ export function ClientManagerApp() {
     (async () => {
       try {
         const [m, folder] = await Promise.all([
-          commands.clientLoadManifest(),
+          requestManifest(),
           commands.clientDefaultFolder().catch(() => null),
         ]);
         if (!live) return;
@@ -553,7 +620,7 @@ export function ClientManagerApp() {
       live = false;
     };
     // `scanInto` has no dependencies of its own, so this still runs once.
-  }, [scanInto]);
+  }, [scanInto, requestManifest]);
 
   const downloadInto = useCallback(
     async (target: string, paths: string[]) => {
@@ -572,7 +639,7 @@ export function ClientManagerApp() {
       setFilter("issues");
       setPhase("downloading");
       try {
-        const r = await commands.clientDownload(target, paths, concurrency);
+        const r = await commands.clientDownload(target, paths, concurrency, vpn);
         setOutcome(r);
         setPhase("done");
       } catch (e) {
@@ -589,7 +656,7 @@ export function ClientManagerApp() {
         setInFlight(new Map());
       }
     },
-    [concurrency],
+    [concurrency, vpn],
   );
 
   /**
@@ -668,7 +735,37 @@ export function ClientManagerApp() {
     [dir, phase, scanInto],
   );
 
-  const busy = phase === "scanning" || phase === "downloading";
+  const [preloading, setPreloading] = useState(false);
+  const offer = manifest?.preload;
+  const staged = offer && offer.saved === offer.size;
+  async function preDownload() {
+    if (!offer || preloading) return;
+    setPreloading(true);
+    setError(null);
+    setPaused(false);
+    setRate(0);
+    rateSample.current = null;
+    setProgress(null);
+    try {
+      const result = await commands.clientPreload(vpn);
+      if (!result.cancelled && result.written === 1) {
+        setManifest((prev) =>
+          prev && prev.preload === offer
+            ? { ...prev, preload: { ...offer, saved: offer.size } }
+            : prev,
+        );
+      } else {
+        await reloadManifest();
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setPreloading(false);
+      setPaused(false);
+      setProgress(null);
+    }
+  }
+  const busy = preloading || resetting || phase === "scanning" || phase === "downloading";
   const selectedBytes = useMemo(
     () =>
       report
@@ -681,6 +778,10 @@ export function ClientManagerApp() {
   const notEnoughSpace = freeSpace !== null && selectedBytes > freeSpace;
   const hasWork = !!report && report.issueCount > 0 && !busy;
 
+  const patch =
+    phase === "downloading"
+      ? progress?.active.find((file) => file.path.endsWith(".patch"))
+      : undefined;
   const status: { headline: string; detail: string; tone: Tone; file?: string } = (() => {
     const left = progress ? progress.bytesTotal - progress.bytesDone : 0;
     const speed =
@@ -694,15 +795,17 @@ export function ClientManagerApp() {
       : "";
     // A reload after start-up says what it is trying as well, or switching the
     // source would look like nothing happened for up to half a minute.
-    if (phase === "loading" || (refreshing && manifestAttempt)) {
+    if (phase === "loading" || retryingVpn || (refreshing && manifestAttempt)) {
       return {
-        headline: manifestAttempt
-          ? t("client.loading_manifest_via", {
-              source: t(`client.manifest_source_${manifestAttempt.source}`),
-              attempt: String(manifestAttempt.attempt),
-              attempts: String(manifestAttempt.attempts),
-            })
-          : t("client.loading_manifest"),
+        headline: retryingVpn
+          ? t("client.vpn_retry")
+          : manifestAttempt
+            ? t("client.loading_manifest_via", {
+                source: t(`client.manifest_source_${manifestAttempt.source}`),
+                attempt: String(manifestAttempt.attempt),
+                attempts: String(manifestAttempt.attempts),
+              })
+            : t("client.loading_manifest"),
         detail: "",
         tone: "busy",
       };
@@ -715,6 +818,7 @@ export function ClientManagerApp() {
         file: progress?.current,
       };
     }
+    if (preloading) return { headline: t("client.preload"), detail: counted, tone: "busy" };
     if (phase === "scanning") {
       return {
         headline: t("client.scanning"),
@@ -725,8 +829,8 @@ export function ClientManagerApp() {
     }
     if (phase === "downloading") {
       return {
-        headline: t("client.downloading"),
-        detail: counted,
+        headline: t(patch && patch.done === patch.total ? "client.applying" : "client.downloading"),
+        detail: patch ? [formatBytes(patch.done), formatBytes(patch.total)].join(" / ") : counted,
         tone: "busy",
         file: progress?.current,
       };
@@ -773,23 +877,36 @@ export function ClientManagerApp() {
         ? { headline: t("client.all_good"), detail: counted, tone: "ok" }
         : {
             headline: t("client.needs_repair", { count: String(report.issueCount) }),
-            detail: t("client.what_changed", {
-              count: String(report.issueCount),
-              size: formatBytes(report.bytesToFetch),
-              version: manifest?.fullVersion ?? manifest?.version ?? "",
-            }),
+            detail:
+              report.patchBytes === 0 && manifest?.cachedPatch
+                ? t("client.preload_apply", { size: formatBytes(manifest.cachedPatch) })
+                : report.patchBytes && selected.size === report.issueCount
+                  ? t("client.patch_plan", {
+                      patch: formatBytes(report.patchBytes),
+                      size: formatBytes(report.bytesToFetch),
+                    })
+                  : t("client.what_changed", {
+                      count: String(report.issueCount),
+                      size: formatBytes(report.bytesToFetch),
+                      version: manifest?.fullVersion ?? manifest?.version ?? "",
+                    }),
             tone: "warn",
           };
     }
     return { headline: t("client.ready"), detail: "", tone: "busy" };
   })();
 
-  const fraction =
-    phase === "scanned" || phase === "done"
-      ? 1
-      : progress && progress.bytesTotal > 0
-        ? progress.bytesDone / progress.bytesTotal
-        : 0;
+  const fraction = preloading
+    ? progress?.bytesTotal
+      ? progress.bytesDone / progress.bytesTotal
+      : 0
+    : patch
+      ? patch.done / patch.total
+      : phase === "scanned" || phase === "done"
+        ? 1
+        : progress && progress.bytesTotal > 0
+          ? progress.bytesDone / progress.bytesTotal
+          : 0;
   const exeDate = formatHttpDate(manifest?.exePatchDate ?? null);
 
   return (
@@ -965,6 +1082,7 @@ export function ClientManagerApp() {
         {(["verify", "download"] as const).map((id) => (
           <button
             key={id}
+            disabled={preloading}
             onClick={() => setTab(id)}
             className={`-mb-px border-b-2 px-3 py-2 text-[12px] font-semibold transition-colors ${
               tab === id
@@ -975,8 +1093,93 @@ export function ClientManagerApp() {
             {t(`client.tab_${id}`)}
           </button>
         ))}
+        <div className="ml-auto flex items-center gap-4 text-[11px] font-semibold">
+          <label title={t("client.vpn_info")} className="flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              className="accent-[var(--accent)]"
+              checked={vpn}
+              disabled={busy || refreshing || phase === "loading"}
+              onChange={(e) => updateVpn(e.target.checked)}
+            />
+            {t("client.vpn")}
+          </label>
+          <label
+            title={t("client.reset_info")}
+            className="flex cursor-pointer items-center gap-1.5"
+          >
+            <input
+              type="checkbox"
+              className="accent-[var(--accent)]"
+              checked={reset === "confirm"}
+              disabled={busy || phase === "loading"}
+              onChange={(e) => setReset(e.target.checked ? "confirm" : null)}
+            />
+            {t("client.reset")}
+          </label>
+        </div>
       </div>
-
+      {vpnNotice && (
+        <div
+          role="status"
+          className="mx-6 mt-2 flex shrink-0 items-center gap-3 rounded-lg border border-[var(--tb-border)] bg-[var(--surface)] px-3 py-2 text-[11px]"
+        >
+          <span className="flex-1">
+            {t(vpnNotice === "auto" ? "client.vpn_auto_notice" : "client.vpn_unsaved")}
+          </span>
+          <button
+            aria-label={t("common.close")}
+            onClick={() => setVpnNotice(null)}
+            className="px-1 text-base leading-none text-text-dim hover:text-accent"
+          >
+            ×
+          </button>
+        </div>
+      )}
+      <dialog
+        ref={resetDialog}
+        aria-labelledby="reset-title"
+        aria-describedby="reset-description"
+        onCancel={(event) => {
+          event.preventDefault();
+          if (!resetting) setReset(null);
+        }}
+        className="fixed inset-0 m-auto w-[440px] max-w-[calc(100vw-32px)] rounded-xl border border-[var(--tb-border)] bg-[var(--tb-card)] p-5 text-[var(--text)] shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+      >
+        <h2 id="reset-title" className="flex items-center gap-2 text-sm font-bold">
+          {reset === "confirm" && (
+            <span
+              aria-hidden="true"
+              className="flex size-6 items-center justify-center rounded-full bg-red-500/15 text-red-400"
+            >
+              !
+            </span>
+          )}
+          {t("client.reset")}
+        </h2>
+        <p id="reset-description" className="mt-3 text-xs leading-relaxed text-text-dim">
+          {t(reset === "done" ? "client.reset_ok" : "client.reset_info")}
+        </p>
+        <div className="mt-5 flex justify-end gap-2 text-xs font-semibold">
+          <button
+            className="rounded-lg border border-border px-4 py-2 hover:bg-[var(--surface-hover)] focus-visible:outline-accent disabled:opacity-50"
+            disabled={resetting}
+            onClick={() => setReset(null)}
+          >
+            {reset === "done" ? "OK" : t("client.cancel")}
+          </button>
+          {reset === "confirm" && (
+            <button
+              disabled={busy}
+              className="rounded-lg bg-red-600 px-4 py-2 text-white hover:bg-red-700 disabled:opacity-50"
+              onClick={() => void resetNetwork()}
+            >
+              {t("client.reset_yes")}
+              {resetting ? " …" : ""}
+            </button>
+          )}
+        </div>
+      </dialog>
       {tab === "verify" ? (
         <>
           <div className="shrink-0 px-6 pt-3">
@@ -1000,7 +1203,7 @@ export function ClientManagerApp() {
             </div>
             <div className="mt-1 flex items-baseline gap-2">
               <p className="min-w-0 flex-1 text-[10px] text-text-faint">
-                {t("client.folder_note")}
+                {t(local && !local.matchesOfficial ? "client.major" : "client.folder_note")}
               </p>
               <span
                 title={t("client.manifest_source_hint")}
@@ -1082,6 +1285,38 @@ export function ClientManagerApp() {
                   {t("client.mismatch_note")}
                 </p>
               )}
+            {offer && (
+              <div className="mt-2 flex items-center gap-3 rounded-lg border border-[var(--tb-border)] bg-[var(--surface)] px-3 py-2">
+                <span className="flex-1 text-[11px] leading-relaxed">
+                  {t(staged ? "client.preload_ready" : "client.preload_hint", {
+                    version: String(offer.target),
+                    size: formatBytes(offer.size),
+                  })}
+                </span>
+                {!staged && !preloading && (
+                  <button
+                    disabled={busy || refreshing || testingSources}
+                    onClick={() => void preDownload()}
+                    className="shrink-0 rounded-lg bg-accent px-3 py-1.5 text-[11px] font-semibold text-[var(--on-accent)] disabled:opacity-50"
+                  >
+                    {offer.saved > 0
+                      ? t("client.resume") +
+                        " · " +
+                        formatBytes(offer.saved) +
+                        " / " +
+                        formatBytes(offer.size)
+                      : t("client.preload")}
+                  </button>
+                )}
+                <button
+                  disabled={busy || refreshing}
+                  className="text-[11px] text-accent disabled:opacity-50"
+                  onClick={() => void reloadManifest()}
+                >
+                  {t("client.manifest_refresh")}
+                </button>
+              </div>
+            )}
             {manifest?.cachedAt && (
               <div className="mt-2 flex items-center gap-3 rounded-lg border border-[rgba(234,179,8,0.3)] bg-[rgba(234,179,8,0.06)] px-3 py-2">
                 <p className="min-w-0 flex-1 text-[11px] leading-relaxed text-yellow-500">
