@@ -218,7 +218,9 @@ pub fn run() {
 
     // Self-elevate to admin if not already elevated.
     // Required for auto-paste (PostMessage to game window) and LR DLL injection.
-    #[cfg(target_os = "windows")]
+    // In dev, relaunching exits the process watched by cargo-tauri, which
+    // then stops Vite. Start the terminal elevated to test admin-only features.
+    #[cfg(all(target_os = "windows", not(debug_assertions)))]
     {
         if !is_elevated() {
             let exe = std::env::current_exe().expect("failed to get current exe path");
