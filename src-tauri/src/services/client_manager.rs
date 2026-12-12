@@ -508,6 +508,10 @@ pub struct Progress {
     /// and at most `DOWNLOAD_CONCURRENCY` long for a download — small enough
     /// to send with every tick.
     pub active: Vec<ActiveFile>,
+    #[serde(default)]
+    pub space_limited: bool,
+    #[serde(default)]
+    pub space_shortfall: u64,
 }
 
 /// One file being fetched right now.
@@ -648,6 +652,8 @@ fn scan_blocking(
                 bytes_total: 0,
                 current: f.path.clone(),
                 active: Vec::new(),
+                space_limited: false,
+                space_shortfall: 0,
             });
         }
     }
@@ -736,6 +742,8 @@ fn hash_in_parallel(
                     bytes_total,
                     current: f.path.clone(),
                     active: Vec::new(),
+                    space_limited: false,
+                    space_shortfall: 0,
                 });
             });
         }
@@ -1064,6 +1072,8 @@ pub struct DownloadProgress {
     pub files_total: AtomicU64,
     pub bytes_done: AtomicU64,
     pub bytes_total: AtomicU64,
+    space_limited: AtomicBool,
+    space_shortfall: AtomicU64,
     /// What is in flight right now, oldest first.
     ///
     /// Six files are fetched at once, so "the file being downloaded" is a
@@ -1112,6 +1122,8 @@ impl DownloadProgress {
             total: self.files_total.load(Ordering::Relaxed) as usize,
             bytes_done: self.bytes_done.load(Ordering::Relaxed),
             bytes_total: self.bytes_total.load(Ordering::Relaxed),
+            space_limited: self.space_limited.load(Ordering::Relaxed),
+            space_shortfall: self.space_shortfall.load(Ordering::Relaxed),
             current: active.first().map(|f| f.path.clone()).unwrap_or_default(),
             active: active
                 .iter()
@@ -1183,6 +1195,11 @@ pub async fn download(
         return Err("asked for a file the manifest does not list".to_string());
     }
 
+    if !files.is_empty() && !cancel.is_cancelled() {
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let at_once = match concurrency {
         0 => DOWNLOAD_CONCURRENCY,
         n => n.min(DOWNLOAD_CONCURRENCY_MAX),
@@ -1199,19 +1216,15 @@ pub async fn download(
         .connect_timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| format!("failed to build HTTP client: {e}"))?;
-    let on_file = Arc::new(on_file);
-
-    let failures = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-    // Counted on success only. Deriving it from `total - failures` would call
-    // every file a cancelled run never reached "written".
-    let written = Arc::new(AtomicUsize::new(0));
+    let mut failures = Vec::new();
+    let mut written = 0;
 
     if let Some(done) = delta::attempt(&client, &dir, &manifest, &files, &cancel, &progress).await {
         files.retain(|f| {
             if !done.contains(&f.path) {
                 return true;
             }
-            written.fetch_add(1, Ordering::Relaxed);
+            written += 1;
             progress.files_done.fetch_add(1, Ordering::Relaxed);
             progress.bytes_done.fetch_add(f.size, Ordering::Relaxed);
             on_file(FileEvent {
@@ -1222,67 +1235,96 @@ pub async fn download(
             false
         });
     }
-    futures_util::stream::iter(files)
-        .for_each_concurrent(at_once, |f| {
-            let (client, dir, manifest, cancel) = (
-                client.clone(),
-                dir.clone(),
-                manifest.clone(),
-                cancel.clone(),
-            );
-            let (failures, progress, written) =
-                (failures.clone(), progress.clone(), written.clone());
-            let on_file = on_file.clone();
-            async move {
-                if !cancel.hold_async().await {
-                    return;
+    let mut pending = space::plan(&dir, files);
+    let mut active = futures_util::stream::FuturesUnordered::new();
+    let mut releasing = 0u64;
+    let (client, dir, manifest, cancel, progress) =
+        (&client, dir.as_path(), &*manifest, &cancel, &progress);
+    while !pending.is_empty() || !active.is_empty() {
+        if !pending.is_empty() && !cancel.is_cancelled() && active.len() < at_once {
+            if !cancel.hold_async().await {
+                continue;
+            }
+            // Only estimate the full remaining plan after the last active
+            // rename. Until then, budget just the unwritten temporary bytes.
+            let room = if active.is_empty() {
+                let room = space::wait_for(dir, space::peak(&pending), cancel, progress).await?;
+                if cancel.is_cancelled() {
+                    break;
                 }
+                room
+            } else {
+                space::available(dir)
+            };
+            let reserved =
+                space::remaining(&progress.active.lock().expect("download progress lock"));
+            let batch = space::batch(
+                &mut pending,
+                at_once - active.len(),
+                room.saturating_sub(reserved),
+                releasing,
+            );
+            for space::Job { file: f, old } in batch {
+                releasing = releasing.saturating_add(old);
                 let counter = progress.begin(&f.path, f.size);
                 on_file(FileEvent {
                     path: f.path.clone(),
                     state: FileState::Downloading,
                     error: None,
                 });
-                let result =
-                    fetch_with_retries(&client, &dir, &manifest, &f, &cancel, &progress, &counter)
-                        .await;
-                progress.finish(&f.path);
-                match result {
-                    Ok(()) => {
-                        written.fetch_add(1, Ordering::Relaxed);
-                        on_file(FileEvent {
-                            path: f.path.clone(),
-                            state: FileState::Done,
-                            error: None,
-                        });
-                    }
-                    // A cancelled run did not fail this file, it stopped it, so
-                    // it is neither reported nor marked as a failure.
-                    Err(e) if cancel.is_cancelled() => {
-                        tracing::debug!("client manager: {} stopped: {e}", f.path);
-                    }
-                    Err(e) => {
-                        tracing::warn!("client manager: {} failed: {e}", f.path);
-                        on_file(FileEvent {
-                            path: f.path.clone(),
-                            state: FileState::Failed,
-                            error: Some(e.clone()),
-                        });
-                        failures.lock().await.push(DownloadFailure {
-                            path: f.path.clone(),
-                            error: e,
-                        });
-                    }
-                }
-                progress.files_done.fetch_add(1, Ordering::Relaxed);
+                active.push(async move {
+                    let result =
+                        fetch_with_retries(client, dir, manifest, &f, cancel, progress, &counter)
+                            .await;
+                    (f, old, result)
+                });
             }
-        })
-        .await;
-
-    let failures = failures.lock().await.clone();
+            progress.space_limited.store(
+                !pending.is_empty() && active.len() < at_once,
+                Ordering::Relaxed,
+            );
+        }
+        let Some((f, old, result)) = active.next().await else {
+            break;
+        };
+        releasing = releasing.saturating_sub(old);
+        progress.finish(&f.path);
+        match result {
+            Ok(()) => {
+                written += 1;
+                on_file(FileEvent {
+                    path: f.path,
+                    state: FileState::Done,
+                    error: None,
+                });
+            }
+            Err(_) if cancel.is_cancelled() => {}
+            Err(e) if e.starts_with(space::LOW) => {
+                // Another process took the space during a transfer. Its
+                // partial file has been removed, so plan it again.
+                pending.insert(0, space::Job { file: f, old });
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!("client manager: {} failed: {e}", f.path);
+                on_file(FileEvent {
+                    path: f.path.clone(),
+                    state: FileState::Failed,
+                    error: Some(e.clone()),
+                });
+                failures.push(DownloadFailure {
+                    path: f.path,
+                    error: e,
+                });
+            }
+        }
+        progress.files_done.fetch_add(1, Ordering::Relaxed);
+    }
+    progress.space_limited.store(false, Ordering::Relaxed);
+    progress.space_shortfall.store(0, Ordering::Relaxed);
     Ok(DownloadReport {
         requested: total,
-        written: written.load(Ordering::Relaxed),
+        written,
         failures,
         cancelled: cancel.is_cancelled(),
     })
@@ -1431,6 +1473,7 @@ async fn fetch_one(
         .map_err(|e| FetchError::permanent(format!("could not open {}: {e}", part.display())))?;
     let mut hasher = Sha256::new();
     let mut written = 0u64;
+    let mut recheck = 0;
     let mut stream = resp.bytes_stream();
     let outcome = loop {
         // Pausing mid-file matters: one of these is 177 MB.
@@ -1451,6 +1494,12 @@ async fn fetch_one(
                     break Err(FetchError::transient(
                         "server sent more than the manifest states",
                     ));
+                }
+                if written > recheck {
+                    if space::available(dir) < f.size - written + chunk.len() as u64 {
+                        break Err(FetchError::permanent(space::LOW));
+                    }
+                    recheck = written.saturating_add(space::RECHECK);
                 }
                 hasher.update(&chunk);
                 if let Err(e) = file.write_all(&chunk).await {
@@ -2314,6 +2363,62 @@ mod tests {
         m
     }
 
+    #[tokio::test]
+    async fn low_disk_waits_then_resumes_and_restores_the_configured_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, hits) = serve_script(vec![
+            Some(
+                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+            );
+            12
+        ]);
+        let mut m = manifest_served_by(base);
+        let mut file = m.files.pop().unwrap();
+        let mut paths = Vec::new();
+        for i in 0..12 {
+            file.path = format!("{i}.txt");
+            std::fs::write(dir.path().join(&file.path), b"older").unwrap();
+            paths.push(file.path.clone());
+            m.files.push(file.clone());
+        }
+        let progress = Arc::new(DownloadProgress::default());
+        let observe = progress.clone();
+        let job = download(
+            dir.path().into(),
+            Arc::new(m),
+            paths,
+            8,
+            Cancel::default(),
+            progress.clone(),
+            move |event| {
+                if matches!(event.state, FileState::Done) && observe.snapshot().done == 0 {
+                    assert_eq!(observe.snapshot().active.len(), 2);
+                    assert!(observe.snapshot().space_limited);
+                    space::TEST_FREE.with(|bytes| bytes.set(space::RESERVE + 40));
+                }
+                if matches!(event.state, FileState::Done) && observe.snapshot().done == 1 {
+                    assert_eq!(observe.snapshot().active.len(), 7);
+                    assert!(!observe.snapshot().space_limited);
+                }
+            },
+        );
+        let run = space::TEST_FREE.scope(std::cell::Cell::new(space::RESERVE), async {
+            let (result, ()) = tokio::join!(job, async {
+                while progress.snapshot().space_shortfall == 0 {
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(progress.snapshot().space_shortfall, 5);
+                assert_eq!(hits.load(Ordering::Relaxed), 0);
+                space::TEST_FREE.with(|bytes| bytes.set(space::RESERVE + 15));
+            });
+            assert_eq!(result.unwrap().written, 12);
+            assert_eq!(progress.snapshot().space_shortfall, 0);
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), run)
+            .await
+            .unwrap();
+    }
+
     /// The failure that cost a 1,116-file repair its last file: one connection
     /// died mid-transfer, and the run had no answer but to report it.
     #[tokio::test]
@@ -2674,3 +2779,4 @@ mod live_tests {
 
 mod delta;
 pub mod preload;
+mod space;

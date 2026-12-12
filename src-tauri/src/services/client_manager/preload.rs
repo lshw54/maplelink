@@ -149,6 +149,7 @@ async fn stage(
     offer: &Offer,
     cancel: &Cancel,
     done: &AtomicU64,
+    repair_space: u64,
 ) -> io::Result<()> {
     let size = offer.size;
 
@@ -158,6 +159,11 @@ async fn stage(
     }
     let part = path.with_extension("part");
     let mut got = partial(path, offer);
+    let cache = path.parent().unwrap();
+    let fits = |remaining: u64| space::available(cache) >= remaining.saturating_add(repair_space);
+    if !fits(size - got) {
+        return Err(io::Error::other(space::LOW));
+    }
     let mut request = client.get(url);
     if got > 0 {
         request = request
@@ -186,8 +192,8 @@ async fn stage(
     {
         return Err(io::Error::other("Patch changed. Refresh the manifest."));
     }
-    if free_space(path.parent().unwrap()).is_some_and(|b| b < size - got) {
-        return Err(io::Error::other("Insufficient patch cache space"));
+    if !fits(size - got) {
+        return Err(io::Error::other(space::LOW));
     }
     let mut file = tokio::fs::OpenOptions::new()
         .create(true)
@@ -206,10 +212,18 @@ async fn stage(
     )
     .await?;
     done.store(got, Ordering::Relaxed);
+    let mut recheck = got.saturating_add(space::RECHECK);
     while let Some(chunk) = resp.chunk().await.map_err(io::Error::other)? {
         if !cancel.hold_async().await {
             file.flush().await?;
             return Ok(());
+        }
+        if got.saturating_add(chunk.len() as u64) > recheck {
+            if !fits(size - got) {
+                file.flush().await?;
+                return Err(io::Error::other(space::LOW));
+            }
+            recheck = got.saturating_add(space::RECHECK);
         }
         got += chunk.len() as u64;
         if got > size {
@@ -232,6 +246,8 @@ async fn stage(
 pub(super) async fn resume_released(
     m: &ClientManifest,
     budget: u64,
+    game_dir: &Path,
+    peak: u64,
     cancel: &Cancel,
     p: &DownloadProgress,
 ) -> Option<(PathBuf, u64)> {
@@ -253,7 +269,16 @@ pub(super) async fn resume_released(
     }
     let client = client().ok()?;
     let done = p.begin(&label, offer.size);
-    let result = stage(&client, &url, &path, &offer, cancel, &done).await;
+    // A resumed patch persists after repair. On the same drive it must
+    // leave enough room for the replacement plan, even if Range is ignored.
+    let game = game_dir.canonicalize().ok()?;
+    let cache = path.parent()?.canonicalize().ok()?;
+    let repair_space = if game.components().next() == cache.components().next() {
+        peak
+    } else {
+        0
+    };
+    let result = stage(&client, &url, &path, &offer, cancel, &done, repair_space).await;
     p.finish(&label);
     result.ok()?;
     cached(m)
@@ -284,6 +309,7 @@ pub async fn download(
         offer,
         &cancel,
         &p.bytes_done,
+        0,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -354,6 +380,7 @@ mod tests {
             &offer,
             &Cancel::default(),
             &progress.bytes_done,
+            0,
         )
         .await;
         let request = server.await.unwrap();
@@ -367,6 +394,27 @@ mod tests {
         } else {
             assert_eq!(partial(&path, &offer), 8)
         }
+    }
+
+    #[tokio::test]
+    async fn pre_download_reserves_room_before_contacting_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.patch");
+        let offer = Offer {
+            target: 285,
+            size: 20 << 30,
+            saved: 0,
+            validator: None,
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let cancel = Cancel::default();
+        let done = AtomicU64::new(0);
+        let stage = stage(&client, "invalid", &path, &offer, &cancel, &done, 0);
+        let result = space::TEST_FREE
+            .scope(std::cell::Cell::new((21 << 30) - 1), stage)
+            .await;
+        assert_eq!(result.unwrap_err().to_string(), space::LOW);
+        assert!(!path.with_extension("part").exists());
     }
 
     #[tokio::test]

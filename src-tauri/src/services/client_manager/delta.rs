@@ -23,10 +23,40 @@ fn name(r: &mut impl Read) -> io::Result<String> {
         .to_ascii_lowercase())
 }
 
+// On a tight disk, read the same patch twice. The first pass never opens
+// an output. It records the last record that reads each original WZ.
+enum Pass<'a> {
+    Index(&'a mut HashMap<String, usize>),
+    Apply(Option<&'a HashMap<String, usize>>),
+}
+
+// A rebuild can stream gigabytes into one output. Recheck the actual
+// volume periodically, including inside a single large literal or copy.
+struct Output {
+    file: BufWriter<NamedTempFile>,
+    remaining: u64,
+    until_check: u64,
+}
+
+impl Output {
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.until_check < bytes.len() as u64 {
+            if space::available(self.file.get_ref().path().parent().unwrap()) < self.remaining {
+                return Err(io::Error::other(space::LOW));
+            }
+            self.until_check = space::RECHECK;
+        }
+        self.file.write_all(bytes)?;
+        self.until_check -= bytes.len() as u64;
+        self.remaining -= bytes.len() as u64;
+        Ok(())
+    }
+}
+
 fn transfer(
     mut input: impl Read,
     mut n: u64,
-    mut out: Option<&mut BufWriter<NamedTempFile>>,
+    mut out: Option<&mut Output>,
     cancel: &Control,
     buf: &mut [u8],
 ) -> io::Result<()> {
@@ -50,6 +80,7 @@ fn rebuild(
     available: &[ManifestFile],
     mut r: impl Read,
     cancel: &Control,
+    mut pass: Pass<'_>,
 ) -> io::Result<HashSet<String>> {
     let root = dir.canonicalize()?;
     let wanted: HashMap<_, _> = files
@@ -70,11 +101,17 @@ fn rebuild(
         name(&mut r)?;
         word(&mut r)?;
     }
-    let mut staged = HashMap::new();
+    let jobs = if matches!(pass, Pass::Apply(Some(_))) {
+        space::plan(dir, files.to_vec())
+    } else {
+        Vec::new()
+    };
+    let mut staged: HashMap<usize, Vec<(&str, NamedTempFile)>> = HashMap::new();
+    let mut done = HashSet::new();
     let mut buf = vec![0; 256 * 1024];
-    for _ in 0..500_000 {
+    for index in 0..500_000 {
         if !cancel.hold_blocking() {
-            return Ok(HashSet::new());
+            return Ok(done);
         }
         let mut path = Vec::new();
         let kind = loop {
@@ -103,7 +140,17 @@ fn rebuild(
         word(&mut r)?; // Nexon CRC. Require the manifest SHA-256 instead.
         let file = wanted.get(&key).copied();
         let mut out = file
-            .map(|_| NamedTempFile::new_in(&root).map(BufWriter::new))
+            .filter(|f| {
+                matches!(pass, Pass::Apply(_))
+                    && space::fits_patch(&jobs, &done, f, space::available(&root))
+            })
+            .map(|f| {
+                NamedTempFile::new_in(&root).map(|file| Output {
+                    file: BufWriter::new(file),
+                    remaining: f.size,
+                    until_check: space::RECHECK,
+                })
+            })
             .transpose()?;
         let mut size = 0u64;
         let mut sources = HashMap::new();
@@ -135,6 +182,12 @@ fn rebuild(
                 _ => {
                     let offset = word(&mut r)?;
                     let src = name(&mut r)?;
+                    if let Pass::Index(last) = &mut pass {
+                        if file.is_some() && wanted.contains_key(&src) {
+                            last.insert(src, index);
+                        }
+                        continue;
+                    }
                     if out.is_none() {
                         continue;
                     }
@@ -164,31 +217,52 @@ fn rebuild(
                 break;
             }
         }
+        drop(sources);
         if let (Some(f), Some(w)) = (file, out) {
-            let temp = w.into_inner().map_err(|e| e.into_error())?;
+            let temp = w.file.into_inner().map_err(|e| e.into_error())?;
             if size == f.size && hash_file(temp.path())?.eq_ignore_ascii_case(&f.sha256) {
-                staged.insert(f.path.clone(), temp);
+                let release = match pass {
+                    Pass::Apply(Some(last)) => index.max(*last.get(&key).unwrap_or(&index)),
+                    _ => usize::MAX,
+                };
+                staged.entry(release).or_default().push((&f.path, temp));
             }
+        }
+        if let Some(ready) = staged.remove(&index) {
+            commit(&root, ready, &mut done, cancel);
         }
     }
-    let mut done = HashSet::new();
-    for (path, temp) in staged {
-        if !cancel.hold_blocking() {
-            break;
-        }
-        if let Ok(target) = safe_join(&root, &path) {
-            if target
-                .parent()
-                .and_then(|p| p.canonicalize().ok())
-                .is_some_and(|p| p.starts_with(&root))
-                && temp.persist(target).is_ok()
-            {
-                done.insert(path);
-            }
-        }
+    // With ample space keep the single-pass path: publish only after all
+    // patch records have been read and all source handles are closed.
+    if let Some(ready) = staged.remove(&usize::MAX) {
+        commit(&root, ready, &mut done, cancel);
     }
     Ok(done)
 }
+
+fn commit(
+    root: &Path,
+    ready: Vec<(&str, NamedTempFile)>,
+    done: &mut HashSet<String>,
+    cancel: &Control,
+) {
+    for (path, temp) in ready {
+        if !cancel.hold_blocking() {
+            break;
+        }
+        if let Ok(target) = safe_join(root, path) {
+            if target
+                .parent()
+                .and_then(|p| p.canonicalize().ok())
+                .is_some_and(|p| p.starts_with(root))
+                && temp.persist(target).is_ok()
+            {
+                done.insert(path.to_owned());
+            }
+        }
+    }
+}
+
 fn eligible(f: &ManifestFile) -> bool {
     f.sha256.len() == 64 && f.path.to_ascii_lowercase().ends_with(".wz")
 }
@@ -235,10 +309,20 @@ pub(super) async fn preview(dir: &Path, m: &ClientManifest, report: &ScanReport)
         .ok()?
         .parse::<u64>()
         .ok()?;
-    usable(dir, n, budget).then_some(n)
+    let jobs = space::plan(
+        dir,
+        report
+            .files
+            .iter()
+            .zip(&m.files)
+            .filter(|(row, _)| row.is_issue())
+            .map(|(_, f)| f.clone())
+            .collect(),
+    );
+    usable(dir, n, budget, space::peak(&jobs)).then_some(n)
 }
-fn usable(dir: &Path, n: u64, budget: u64) -> bool {
-    n >= 18 && n < budget && free_space(dir).is_none_or(|b| b >= budget.saturating_add(n))
+fn usable(dir: &Path, n: u64, budget: u64, peak: u64) -> bool {
+    n >= 18 && n < budget && space::available(dir) >= peak.saturating_add(n)
 }
 
 pub(super) async fn attempt(
@@ -260,15 +344,20 @@ pub(super) async fn attempt(
         return None;
     }
 
+    let peak = space::peak(&space::plan(dir, files.to_vec()));
+    space::wait_for(dir, peak, cancel, p).await.ok()?;
+    if cancel.is_cancelled() {
+        return None;
+    }
     let cached = match preload::cached(m) {
         Some(hit) => Some(hit),
-        None => preload::resume_released(m, budget, cancel, p).await,
+        None => preload::resume_released(m, budget, dir, peak, cancel, p).await,
     };
     if cancel.is_cancelled() {
         return None;
     }
     let (mut response, n) = if let Some((_, size)) = &cached {
-        if free_space(dir).is_some_and(|b| b < budget) {
+        if space::available(dir) < peak {
             return None;
         }
         (None, *size)
@@ -280,7 +369,7 @@ pub(super) async fn attempt(
             .error_for_status()
             .ok()?;
         let n = resp.content_length()?;
-        if !usable(dir, n, budget) {
+        if !usable(dir, n, budget, peak) {
             return None;
         }
         (Some(resp), n)
@@ -294,6 +383,7 @@ pub(super) async fn attempt(
             let resp = response.as_mut()?;
             let mut tmp = tokio::fs::File::from_std(tempfile::tempfile_in(dir).ok()?);
             let mut got = 0;
+            let mut recheck = 0;
             while let Some(chunk) =
                 tokio::time::timeout(std::time::Duration::from_secs(60), resp.chunk())
                     .await
@@ -303,6 +393,12 @@ pub(super) async fn attempt(
                 got += chunk.len() as u64;
                 if got > n || !cancel.hold_async().await {
                     return None;
+                }
+                if got > recheck {
+                    if space::available(dir) < peak.saturating_add(n - got + chunk.len() as u64) {
+                        return None;
+                    }
+                    recheck = got.saturating_add(space::RECHECK);
                 }
                 tmp.write_all(&chunk).await.ok()?;
                 counter.store(got, Ordering::Relaxed);
@@ -321,14 +417,25 @@ pub(super) async fn attempt(
             if &header[..8] != b"WzPatch\x1a" {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            let decoder = flate2::read::ZlibDecoder::new(tmp);
-            rebuild(
-                &dir,
-                &files,
-                &available,
-                BufReader::new(decoder.take(128 << 30)),
-                &cancel,
-            )
+            let mut run = |pass: Pass<'_>| {
+                tmp.seek(SeekFrom::Start(16))?;
+                let decoder = flate2::read::ZlibDecoder::new(&mut tmp);
+                rebuild(
+                    &dir,
+                    &files,
+                    &available,
+                    BufReader::new(decoder.take(128 << 30)),
+                    &cancel,
+                    pass,
+                )
+            };
+            let mut last = HashMap::new();
+            if space::available(&dir) < budget {
+                run(Pass::Index(&mut last))?;
+                run(Pass::Apply(Some(&last)))
+            } else {
+                run(Pass::Apply(None))
+            }
         })
         .await
         .ok()?
@@ -374,11 +481,52 @@ mod tests {
             &files,
             &fixture()[..],
             &Control::default(),
+            Pass::Apply(None),
         )
         .unwrap();
         assert_eq!(done.len(), 1);
         assert_eq!(std::fs::read(dir.path().join("a.wz")).unwrap(), b"BC!..");
     }
+    #[test]
+    fn tight_disk_keeps_original_until_last_cross_file_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = dir.path().join("b.wz");
+        std::fs::write(&b, b"ABC").unwrap();
+        let files = [entry("a.wz", b"BC!.."), entry("b.wz", b"XYZ")];
+        // The first record replaces B. The next record builds A from old B.
+        let mut data = 0u32.to_le_bytes().to_vec();
+        data.extend(b"b.wz\x00");
+        data.extend(3u32.to_le_bytes());
+        data.extend(0u32.to_le_bytes());
+        data.extend(b"XYZ");
+        data.extend(&fixture()[4..]);
+        let cancel = Control::default();
+        let mut last = HashMap::new();
+        rebuild(
+            dir.path(),
+            &files,
+            &files,
+            &data[..],
+            &cancel,
+            Pass::Index(&mut last),
+        )
+        .unwrap();
+        assert_eq!(last["b.wz"], 1);
+        assert_eq!(std::fs::read(&b).unwrap(), b"ABC");
+        let done = rebuild(
+            dir.path(),
+            &files,
+            &files,
+            &data[..],
+            &cancel,
+            Pass::Apply(Some(&last)),
+        )
+        .unwrap();
+        assert_eq!(done.len(), 2);
+        assert_eq!(std::fs::read(b).unwrap(), b"XYZ");
+        assert_eq!(std::fs::read(dir.path().join("a.wz")).unwrap(), b"BC!..");
+    }
+
     #[test]
     fn bad_hash_truncation_and_cancellation_preserve_original() {
         let dir = tempfile::tempdir().unwrap();
@@ -387,14 +535,36 @@ mod tests {
         std::fs::write(dir.path().join("b.wz"), b"ABC").unwrap();
         let files = [entry("a.wz", b"wrong"), entry("b.wz", b"ABC")];
         let c = Control::default();
-        assert!(rebuild(dir.path(), &files, &files, &fixture()[..], &c)
-            .unwrap()
-            .is_empty());
-        assert!(rebuild(dir.path(), &files, &files, &fixture()[..15], &c).is_err());
+        assert!(rebuild(
+            dir.path(),
+            &files,
+            &files,
+            &fixture()[..],
+            &c,
+            Pass::Apply(None)
+        )
+        .unwrap()
+        .is_empty());
+        assert!(rebuild(
+            dir.path(),
+            &files,
+            &files,
+            &fixture()[..15],
+            &c,
+            Pass::Apply(None)
+        )
+        .is_err());
         c.cancel();
-        assert!(rebuild(dir.path(), &files, &files, &fixture()[..], &c)
-            .unwrap()
-            .is_empty());
+        assert!(rebuild(
+            dir.path(),
+            &files,
+            &files,
+            &fixture()[..],
+            &c,
+            Pass::Apply(None)
+        )
+        .unwrap()
+        .is_empty());
         assert_eq!(std::fs::read(target).unwrap(), b"old");
     }
 }
