@@ -7,13 +7,13 @@ pagination_prev: null
 
 # Game Client
 
-The full MapleStory TW client is about 67 GB, and there is no single installer for it. The beanfun game manager works from an official manifest and pulls the whole game folder from the official CDN. MapleLink's built-in Game client manager uses that same manifest and the same CDN, so it can install, check, or fetch back only the files that are broken.
+Use MapleLink’s **Game client manager** to install MapleStory TW, check local files or recover from a failed update. If you already have a game folder, start with **Check & repair** to reuse the files you have.
 
-:::tip The files and their integrity stay with the official side
-Both the manifest and the files come from beanfun. Every download is checked against the published SHA-256 before it is written; anything that fails that check never replaces what you already have.
-
-The manifest is public, so you can check it yourself: [productInfo.json](https://maplestory-download.beanfun.com/maplestory/productInfo.json). The path, size and SHA-256 on each line are exactly what the window compares against.
+:::info Feature preview
+This guide covers incremental updates, pre-downloads, automatic launch and network options in development. See the [preview notes](./announcements.mdx#client-update-preview) if your version does not show these controls yet.
 :::
+
+MapleLink checks file paths, sizes and SHA-256 hashes against [beanfun’s official manifest](https://maplestory-download.beanfun.com/maplestory/productInfo.json). A file rebuilt from a patch must match the production manifest before it can replace your copy.
 
 ## Where to find it
 
@@ -21,7 +21,7 @@ The download icon at the top right of the title bar, or Toolbox → Game client 
 
 <DemoClientEntry />
 
-Here it is to play with — press the buttons and walk through it:
+In the demo below, select **Launch after update**, then choose **Check files** and **Download and repair**. The demo uses sample data. It cannot download files, launch the game or change your computer’s settings.
 
 <DemoClientManager />
 
@@ -31,6 +31,11 @@ Here it is to play with — press the buttons and walk through it:
 |---|---|
 | Fresh install, or moving to another PC | [Download and install](#install) |
 | Broken client, failed update, "file corrupted" on launch | [Check and repair](#repair) |
+| A major update flags many files | [Incremental updates](#delta) |
+| You want to download a patch before release | [Pre-download](#preload) |
+| You want to play as soon as the update finishes | [Launch after update](#auto-launch) |
+| A direct connection cannot fetch the latest manifest | [Gaming VPN mode](#gaming-vpn) |
+| The game reports “Unable to log in to server” | [Network reset](#network-reset) |
 | The game folder is full of files you don't recognise | [Clean up extra files](#extra) |
 | The manifest won't load with your accelerator on, or downloads crawl | [Manifest source and network](#network) |
 | You'd rather drive the download yourself | [Manual: use the torrent](#torrent) |
@@ -52,8 +57,10 @@ On the Check & repair tab, set the **game path** and press Check files.
 
 | Mode | What it does | How long |
 |---|---|---|
-| Quick | Compares file sizes; catches anything missing or truncated | Seconds |
-| Full | Verifies every file's SHA-256 | Depends on the drive; minutes on an SSD |
+| Quick | Compares sizes to find missing or incomplete files | Usually seconds |
+| Full | Checks file contents against the manifest, including changes that leave the size unchanged | Depends on disk speed and the amount of data |
+
+If MapleLink detects a different major version on disk, it runs a full check before updating, even if you selected Quick.
 
 The result lists every file. Filter by "to fix / fine / extra", or search the paths. Confirm what you want back and press Download and repair.
 
@@ -84,11 +91,42 @@ If the game runs correctly today, you can leave these unticked. Repairing restor
 <details>
 <summary>Can it check automatically?</summary>
 
-Yes. The first time the window opens it asks whether to check automatically on every open; afterwards, **Auto check** at the bottom changes it whenever you like. With it on, a quick check runs as the window appears.
+The first time you open the window, MapleLink asks whether to enable **Auto check**. You can change this setting at the bottom of the window. When enabled, MapleLink runs a quick check on opening unless it detects a different major version, in which case it runs a full check. The check alone does not download replacement files or launch the game.
 
 If you use "Block the game's auto-update", the notice that appears when an update is blocked has a button that takes you straight to this window.
 
 </details>
+
+## Incremental updates {#delta}
+
+An update from V283.x to V284.x can change only part of each WZ file. **The total size of files marked “To fix” can be much larger than the download.** MapleLink first looks for a patch you saved earlier. Otherwise, if the official patch is smaller than the selected WZ files combined and there is enough free space, MapleLink downloads it and rebuilds the files from your existing installation.
+
+Incremental updates cover consecutive major versions. If there is no suitable patch, MapleLink downloads the files that need repair individually. If only some files fail reconstruction or verification, it downloads those files along with anything the patch did not cover.
+
+## Pre-download {#preload}
+
+When MapleLink fetches a fresh production manifest, it also checks the official test (QA) manifest. **The Pre-download button and patch size appear only when QA lists the next major version and the official patch is available.**
+
+1. Before release, select **Pre-download** on the **Check & repair** tab. You can keep playing the current version while MapleLink saves the patch in a separate local cache.
+2. Pause and resume as needed. After an interruption, MapleLink tries to resume from the last saved byte. The download may need to restart if the patch changes or the server does not support resuming.
+3. After release, close the game and choose **Fetch again** or reopen the manager. Once the official version has changed, check the files and select **Download and repair** to apply the patch.
+
+## Launch after update {#auto-launch}
+
+Select **Launch after update** at the bottom of **Check & repair**. This option is off by default. MapleLink remembers your choice on this computer.
+
+When enabled, MapleLink launches the game without signing in once every file flagged by the check has been repaired successfully. MapleLink verifies files as it downloads or rebuilds them, so there is no second full scan before launch.
+
+| Situation | Automatic launch |
+|---|---|
+| Successful update after a quick check | Launch immediately |
+| Successful update after a full check | Launch immediately |
+| Successful incremental update to a new major version | Launch immediately |
+| Only some of the flagged files selected for repair | Do not launch |
+| Download failed or cancelled | Do not launch |
+| Pre-download complete | Do not launch |
+
+MapleLink skips launch if the game is already running or the repaired folder differs from the installation the launcher uses. Check your [game path settings](./guide.mdx#game-path) to confirm which installation will open.
 
 ## Clean up extra files {#extra}
 
@@ -129,11 +167,13 @@ You can also pick **beanfun** or **HiNet catalog** yourself. Then only that sour
 
 Automatic mode learns from the test: if the source it would ask first failed and the other worked, the one that worked is asked first from then on. If the window is running on its stored copy, a test that finds a working source loads the manifest again straight away.
 
-### Accelerators and the system proxy
+### Gaming VPN mode {#gaming-vpn}
 
-Downloads, manifest loads and the source test all follow Windows' system proxy setting, the way a browser does, so an accelerator or proxy tool that works by setting the system proxy applies to them too.
+If your accelerator routes traffic by process name, start it first and select **Gaming VPN mode**. MapleLink runs a background process named `MapleStory.exe` to fetch the manifest, pre-download patches and download game files. You can follow progress and control transfers in the same window. The process exits when the task finishes.
 
-An accelerator that intercepts traffic per program instead shows here as "No system proxy", but connections still go through it. A PAC auto-config script is not applied, and the Network tile says so.
+If a direct request fails or returns only a cached copy, MapleLink shows a notice, enables this option and retries. It remembers the setting next time you open the manager. Clear the checkbox to try a direct connection again.
+
+The Network tile reports the system proxy and connection test results. “No system proxy” alone cannot tell you whether a per-process accelerator is routing the download.
 
 ### The stored copy for when the source is unreachable
 
@@ -147,6 +187,16 @@ There is no need, and it is not advised. Ask them to press **Test sources** firs
 MapleLink also accepts only a manifest whose download address is beanfun's official CDN over HTTPS. A copy that was edited to point somewhere else is refused; don't use a copy you can't vouch for.
 
 </details>
+
+### Fix “Unable to log in to server” {#network-reset}
+
+Check whether the game servers are undergoing maintenance first. If you only have trouble fetching the manifest, try **Test sources** or **Gaming VPN mode** first.
+
+:::warning A network reset temporarily disconnects the entire computer
+Selecting **Fix “Unable to log in to server”** opens a confirmation dialog. Only **Reset network** starts the reset. Select **Cancel** or press Esc to dismiss it.
+
+This requires administrator privileges. Windows releases and renews IP addresses, flushes the DNS cache and resets TCP/IP and Winsock. Record any static IP or VPN settings beforehand, as you may need to restore them. Restart Windows afterwards.
+:::
 
 ## Manual: use the torrent {#torrent}
 
