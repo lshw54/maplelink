@@ -47,7 +47,7 @@ On the Download & install tab, press **Download and install** and pick an empty 
 - You can **pause** and **resume** at any point, or cancel.
 - Closing part-way is fine: check the same folder again later and finished files are not fetched twice.
 - A file whose connection drops is retried automatically, up to three times. Errors a retry cannot fix, such as a file that does not exist, are reported straight away.
-- **At once** at the bottom sets how many files download at the same time; the default is 6. More connections do not add bandwidth, they share the line: more is faster over a long path, while a slow or rate-limited line does better with fewer — each file finishes sooner and progress is steadier.
+- **At once** sets the maximum number of simultaneous downloads (6 by default). MapleLink adjusts the count based on file sizes and available disk space, keeping 1 GiB free. Replacing files can take less temporary space than the total size of your selection. If the queue has to wait for space, MapleLink shows how much to free and resumes automatically when there is enough room.
 
 When it finishes, point Settings → Game path at `MapleStory.exe` inside that folder.
 
@@ -111,6 +111,8 @@ When MapleLink fetches a fresh production manifest, it also checks the official 
 2. Pause and resume as needed. After an interruption, MapleLink tries to resume from the last saved byte. The download may need to restart if the patch changes or the server does not support resuming.
 3. After release, close the game and choose **Fetch again** or reopen the manager. Once the official version has changed, check the files and select **Download and repair** to apply the patch.
 
+Pre-downloads leave 1 GiB free on the patch cache drive. When the update goes live, the game drive still needs room for new files and temporary copies. If space is tight, MapleLink checks when the patch last reads each original file so it can replace it with a verified copy as soon as it is safe.
+
 ## Launch after update {#auto-launch}
 
 Select **Launch after update** at the bottom of **Check & repair**. This option is off by default. MapleLink remembers your choice on this computer.
@@ -150,7 +152,7 @@ The four tiles at the top of the window show where things stand:
 |---|---|
 | MapleStory TW | The official version, its publish date and the executable's date |
 | Installed client | Whether this folder is up to date, and how many files matched on the last check |
-| Disk space | Free space on that drive, and what a full install or this repair needs |
+| Disk space | Free space on the drive and the size of a full install or the selected files |
 | Network | The region downloads come out in, the official CDN's latency, and whether a system proxy is in use |
 
 ### Where the manifest comes from
