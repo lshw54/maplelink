@@ -55,7 +55,7 @@ const DOWNLOAD_BACKOFF: [std::time::Duration; 2] = [
 const HASH_BUFFER: usize = 1024 * 1024;
 
 /// One file as beanfun publishes it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ManifestFile {
     /// Forward-slash relative path under the game folder.
     pub path: String,
@@ -67,9 +67,13 @@ pub struct ManifestFile {
 }
 
 /// The manifest, reduced to what the client manager needs.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Deserialize, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientManifest {
+    #[serde(default)]
+    pub preload: Option<preload::Offer>,
+    #[serde(default)]
+    pub cached_patch: Option<u64>,
     pub product_name: String,
     pub version: String,
     /// "YYYY/MM/DD" as beanfun published it; empty when absent.
@@ -239,13 +243,16 @@ pub async fn fetch_manifest(
     manifest.manifest_url = url;
     // Both are best effort and independent, and on a route that cannot reach
     // one of them each waits out its whole timeout — so they wait together.
-    let ((size, date), download_list) = tokio::join!(
+    let ((size, date), download_list, offer) = tokio::join!(
         probe_exe_patch(&manifest.version),
-        crate::services::game_download::fetch_download_list()
+        crate::services::game_download::fetch_download_list(),
+        preload::discover(&manifest),
     );
     if let (Some(size), Some(url)) = (size, exe_patch_url(&manifest.version)) {
         use_exe_patch(&mut manifest, url, size);
     }
+    manifest.preload = offer;
+    manifest.cached_patch = preload::cached(&manifest).map(|(_, size)| size);
     manifest.exe_patch_date = date;
     let names: Vec<&str> = match &download_list {
         Ok(items) => items.iter().map(|i| i.name.as_str()).collect(),
@@ -377,6 +384,8 @@ fn parse_manifest(body: &str) -> Result<ClientManifest, String> {
         check_relative_path(&f.path)?;
     }
     Ok(ClientManifest {
+        preload: None,
+        cached_patch: None,
         product_name: raw.product_name,
         version: raw.version,
         publish_date: raw.publish_date,
@@ -480,13 +489,14 @@ pub struct ScanReport {
     pub files: Vec<CheckedFile>,
     pub issue_count: usize,
     pub bytes_to_fetch: u64,
+    pub patch_bytes: Option<u64>,
     /// Present on disk, absent from the manifest. Reported only; never removed.
     pub extra_files: Vec<String>,
     pub cancelled: bool,
 }
 
 /// Progress during a scan or a download.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Deserialize, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     pub done: usize,
@@ -501,7 +511,7 @@ pub struct Progress {
 }
 
 /// One file being fetched right now.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Deserialize, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveFile {
     pub path: String,
@@ -567,9 +577,17 @@ pub async fn scan(
     cancel: Cancel,
     on_progress: impl Fn(Progress) + Send + Sync + 'static,
 ) -> Result<ScanReport, String> {
-    tokio::task::spawn_blocking(move || scan_blocking(&dir, &manifest, mode, &cancel, &on_progress))
-        .await
-        .map_err(|e| format!("scan task failed: {e}"))?
+    let (root, info, control) = (dir.clone(), manifest.clone(), cancel.clone());
+    let mut report = tokio::task::spawn_blocking(move || {
+        scan_blocking(&dir, &manifest, mode, &cancel, &on_progress)
+    })
+    .await
+    .map_err(|e| format!("scan task failed: {e}"))??;
+    if !report.cancelled && report.issue_count > 0 {
+        report.patch_bytes = delta::preview(&root, &info, &report).await;
+        report.cancelled = control.is_cancelled();
+    }
+    Ok(report)
 }
 
 /// Two passes, because they cost wildly different amounts.
@@ -585,6 +603,11 @@ fn scan_blocking(
     cancel: &Cancel,
     on_progress: &(impl Fn(Progress) + Send + Sync),
 ) -> Result<ScanReport, String> {
+    // A major upgrade can change bytes without changing the file length.
+    let mode = match local_version(dir, &manifest.version) {
+        Some(v) if !v.matches_official => ScanMode::Full,
+        _ => mode,
+    };
     let total = manifest.files.len();
     let mut report = ScanReport {
         total_files: total,
@@ -1017,7 +1040,7 @@ fn recycle(_path: &Path) -> Result<(), String> {
     Err("moving to the Recycle Bin is only supported on Windows".to_string())
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Deserialize, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadReport {
     pub requested: usize,
@@ -1026,7 +1049,7 @@ pub struct DownloadReport {
     pub cancelled: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Deserialize, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadFailure {
     pub path: String,
@@ -1104,7 +1127,7 @@ impl DownloadProgress {
 
 /// Where one file has got to. The report at the end says the same thing, but a
 /// 67 GB run is an hour of a list that never moves.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Deserialize, Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FileState {
     Downloading,
@@ -1113,7 +1136,7 @@ pub enum FileState {
 }
 
 /// One file changing state, sent as it happens.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Deserialize, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileEvent {
     pub path: String,
@@ -1150,7 +1173,7 @@ pub async fn download(
     use futures_util::stream::StreamExt;
 
     let wanted: std::collections::HashSet<String> = paths.into_iter().collect();
-    let files: Vec<ManifestFile> = manifest
+    let mut files: Vec<ManifestFile> = manifest
         .files
         .iter()
         .filter(|f| wanted.contains(&f.path))
@@ -1183,6 +1206,22 @@ pub async fn download(
     // every file a cancelled run never reached "written".
     let written = Arc::new(AtomicUsize::new(0));
 
+    if let Some(done) = delta::attempt(&client, &dir, &manifest, &files, &cancel, &progress).await {
+        files.retain(|f| {
+            if !done.contains(&f.path) {
+                return true;
+            }
+            written.fetch_add(1, Ordering::Relaxed);
+            progress.files_done.fetch_add(1, Ordering::Relaxed);
+            progress.bytes_done.fetch_add(f.size, Ordering::Relaxed);
+            on_file(FileEvent {
+                path: f.path.clone(),
+                state: FileState::Done,
+                error: None,
+            });
+            false
+        });
+    }
     futures_util::stream::iter(files)
         .for_each_concurrent(at_once, |f| {
             let (client, dir, manifest, cancel) = (
@@ -1963,6 +2002,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quick_scan_checks_same_size_changes_across_major_versions() {
+        let dir = sample_dir();
+        let base = dir.path().join("Data/Base");
+        std::fs::create_dir_all(&base).unwrap();
+        let mut wz = [0u8; 18];
+        wz[..4].copy_from_slice(b"PKG1");
+        wz[12..16].copy_from_slice(&16u32.to_le_bytes());
+        wz[16..].copy_from_slice(&version_marker(283).to_le_bytes());
+        std::fs::write(base.join("Base.wz"), wz).unwrap();
+        let mut target = manifest();
+        target.version = "V284.1".into();
+        let report = scan(
+            dir.path().into(),
+            Arc::new(target),
+            ScanMode::Quick,
+            Arc::default(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.issue_count, 1);
+        assert_eq!(report.files[1].kind, Some(IssueKind::HashMismatch));
+    }
+
+    #[tokio::test]
     async fn an_empty_folder_reports_every_file_missing() {
         let dir = TempDir::new("mlempty");
         let m = Arc::new(manifest());
@@ -2607,3 +2671,6 @@ mod live_tests {
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }
+
+mod delta;
+pub mod preload;

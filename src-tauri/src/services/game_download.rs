@@ -356,7 +356,7 @@ fn remember(data_dir: &Path, first: ManifestSource, used: ManifestSource) {
 
 /// One try at one source, sent as it starts, so a slow load can say what it is
 /// waiting on instead of a spinner that might as well have hung.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Deserialize, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManifestAttempt {
     pub source: ManifestSource,
@@ -664,6 +664,16 @@ async fn fetch_manifest_at(client: &reqwest::Client, url: &str) -> Result<String
         .ok_or_else(|| Failure::transient("product info body unreadable".to_string()))?;
     full_client_info(&body, url).map_err(Failure::permanent)?;
     Ok(body)
+}
+
+/// Preview only. Never replace the production manifest or its cache with QA.
+pub(super) async fn qa_version() -> Option<String> {
+    let client = manifest_client().ok()?;
+    let url = "https://maplestory-download.beanfun.com/maplestory/productInfo_qa.json";
+    let body = fetch_manifest_at(&client, url).await.ok()?;
+    serde_json::from_str::<ProductInfo>(&body)
+        .ok()
+        .map(|info| info.version)
 }
 
 /// The long way round: ask the catalog where the manifest is, then fetch it.
