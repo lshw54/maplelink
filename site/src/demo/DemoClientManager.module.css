@@ -102,6 +102,55 @@
   border-bottom-color: var(--ml-accent);
   color: var(--ml-text);
 }
+.vpn {
+  margin-left: auto;
+  margin-right: 12px;
+}
+.win label {
+  cursor: pointer;
+}
+.win input[type="checkbox"] {
+  accent-color: var(--ml-accent);
+  margin: 0;
+  width: 12px;
+  height: 12px;
+}
+.dialog {
+  width: min(400px, 90vw);
+  padding: 20px;
+  border: 1px solid var(--ml-border);
+  border-radius: 12px;
+  background: var(--ml-bg);
+  color: var(--ml-text);
+  font-size: 14px;
+}
+.dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+.dialog p {
+  margin: 12px 0 18px;
+}
+.dialog form {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+.dialog .btnMain {
+  color: white;
+  background: #b91c1c;
+}
+.preload {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  min-height: 40px;
+  padding: 5px 10px;
+  border: 1px solid var(--ml-border);
+  border-radius: 8px;
+  background: #141619;
+  font-size: 11px;
+}
 
 /* ---- body ---------------------------------------------------------------- */
 .body {
@@ -257,7 +306,7 @@ span.chip {
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 10px;
   background: #141619;
-  overflow: hidden;
+  overflow: auto;
 }
 .row {
   position: relative;
