@@ -258,6 +258,7 @@ export function ClientManagerApp() {
   const [report, setReport] = useState<ClientScanReportDto | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [outcome, setOutcome] = useState<ClientDownloadReportDto | null>(null);
+  const [preloading, setPreloading] = useState(false);
   const [freeSpace, setFreeSpace] = useState<number | null>(null);
   const [local, setLocal] = useState<ClientLocalVersionDto | null | undefined>(undefined);
   const [paused, setPaused] = useState(false);
@@ -453,11 +454,19 @@ export function ClientManagerApp() {
 
   useEffect(() => {
     if (!dir) return;
-    commands
-      .clientFreeSpace(dir)
-      .then(setFreeSpace)
-      .catch(() => setFreeSpace(null));
-  }, [dir, report]);
+    let disposed = false;
+    const refresh = async () => {
+      const bytes = await commands.clientFreeSpace(dir).catch(() => null);
+      if (!disposed) setFreeSpace(bytes);
+    };
+    void refresh();
+    const interval =
+      phase === "downloading" || preloading ? window.setInterval(refresh, 2000) : undefined;
+    return () => {
+      disposed = true;
+      window.clearInterval(interval);
+    };
+  }, [dir, report, phase, preloading]);
 
   // How this machine reaches the CDN. It needs the manifest for the address,
   // and after that it is measured again only when asked: it costs requests.
@@ -662,7 +671,10 @@ export function ClientManagerApp() {
           });
         }
       } catch (e) {
-        setError(errorMessage(e));
+        const reason = errorMessage(e);
+        setError(
+          reason.includes("DISK_SPACE_UNAVAILABLE") ? t("client.space_unavailable") : reason,
+        );
         setPhase("scanned");
       } finally {
         // Whatever was mid-flight when the run ended is not still downloading —
@@ -755,7 +767,6 @@ export function ClientManagerApp() {
     [dir, phase, scanInto],
   );
 
-  const [preloading, setPreloading] = useState(false);
   const offer = manifest?.preload;
   const staged = offer && offer.saved === offer.size;
   async function preDownload() {
@@ -778,7 +789,8 @@ export function ClientManagerApp() {
         await reloadManifest();
       }
     } catch (e) {
-      setError(errorMessage(e));
+      const reason = errorMessage(e);
+      setError(reason.includes("INSUFFICIENT_DISK_SPACE") ? t("client.cache_space_low") : reason);
     } finally {
       setPreloading(false);
       setPaused(false);
@@ -795,7 +807,7 @@ export function ClientManagerApp() {
         : 0,
     [report, selected],
   );
-  const notEnoughSpace = freeSpace !== null && selectedBytes > freeSpace;
+  const shortfall = phase === "downloading" ? (progress?.spaceShortfall ?? 0) : 0;
   const hasWork = !!report && report.issueCount > 0 && !busy;
 
   const patch =
@@ -848,8 +860,20 @@ export function ClientManagerApp() {
       };
     }
     if (phase === "downloading") {
+      if (shortfall > 0) {
+        return {
+          headline: t("client.space_waiting", { size: formatBytes(shortfall) }),
+          detail: t("client.space_resume"),
+          tone: "warn",
+        };
+      }
       return {
-        headline: t(patch && patch.done === patch.total ? "client.applying" : "client.downloading"),
+        headline: progress?.spaceLimited
+          ? t("client.space_limited", {
+              count: String(progress.active.length),
+              max: String(concurrency),
+            })
+          : t(patch && patch.done === patch.total ? "client.applying" : "client.downloading"),
         detail: patch ? [formatBytes(patch.done), formatBytes(patch.total)].join(" / ") : counted,
         tone: "busy",
         file: progress?.current,
@@ -1042,7 +1066,7 @@ export function ClientManagerApp() {
               : t("client.stat_disk")
           }
           value={freeSpace === null ? "—" : t("client.disk_free", { size: formatBytes(freeSpace) })}
-          valueClass={notEnoughSpace ? "text-red-400" : "text-[var(--text)]"}
+          valueClass={shortfall > 0 ? "text-red-400" : "text-[var(--text)]"}
           sub={
             report && report.issueCount > 0
               ? t("client.disk_need_repair", { size: formatBytes(selectedBytes) })
@@ -1486,19 +1510,13 @@ export function ClientManagerApp() {
                 </div>
               </div>
               {hasWork && (
-                <span
-                  className={`text-[11px] ${notEnoughSpace ? "text-red-400" : "text-text-faint"}`}
-                >
+                <span className="text-[11px] text-text-faint">
                   {t("client.selected", {
                     count: String(selected.size),
                     size: formatBytes(selectedBytes),
                   })}
                   {freeSpace !== null &&
-                    ` · ${
-                      notEnoughSpace
-                        ? t("client.not_enough_space", { size: formatBytes(freeSpace) })
-                        : t("client.free_space", { size: formatBytes(freeSpace) })
-                    }`}
+                    ` · ${t("client.free_space", { size: formatBytes(freeSpace) })}`}
                 </span>
               )}
             </>
@@ -1543,7 +1561,7 @@ export function ClientManagerApp() {
               {hasWork && (
                 <button
                   onClick={runDownload}
-                  disabled={selected.size === 0 || notEnoughSpace}
+                  disabled={selected.size === 0}
                   className="shrink-0 rounded-xl bg-gradient-to-br from-accent to-[var(--accent-dark)] px-7 py-2.5 text-[13px] font-bold text-[var(--on-accent)] transition-all hover:opacity-90 active:scale-95 disabled:opacity-40"
                 >
                   {t("client.download")}

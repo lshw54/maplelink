@@ -111,6 +111,8 @@ export interface ClientProgressDto {
   current: string;
   /** The files in flight, with how far each has got. Empty during a scan. */
   active: ClientActiveFileDto[];
+  spaceLimited?: boolean;
+  spaceShortfall?: number;
 }
 
 /** Where the official file list was asked for. */
