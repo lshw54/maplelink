@@ -252,6 +252,7 @@ pub async fn launch_game(
 /// at its own login screen.
 #[tauri::command]
 pub async fn launch_game_direct(
+    updated_dir: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<u32, ErrorDto> {
@@ -259,6 +260,25 @@ pub async fn launch_game_direct(
     config.game_path =
         game_env_service::resolve_game_path(&config.game_path).map_err(ErrorDto::from)?;
 
+    // The manager may be repairing a second installation. Its folder is
+    // only a guard, never a replacement for the configured executable.
+    if let Some(dir) = updated_dir {
+        let expected = std::path::Path::new(&dir)
+            .join("MapleStory.exe")
+            .canonicalize();
+        let actual = std::path::Path::new(&config.game_path).canonicalize();
+        if !matches!((expected, actual), (Ok(a), Ok(b)) if a == b) {
+            return Err(ErrorDto {
+                code: "UPDATED_GAME_PATH_MISMATCH".into(),
+                message: "The updated folder differs from the configured game path.".into(),
+                category: crate::models::error::ErrorCategory::Configuration,
+                details: None,
+            });
+        }
+        if let Some(pid) = game_launch_service::find_process_pid_by_name("MapleStory.exe") {
+            return Ok(pid);
+        }
+    }
     let dummy_creds = GameCredentials {
         account_id: String::new(),
         otp: String::new(),

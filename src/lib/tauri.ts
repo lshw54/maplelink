@@ -117,7 +117,7 @@ export const commands = {
   // Launcher
   launchGame: (sessionId: string, accountId: string, otp?: string) =>
     invoke<number>("launch_game", { sessionId, accountId, otp: otp ?? null }),
-  launchGameDirect: () => invoke<number>("launch_game_direct"),
+  launchGameDirect: (updatedDir?: string) => invoke<number>("launch_game_direct", { updatedDir }),
   isGameRunning: () => invoke<boolean>("is_game_running"),
   getGamePid: () => invoke<number>("get_game_pid"),
   /** Resolves once the game is confirmed gone; false if it outlived the wait. */

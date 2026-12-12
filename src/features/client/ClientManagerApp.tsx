@@ -1,3 +1,4 @@
+import { launchAfterUpdate } from "./launchAfterUpdate";
 import { loadManifest } from "./loadManifest";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -28,6 +29,7 @@ import type {
 
 type Phase = "loading" | "idle" | "scanning" | "scanned" | "downloading" | "done";
 
+const LAUNCH_AFTER_UPDATE_KEY = "client.launch_after_update";
 /** Answers to the one-time "check automatically?" prompt. */
 const AUTO_CHECK_KEY = "client.auto_check";
 const AUTO_CHECK_ASKED_KEY = "client.auto_check_asked";
@@ -330,6 +332,7 @@ export function ClientManagerApp() {
       setResetting(false);
     }
   }
+  const [launchOnUpdate, setLaunchOnUpdate] = useState(false);
   const [autoCheck, setAutoCheck] = useState(false);
   // Extra files picked for the Recycle Bin, the confirmation, and its outcome.
   const [extraSelected, setExtraSelected] = useState<Set<string>>(new Set());
@@ -380,14 +383,16 @@ export function ClientManagerApp() {
   useEffect(() => {
     let live = true;
     (async () => {
-      const [on, asked, atOnce] = await Promise.all([
+      const [on, asked, launch, atOnce] = await Promise.all([
         commands.prefGet(AUTO_CHECK_KEY).catch(() => null),
         commands.prefGet(AUTO_CHECK_ASKED_KEY).catch(() => null),
+        commands.prefGet(LAUNCH_AFTER_UPDATE_KEY).catch(() => null),
         commands.prefGet(CONCURRENCY_KEY).catch(() => null),
       ]);
       if (!live) return;
       const saved = Number(atOnce);
       if (CONCURRENCY_CHOICES.includes(saved)) setConcurrency(saved);
+      setLaunchOnUpdate(launch === "on");
       setAutoCheck(on === "on");
       setAskAutoCheck(asked !== "1");
       autoOnOpen.current = on === "on" && asked === "1";
@@ -642,6 +647,24 @@ export function ClientManagerApp() {
         const r = await commands.clientDownload(target, paths, concurrency, vpn);
         setOutcome(r);
         setPhase("done");
+        if (launchOnUpdate) {
+          await launchAfterUpdate(
+            r,
+            () => scanInto(target, "full"),
+            () => commands.launchGameDirect(target),
+          ).catch((e: unknown) => {
+            const mismatch =
+              typeof e === "object" &&
+              e !== null &&
+              "code" in e &&
+              e.code === "UPDATED_GAME_PATH_MISMATCH";
+            setError(
+              mismatch
+                ? t("client.launch_mismatch")
+                : t("client.launch_failed", { reason: errorMessage(e) }),
+            );
+          });
+        }
       } catch (e) {
         setError(errorMessage(e));
         setPhase("scanned");
@@ -656,7 +679,7 @@ export function ClientManagerApp() {
         setInFlight(new Map());
       }
     },
-    [concurrency, vpn],
+    [concurrency, vpn, launchOnUpdate, scanInto, t],
   );
 
   /**
@@ -1422,6 +1445,25 @@ export function ClientManagerApp() {
                         className="accent-[var(--accent)]"
                       />
                       <span className="font-semibold">{t("client.auto_check_toggle")}</span>
+                    </label>
+                    <label
+                      title={t("client.launch_after_update_hint")}
+                      className="flex cursor-pointer items-center gap-1.5 text-[11px]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={launchOnUpdate}
+                        disabled={busy || phase === "loading"}
+                        className="accent-[var(--accent)]"
+                        onChange={(e) => {
+                          const enabled = e.target.checked;
+                          setLaunchOnUpdate(enabled);
+                          void commands
+                            .prefSet(LAUNCH_AFTER_UPDATE_KEY, enabled ? "on" : "off")
+                            .catch((err) => setError(errorMessage(err)));
+                        }}
+                      />
+                      <span className="font-semibold">{t("client.launch_after_update")}</span>
                     </label>
                     <span
                       title={t("client.concurrency_hint")}
