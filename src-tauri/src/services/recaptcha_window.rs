@@ -1,6 +1,6 @@
 //! TW Regular (帳密) login — external reCAPTCHA helper window.
 //!
-//! The TW "Regular" (username + password) login on `login.beanfun.com` is
+//! The TW "Regular" (username + password) login on `login.games.gamania.com` is
 //! guarded by Google reCAPTCHA. Inside a bare WebView2 the widget frequently
 //! fails to render — usually because `www.google.com` is unreachable for the
 //! user. This helper opens the *official* login page in a small, frameless
@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
 
 use crate::models::error::ErrorDto;
+use crate::services::beanfun_service::{TW_ENTRY, TW_LOGIN};
 use crate::services::webview_util::{disable_tracking_prevention, WEBVIEW_USER_AGENT};
 
 /// Window label for the external reCAPTCHA helper window.
@@ -39,7 +40,7 @@ pub fn recaptcha_take_delivered() -> bool {
 const RECAPTCHA_INIT_SCRIPT: &str = r#"
 (() => {
   'use strict';
-  // The reCAPTCHA token is origin-locked to login.beanfun.com, so the widget is
+  // The reCAPTCHA token is origin-locked to login.games.gamania.com, so the widget is
   // solved on beanfun's own Login/Index page. Do NOT swap www.google.com for
   // recaptcha.net: the Enterprise endpoint 404s on the mirror, leaving
   // grecaptcha.render undefined. (Mainland support would need that wired up and
@@ -53,7 +54,7 @@ const RECAPTCHA_INIT_SCRIPT: &str = r#"
   const onReady = () => {
     // The helper window first passes through redirect pages (default.aspx →
     // checkin → Login/Index). Only act on the actual login form.
-    if (location.href.indexOf('Login/Index') === -1) return;
+    if (location.origin !== '__TW_LOGIN__' || location.pathname.toLowerCase() !== '/login/index') return;
     console.log('[reCAPTCHA] on Login/Index, watching for token');
 
     if (document.getElementById('__ov')) return;
@@ -238,7 +239,8 @@ pub async fn open_recaptcha_helper_window(
     // Tag the window with its step (consumed by RECAPTCHA_INIT_SCRIPT). The
     // body's braces are safe here: it's interpolated as a value, not reparsed
     // as a format string.
-    let init_script = format!("window.__RECAPTCHA_STEP__ = {step:?};\n{RECAPTCHA_INIT_SCRIPT}");
+    let script = RECAPTCHA_INIT_SCRIPT.replace("__TW_LOGIN__", TW_LOGIN);
+    let init_script = format!("window.__RECAPTCHA_STEP__ = {step:?};\n{script}");
 
     // Use a FRESH (incognito) profile every time. A persistent profile retains
     // beanfun's login cookie, so loading Login/Index auto-completes the pSKey
@@ -253,9 +255,9 @@ pub async fn open_recaptcha_helper_window(
     let cleanup_dir = data_dir.clone();
 
     // Navigate to bflogin/default.aspx — the server redirects to
-    // login.beanfun.com/Login/Index?pSKey={skey} (a bare Login/Index with no
+    // login.games.gamania.com/Login/Index?pSKey={skey} (a bare Login/Index with no
     // pSKey renders blank). Same entry point as open_gamepass_login.
-    let url = "https://tw.beanfun.com/beanfun_block/bflogin/default.aspx?service=999999_T0";
+    let url = TW_ENTRY;
 
     let window = WebviewWindowBuilder::new(
         &app,

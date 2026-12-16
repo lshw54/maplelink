@@ -364,7 +364,17 @@ pub async fn get_advance_check(
 
     let check_state = beanfun_service::get_advance_check_page(&ss.http_client, url.as_deref())
         .await
-        .map_err(to_dto)?;
+        .map_err(|err| match err {
+            beanfun_service::LoginError::Auth(AuthError::AdvanceCheckRequired {
+                url: Some(url),
+            }) => ErrorDto {
+                code: "AUTH_WEB_VERIFICATION".into(),
+                message: "Verification in the browser is required".into(),
+                category: crate::models::error::ErrorCategory::Authentication,
+                details: Some(url),
+            },
+            other => to_dto(other),
+        })?;
 
     tracing::info!("advance check page loaded");
     Ok(check_state)

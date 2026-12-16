@@ -66,10 +66,11 @@ pub async fn extract_webview2_cookies(app: &tauri::AppHandle, label: &str) -> Ve
     let cookies_clone = cookies.clone();
     let tx_clone = tx.clone();
 
+    use super::beanfun_service::{TW_AUTH_HOST, TW_HOST, TW_LOGIN};
     let urls = vec![
-        "https://tw.beanfun.com".to_string(),
-        "https://login.beanfun.com".to_string(),
-        "https://tw.newlogin.beanfun.com".to_string(),
+        format!("https://{TW_HOST}"),
+        TW_LOGIN.to_string(),
+        format!("https://{TW_AUTH_HOST}"),
         // The GamaPass OAuth hop lives here. Classic's GamaPass sign-in goes
         // through the same origin, so without these its authorize step has no
         // session and sends the user back to a password form.

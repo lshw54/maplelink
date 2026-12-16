@@ -123,7 +123,7 @@ fn seed_hosts(host: &str) -> Vec<String> {
         "https://beanfun.com/".to_string(),
         "https://m.beanfun.com/".to_string(),
         "https://event.beanfun.com/".to_string(),
-        "https://login.beanfun.com/".to_string(),
+        super::web_popup_service::login_cookie_origin(host).to_string(),
     ]
 }
 

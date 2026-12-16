@@ -50,10 +50,7 @@ pub async fn web_token_from_jar(
     state: &AppState,
 ) -> Result<String, ErrorDto> {
     let config = state.config.read().await;
-    let host = match config.region {
-        Region::HK => "bfweb.hk.beanfun.com",
-        Region::TW => "tw.beanfun.com",
-    };
+    let host = super::beanfun_service::url_host(&config.region);
     drop(config);
 
     let jar_url: url::Url = format!("https://{host}/").parse().unwrap();
@@ -72,9 +69,18 @@ pub async fn web_token_from_jar(
 
 /// The host and URL path segment beanfun uses for a region.
 pub fn region_web_host(region: &Region) -> (&'static str, &'static str) {
-    match region {
-        Region::HK => ("bfweb.hk.beanfun.com", "HK"),
-        Region::TW => ("tw.beanfun.com", "TW"),
+    let path = match region {
+        Region::HK => "HK",
+        Region::TW => "TW",
+    };
+    (super::beanfun_service::url_host(region), path)
+}
+
+pub(super) fn login_cookie_origin(host: &str) -> &'static str {
+    if host == super::beanfun_service::TW_HOST {
+        super::beanfun_service::TW_LOGIN
+    } else {
+        "https://login.beanfun.com/"
     }
 }
 
@@ -253,8 +259,7 @@ pub async fn open_gash_popup(
 
     // Step 4: Seed cookies via native COM CookieManager
     // This sets HttpOnly cookies (bfWebToken, ASP.NET_SessionId, etc.) that
-    // document.cookie cannot access. Domain=.beanfun.com with leading dot
-    // ensures subdomain matching (bfweb.hk.beanfun.com, etc.)
+    // document.cookie cannot access.
     if let Err(e) = cookie_native::seed_cookies_native(window.as_ref(), &seed_cookies) {
         tracing::warn!("Native cookie seeding failed: {e}, falling back to JS injection");
         // Fallback: navigate to host first, then inject via document.cookie
@@ -271,14 +276,20 @@ pub async fn open_gash_popup(
             })
             .unwrap_or_default();
         if !cookies.is_empty() {
+            let scope = if region == Region::HK {
+                "domain=.beanfun.com; "
+            } else {
+                ""
+            };
             let inject_js = format!(
                 r#"(function() {{
-                    `{cookies}`.split(';').forEach(c => {{
+                    if (location.origin !== 'https://{host}') return;
+                    {cookies}.split(';').forEach(c => {{
                         const t = c.trim();
-                        if (t) document.cookie = t + '; path=/; domain=.beanfun.com; SameSite=None; Secure';
+                        if (t) document.cookie = t + '; path=/; {scope}SameSite=None; Secure';
                     }});
                 }})();"#,
-                cookies = cookies
+                cookies = serde_json::json!(cookies)
             );
             let _ = window.eval(&inject_js);
         }
@@ -387,7 +398,7 @@ pub async fn open_auth_popup(
             "https://beanfun.com/",
             "https://event.beanfun.com/",
             "https://m.beanfun.com/",
-            "https://login.beanfun.com/",
+            login_cookie_origin(host),
         ],
     );
 

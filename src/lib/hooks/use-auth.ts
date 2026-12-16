@@ -157,7 +157,7 @@ export function useLogin() {
         // each step WITHOUT a reCAPTCHA first, so IsRecaptcha=false accounts get
         // the exact v0.3.6 experience (empty tokens, NO popup); only when beanfun
         // replies RecaptchaRequired do we open the on-origin popup (token is
-        // domain-locked to login.beanfun.com).
+        // bound to the official TW login origin).
         //
         // IMPORTANT: the non-resume attempt MUST go through twLoginCheck — it
         // stashes the skey/form-token on the session. When AdvanceCheckRequired

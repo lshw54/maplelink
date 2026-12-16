@@ -9,6 +9,7 @@ use tauri::Manager;
 use crate::models::app_state::AppState;
 use crate::models::error::ErrorDto;
 use crate::models::session::SessionDto;
+use crate::services::beanfun_service::{TW_AUTH_HOST, TW_ENTRY, TW_HOST, TW_LOGIN};
 use crate::services::webview_util::{
     disable_tracking_prevention, extract_webview2_cookies, WEBVIEW_USER_AGENT,
 };
@@ -89,9 +90,9 @@ pub async fn open_gamepass_login_window(
     }
 
     // Navigate to bflogin/default.aspx — the server will redirect to
-    // login.beanfun.com/Login/Index?pSKey={skey} automatically.
+    // login.games.gamania.com/Login/Index?pSKey={skey} automatically.
     // This way the WebView2 has the same session cookies as the skey request.
-    let start_url = "https://tw.beanfun.com/beanfun_block/bflogin/default.aspx?service=999999_T0";
+    let start_url = TW_ENTRY;
     tracing::info!(
         passkey_source = manager.map_or("windows", |m| m.key()),
         incognito,
@@ -103,17 +104,12 @@ pub async fn open_gamepass_login_window(
         r#"
     (() => {{
         const SESSION_ID = "{}";
-        const url = window.location.href;
-        const onBeanfun = url.includes('beanfun.com');
-        const onLoginPage = url.includes('Login/Index');
-        const onGamania = url.includes('accounts.gamania.com');
-        const onDefaultAspx = url.includes('bflogin/default.aspx');
+        const {{ origin, pathname }} = window.location;
+        const onLoginPage = origin === '{TW_LOGIN}' && pathname.toLowerCase() === '/login/index';
+        const onPortal = origin === 'https://{TW_HOST}' && !pathname.toLowerCase().endsWith('/bflogin/default.aspx');
+        if (!onLoginPage && !onPortal) return;
 
         Object.defineProperty(navigator, 'webdriver', {{get: () => false}});
-
-        // Skip: initial redirect page, gamania OAuth, non-beanfun pages
-        if (onDefaultAspx || onGamania || !onBeanfun) return;
-
         const _origFetch = window.fetch;
 
         // On login page: auto-click GamePass button
@@ -143,9 +139,9 @@ pub async fn open_gamepass_login_window(
             return;
         }}
 
-        // On beanfun.com post-login pages (return.aspx, index.aspx, etc)
+        // On TW portal post-login pages (return.aspx, index.aspx, etc)
         // Poll echo_token, then fetch accounts, then signal backend
-        console.log('[GamePass] post-login page detected:', url);
+        console.log('[GamePass] post-login page detected:', pathname);
 
         (async function() {{
             // Poll echo_token until session is confirmed
@@ -153,7 +149,7 @@ pub async fn open_gamepass_login_window(
             for (let i = 0; i < 60; i++) {{
                 try {{
                     const r = await _origFetch(
-                        'https://tw.beanfun.com/beanfun_block/generic_handlers/echo_token.ashx?webtoken=1',
+                        'https://{TW_HOST}/beanfun_block/generic_handlers/echo_token.ashx?webtoken=1',
                         {{ credentials: 'include' }}
                     );
                     const t = await r.text();
@@ -177,13 +173,13 @@ pub async fn open_gamepass_login_window(
             try {{
                 const sc = '610074', sr = 'T9';
                 await _origFetch(
-                    'https://tw.beanfun.com/beanfun_block/auth.aspx?channel=game_zone'
+                    'https://{TW_HOST}/beanfun_block/auth.aspx?channel=game_zone'
                     + '&page_and_query=game_start.aspx%3Fservice_code_and_region%3D' + sc + '_' + sr
                     + '&web_token=1',
                     {{ credentials: 'include' }}
                 );
                 const listResp = await _origFetch(
-                    'https://tw.beanfun.com/beanfun_block/game_zone/game_server_account_list.aspx'
+                    'https://{TW_HOST}/beanfun_block/game_zone/game_server_account_list.aspx'
                     + '?sc=' + sc + '&sr=' + sr + '&dt=' + Date.now(),
                     {{ credentials: 'include' }}
                 );
@@ -389,7 +385,14 @@ pub async fn try_finalize_gamepass(
     // when it's a real token, not the "cookie_auth" placeholder).
     let real_web_token = all_cookies
         .iter()
-        .find(|(name, _, _, _)| name == "bfWebToken")
+        .find(|(name, value, domain, _)| {
+            name == "bfWebToken"
+                && !value.is_empty()
+                && matches!(
+                    domain.trim_start_matches('.'),
+                    TW_HOST | "games.gamania.com" | "gamania.com"
+                )
+        })
         .map(|(_, value, _, _)| value.clone())
         .filter(|v| !v.is_empty())
         .or_else(|| {
@@ -413,11 +416,7 @@ pub async fn try_finalize_gamepass(
         return Ok(true);
     }
 
-    tracing::info!(
-        "GamePass: finalizing — {} cookies, bfWebToken = {}...",
-        all_cookies.len(),
-        &real_web_token[..real_web_token.len().min(20)]
-    );
+    tracing::info!(count = all_cookies.len(), "GamePass: finalizing");
 
     // Inject ALL cookies into the session's reqwest jar
     inject_cookies_into_jar(&ss.cookie_jar, &all_cookies);
@@ -474,23 +473,18 @@ fn inject_cookies_into_jar(
     jar: &std::sync::Arc<reqwest::cookie::Jar>,
     cookies: &[crate::services::cookie_native::SeedCookie],
 ) {
-    let tw_url: url::Url = "https://tw.beanfun.com/".parse().unwrap();
-    let login_url: url::Url = "https://login.beanfun.com/".parse().unwrap();
-    let newlogin_url: url::Url = "https://tw.newlogin.beanfun.com/".parse().unwrap();
+    let tw_url: url::Url = format!("https://{TW_HOST}/").parse().unwrap();
+    let login_url: url::Url = TW_LOGIN.parse().unwrap();
+    let auth_url: url::Url = format!("https://{TW_AUTH_HOST}/").parse().unwrap();
     let openid_url: url::Url = "https://openid.beanfun.com/".parse().unwrap();
 
     for (name, value, domain, path) in cookies {
-        let clean_domain = domain.trim_start_matches('.');
-        // openid is checked first: it does not contain "login.beanfun.com", so
-        // it would otherwise land on the tw origin and never be sent back.
-        let jar_url = if clean_domain.contains("openid.beanfun.com") {
-            &openid_url
-        } else if clean_domain.contains("login.beanfun.com") && !clean_domain.contains("newlogin") {
-            &login_url
-        } else if clean_domain.contains("newlogin") {
-            &newlogin_url
-        } else {
-            &tw_url
+        let jar_url = match domain.trim_start_matches('.') {
+            "openid.beanfun.com" | "beanfun.com" => &openid_url,
+            TW_AUTH_HOST => &auth_url,
+            host if Some(host) == login_url.host_str() => &login_url,
+            TW_HOST | "games.gamania.com" | "gamania.com" => &tw_url,
+            _ => continue,
         };
         let path_str = if path.is_empty() { "/" } else { path.as_str() };
         let cookie_str = format!("{}={}; Domain={}; Path={}", name, value, domain, path_str);
