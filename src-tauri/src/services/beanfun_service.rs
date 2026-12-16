@@ -2,7 +2,7 @@
 //!
 //! Implements the real HK login flow (regular + TOTP), game account retrieval,
 //! and OTP credential fetching based on the original Beanfun client.
-//! TW region flows are kept as placeholders.
+//! TW sign-in and game services share a regional session cookie jar.
 //!
 //! All network I/O lives here — the rest of the app calls these functions
 //! through [`crate::commands`] handlers.
@@ -33,10 +33,15 @@ const BROWSER_UA: &str = USER_AGENT;
 const SEC_CH_UA: &str =
     "\"Not;A=Brand\";v=\"8\", \"Chromium\";v=\"150\", \"Google Chrome\";v=\"150\"";
 
-/// Magic constant used in the OTP retrieval request.
-/// beanfun TW.
-const TW_HOST: &str = "tw.beanfun.com";
+/// Keep the portal, login API and identity service in the same TW domain family.
+/// HK's registered-device flow still uses its own legacy callback.
+pub(super) const TW_HOST: &str = "tw.games.gamania.com";
+pub(super) const TW_LOGIN: &str = "https://login.games.gamania.com";
+pub(super) const TW_AUTH_HOST: &str = "auth.games.gamania.com";
+pub(super) const TW_ENTRY: &str =
+    "https://tw.games.gamania.com/beanfun_block/bflogin/default.aspx?service=999999_T0";
 
+/// Magic constant used in the OTP retrieval request.
 const OTP_PPPPP: &str = "1F552AEAFF976018F942B13690C990F60ED01510DDF89165F1658CCE7BC21DBA";
 
 /// Default service code for MapleStory.
@@ -197,7 +202,7 @@ pub async fn totp_verify(
 pub async fn logout(client: &Client, region: &Region) -> Result<(), LoginError> {
     let (host, login_host) = match region {
         Region::HK => ("bfweb.hk.beanfun.com", "login.hk.beanfun.com"),
-        Region::TW => ("tw.beanfun.com", "tw.newlogin.beanfun.com"),
+        Region::TW => (TW_HOST, TW_AUTH_HOST),
     };
 
     let _ = http_get_text(
@@ -307,10 +312,7 @@ pub async fn fetch_account_create_time(
     sr: &str,
     sn: &str,
 ) -> String {
-    let host = match region {
-        Region::HK => "bfweb.hk.beanfun.com",
-        Region::TW => "tw.beanfun.com",
-    };
+    let host = url_host(region);
     let timestamp = get_current_time_method2();
     let url = format!(
         "https://{host}/beanfun_block/game_zone/game_start_step2.aspx\
@@ -410,13 +412,8 @@ pub async fn get_game_credentials(
 /// Ping the beanfun server to keep the session alive.
 /// Fire-and-forget: catches all errors, never triggers logout.
 pub async fn ping(client: &Client, region: &Region) {
-    let host = match region {
-        Region::HK => "bfweb.hk",
-        Region::TW => "tw",
-    };
-    let url = format!(
-        "https://{host}.beanfun.com/beanfun_block/generic_handlers/echo_token.ashx?webtoken=1"
-    );
+    let host = url_host(region);
+    let url = format!("https://{host}/beanfun_block/generic_handlers/echo_token.ashx?webtoken=1");
     match http_get_text(client, &url).await {
         Ok(body) => {
             tracing::info!("session ping ({:?}): ok, body_len={}", region, body.len());
@@ -433,13 +430,9 @@ pub async fn ping(client: &Client, region: &Region) {
 /// response for the `RemainPoint` value. Returns `0` when the field is
 /// absent or unparseable.
 pub async fn get_remain_point(client: &Client, region: &Region) -> Result<i32, LoginError> {
-    let host = match region {
-        Region::HK => "bfweb.hk",
-        Region::TW => "tw",
-    };
-    let url = format!(
-        "https://{host}.beanfun.com/beanfun_block/generic_handlers/get_remain_point.ashx?webtoken=1"
-    );
+    let host = url_host(region);
+    let url =
+        format!("https://{host}/beanfun_block/generic_handlers/get_remain_point.ashx?webtoken=1");
     let body = http_get_text(client, &url).await?;
 
     let re = Regex::new(r#""RemainPoint"\s*:\s*"(\d+)""#)
@@ -471,7 +464,7 @@ pub async fn change_display_name(
         return Ok(false);
     }
 
-    let url = "https://tw.beanfun.com/generic_handlers/gamezone.ashx";
+    let url = format!("https://{TW_HOST}/generic_handlers/gamezone.ashx");
 
     let form = [
         ("strFunction", "ChangeServiceAccountDisplayName"),
@@ -481,14 +474,14 @@ pub async fn change_display_name(
     ];
 
     let resp = client
-        .post(url)
+        .post(&url)
         .header("User-Agent", USER_AGENT)
         .form(&form)
         .send()
         .await
-        .map_err(|e| map_reqwest_error(url, e))?;
+        .map_err(|e| map_reqwest_error(&url, e))?;
 
-    let body = resp.text().await.map_err(|e| map_reqwest_error(url, e))?;
+    let body = resp.text().await.map_err(|e| map_reqwest_error(&url, e))?;
 
     tracing::debug!("change_display_name response: {body}");
 
@@ -640,8 +633,8 @@ fn int_result_ok(json: &serde_json::Value) -> bool {
     }
 }
 
-/// Bare hostname of the gamezone handler for `region`.
-fn url_host(region: &Region) -> &'static str {
+/// Host that owns the signed-in platform session for each region.
+pub(super) fn url_host(region: &Region) -> &'static str {
     match region {
         Region::HK => "bfweb.hk.beanfun.com",
         Region::TW => TW_HOST,
@@ -688,17 +681,19 @@ pub async fn get_email(client: &Client, region: &Region) -> Result<String, Login
     match region {
         Region::HK => Ok(String::new()),
         Region::TW => {
-            let url = "https://tw.beanfun.com/beanfun_block/loader.ashx?service_code=999999&service_region=T0";
+            let url = format!(
+                "https://{TW_HOST}/beanfun_block/loader.ashx?service_code=999999&service_region=T0"
+            );
 
             let resp = client
-                .get(url)
+                .get(&url)
                 .header("User-Agent", USER_AGENT)
-                .header("Referer", "https://tw.beanfun.com/")
+                .header("Referer", format!("https://{TW_HOST}/"))
                 .send()
                 .await
-                .map_err(|e| map_reqwest_error(url, e))?;
+                .map_err(|e| map_reqwest_error(&url, e))?;
 
-            let body = resp.text().await.map_err(|e| map_reqwest_error(url, e))?;
+            let body = resp.text().await.map_err(|e| map_reqwest_error(&url, e))?;
 
             let re = Regex::new(r#"BeanFunBlock\.LoggedInUserData\.Email\s*=\s*"([^"]+)""#)
                 .map_err(|_| parse_error_str("failed to compile email regex"))?;
@@ -1394,83 +1389,102 @@ async fn hk_wait_for_registered_device_approval(
 // TW Login Implementation
 // ---------------------------------------------------------------------------
 
-/// Get the TW session key (pSKey) from the first redirect of bflogin/default.aspx.
-///
-/// Beanfun puts the pSKey in the **first** redirect's `Location`. The session
-/// client follows redirects, so it can only see the END of the chain — which
-/// sometimes lands on a check-in / `BlockIPMessage` page with no key, producing
-/// spurious "no session key" failures. So do this one request with a
-/// non-following client (sharing the session cookie jar) and read that first
-/// `Location` directly.
+/// Keep the first key while visiting the identity service's check-in pages.
+/// These hops set cookies in the same jar that the login API will use.
 async fn tw_get_session_key(
     cookie_jar: &std::sync::Arc<reqwest::cookie::Jar>,
 ) -> Result<String, LoginError> {
-    let url = "https://tw.beanfun.com/beanfun_block/bflogin/default.aspx?service=999999_T0";
-    tracing::info!(url, "TW session-key request start");
-
-    let noredirect = Client::builder()
+    let client = Client::builder()
         .cookie_provider(cookie_jar.clone())
         .redirect(reqwest::redirect::Policy::none())
         .http1_only()
         .timeout(std::time::Duration::from_secs(30))
         .build()
-        .map_err(|e| map_reqwest_error(url, e))?;
+        .map_err(|e| map_reqwest_error(TW_ENTRY, e))?;
 
-    // Match the session client's browser fingerprint so the request isn't
-    // bot-flagged (UA + client hints), while overriding Accept/Accept-Encoding.
-    let resp = noredirect
-        .get(url)
-        .header("User-Agent", USER_AGENT)
-        .header("sec-ch-ua", SEC_CH_UA)
-        .header("sec-ch-ua-mobile", "?0")
-        .header("sec-ch-ua-platform", "\"Windows\"")
-        .header("Accept-Language", "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7")
-        .header("Accept", "text/html")
-        .header("Accept-Encoding", "identity")
-        .send()
-        .await
-        .map_err(|e| map_reqwest_error(url, e))?;
+    let mut url = url::Url::parse(TW_ENTRY).expect("static TW entry URL");
+    let mut key = None;
+    for _ in 0..5 {
+        let resp = client
+            .get(url.clone())
+            .header("User-Agent", USER_AGENT)
+            .header("sec-ch-ua", SEC_CH_UA)
+            .header("sec-ch-ua-mobile", "?0")
+            .header("sec-ch-ua-platform", "\"Windows\"")
+            .header("Accept-Language", "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7")
+            .header("Accept", "text/html")
+            .header("Accept-Encoding", "identity")
+            .send()
+            .await
+            .map_err(|e| map_reqwest_error(TW_ENTRY, e.without_url()))?;
 
-    let status = resp.status();
-    let location = resp
-        .headers()
-        .get(reqwest::header::LOCATION)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    let final_url = resp.url().to_string();
-    tracing::info!(
-        status = %status,
-        location = %location,
-        final_url = %final_url,
-        "TW session-key response received"
-    );
+        if !resp.status().is_redirection() {
+            if resp.status().is_success() && url.host_str() == Some(TW_AUTH_HOST) {
+                // checkin_step2.aspx hands off to Login/Index in JavaScript.
+                if let Some(key) = key {
+                    return Ok(key);
+                }
+            }
+            break;
+        }
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|h| h.to_str().ok())
+            .ok_or_else(|| parse_error_str("missing TW sign-in redirect"))?;
+        url = tw_sign_in_redirect(&url, location)?;
+        if let Some(next) = extract_tw_session_key(url.as_str()) {
+            key = Some(next);
+        }
+        if url.origin().ascii_serialization() == TW_LOGIN {
+            // The caller loads the form once to obtain its verification field.
+            break;
+        }
+    }
+    if url.origin().ascii_serialization() == TW_LOGIN {
+        if let Some(key) = key {
+            return Ok(key);
+        }
+    }
+    Err(LoginError::Auth(AuthError::InvalidCredentials {
+        reason: "failed to obtain TW session key".into(),
+    }))
+}
 
-    extract_tw_session_key(&location)
-        .or_else(|| extract_tw_session_key(&final_url))
-        .ok_or_else(|| {
-            let target = if location.is_empty() {
-                final_url.as_str()
-            } else {
-                location.as_str()
-            };
-            tracing::error!("no pSKey found in TW session-key response: {target}");
-
-            let reason = if target.contains("BlockIPMessage") {
-                "Beanfun temporarily blocked this IP (too many attempts) — please wait a few minutes and try again".into()
-            } else {
-                "failed to obtain TW session key".into()
-            };
-
-            LoginError::Auth(AuthError::InvalidCredentials { reason })
-        })
+fn tw_sign_in_redirect(base: &url::Url, location: &str) -> Result<url::Url, LoginError> {
+    let url = base
+        .join(location)
+        .map_err(|_| parse_error_str("invalid TW sign-in redirect"))?;
+    if url
+        .path()
+        .to_ascii_lowercase()
+        .ends_with("/blockipmessage.htm")
+    {
+        return Err(LoginError::Auth(AuthError::InvalidCredentials {
+            reason: "Beanfun temporarily blocked this IP (too many attempts) — please wait a few minutes and try again".into(),
+        }));
+    }
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !(url.host_str() == Some(TW_AUTH_HOST)
+            || (url.origin().ascii_serialization() == TW_LOGIN
+                && url.path().eq_ignore_ascii_case("/Login/Index")))
+    {
+        return Err(parse_error_str("unexpected TW sign-in redirect"));
+    }
+    Ok(url)
 }
 
 fn extract_tw_session_key(url: &str) -> Option<String> {
-    let re = Regex::new(r"[pP]?[sS][Kk]ey=([^&\s]+)").ok()?;
-    re.captures(url)
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_string())
+    let url = url::Url::parse(url).ok()?;
+    url.query()?.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        ((name.eq_ignore_ascii_case("pSKey") || name.eq_ignore_ascii_case("skey"))
+            && !value.is_empty())
+        .then(|| value.to_owned())
+    })
 }
 
 /// Full TW regular login flow using the new JSON API.
@@ -1482,7 +1496,6 @@ async fn tw_login(
     tokens: &RecaptchaTokens,
 ) -> Result<Session, LoginError> {
     let skey = tw_get_session_key(cookie_jar).await?;
-    tracing::debug!("TW session key: {}", &skey[..skey.len().min(20)]);
 
     tw_login_with_session_key(client, account, password, cookie_jar, &skey, tokens).await
 }
@@ -1495,7 +1508,7 @@ async fn tw_login_with_session_key(
     skey: &str,
     tokens: &RecaptchaTokens,
 ) -> Result<Session, LoginError> {
-    let api_base = "https://login.beanfun.com";
+    let api_base = TW_LOGIN;
     let index_url = format!("{api_base}/Login/Index?pSKey={skey}");
 
     // Step 1: Get index page and __RequestVerificationToken
@@ -1534,7 +1547,7 @@ pub async fn tw_login_check(
     let skey = tw_get_session_key(cookie_jar).await?;
     tracing::debug!("TW (phase 1) session key obtained");
 
-    let api_base = "https://login.beanfun.com";
+    let api_base = TW_LOGIN;
     let index_url = format!("{api_base}/Login/Index?pSKey={skey}");
     let index_html = http_get_text(client, &index_url).await?;
     let form_token = extract_request_verification_token(&index_html)?;
@@ -1573,6 +1586,25 @@ pub async fn tw_login_submit(
     .await
 }
 
+/// Both phases must use the same login origin and refer to the same form.
+fn tw_login_post(
+    client: &Client,
+    action: &str,
+    skey: &str,
+    form_token: &str,
+) -> reqwest::RequestBuilder {
+    with_browser_xhr_headers(
+        client
+            .post(format!("{TW_LOGIN}/Login/{action}?pSKey={skey}"))
+            .header("User-Agent", BROWSER_UA)
+            .header("Content-Type", "application/json; charset=utf-8")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("RequestVerificationToken", form_token)
+            .header("Referer", format!("{TW_LOGIN}/Login/Index?pSKey={skey}"))
+            .header("Origin", TW_LOGIN),
+    )
+}
+
 /// POST `CheckAccountType` with the first reCAPTCHA token (empty when the
 /// account needs no captcha). Returns the captcha token the server echoes back
 /// — used as the `AccountLogin` fallback in the no-reCAPTCHA case.
@@ -1583,52 +1615,33 @@ async fn tw_check_account_type(
     account: &str,
     check_token: Option<&str>,
 ) -> Result<String, LoginError> {
-    let api_base = "https://login.beanfun.com";
-    let index_url = format!("{api_base}/Login/Index?pSKey={skey}");
-    let check_url = format!("{api_base}/Login/CheckAccountType?pSKey={skey}");
     let check_body = serde_json::json!({
         "Account": account,
         "Captcha": check_token.unwrap_or(""),
         "__RequestVerificationToken": form_token,
     });
 
-    let check_resp = with_browser_xhr_headers(
-        client
-            .post(&check_url)
-            .header("User-Agent", BROWSER_UA)
-            .header("Content-Type", "application/json; charset=utf-8")
-            .header("X-Requested-With", "XMLHttpRequest")
-            .header("RequestVerificationToken", form_token)
-            .header("Referer", &index_url)
-            .header("Origin", api_base),
-    )
-    .json(&check_body)
-    .send()
-    .await
-    .map_err(|e| map_reqwest_error(&check_url, e))?;
+    let check_resp = tw_login_post(client, "CheckAccountType", skey, form_token)
+        .json(&check_body)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| map_reqwest_error(TW_LOGIN, e.without_url()))?;
 
     let check_text = check_resp.text().await.unwrap_or_default();
-    tracing::debug!(
-        "TW CheckAccountType response: {}",
-        &check_text[..check_text.len().min(500)]
-    );
-    let check_json = serde_json::from_str::<serde_json::Value>(&check_text).ok();
-
-    let result_code = check_json
-        .as_ref()
-        .and_then(|j| j["ResultCode"].as_i64())
-        .unwrap_or(1);
-    let result_msg = check_json
-        .as_ref()
-        .and_then(|j| j["ResultMessage"].as_str())
-        .unwrap_or("");
+    let check_json = serde_json::from_str::<serde_json::Value>(&check_text)
+        .map_err(|_| parse_error_str("invalid CheckAccountType response"))?;
+    let result_code = check_json["ResultCode"]
+        .as_i64()
+        .ok_or_else(|| parse_error_str("missing CheckAccountType result"))?;
+    let result_msg = check_json["ResultMessage"].as_str().unwrap_or("");
 
     // ResultCode 1 == Success (beanfun convention). Surface anything else.
     if result_code != 1 {
         // If beanfun is asking for a reCAPTCHA (account flagged IsRecaptcha) and
         // we didn't send a token, signal the caller to obtain one and retry —
         // most accounts don't need it, so we try without one first.
-        if recaptcha_required(check_json.as_ref(), result_msg) && is_blank(check_token) {
+        if recaptcha_required(Some(&check_json), result_msg) && is_blank(check_token) {
             return Err(LoginError::Auth(AuthError::RecaptchaRequired));
         }
         return Err(LoginError::Auth(AuthError::InvalidCredentials {
@@ -1636,10 +1649,10 @@ async fn tw_check_account_type(
         }));
     }
 
-    Ok(check_json
-        .as_ref()
-        .and_then(|j| j["ResultData"]["Captcha"].as_str().map(String::from))
-        .unwrap_or_default())
+    Ok(check_json["ResultData"]["Captcha"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
 }
 
 /// Whether `token` is absent or empty.
@@ -1711,9 +1724,6 @@ async fn tw_account_login(
     fallback_captcha: &str,
     cookie_jar: &std::sync::Arc<reqwest::cookie::Jar>,
 ) -> Result<Session, LoginError> {
-    let api_base = "https://login.beanfun.com";
-    let index_url = format!("{api_base}/Login/Index?pSKey={skey}");
-
     // The reCAPTCHA token solved after the password is what AccountLogin
     // validates against; fall back to the server-echoed token (no-captcha case).
     let captcha_token = match login_token {
@@ -1721,7 +1731,6 @@ async fn tw_account_login(
         _ => fallback_captcha.to_string(),
     };
 
-    let login_url = format!("{api_base}/Login/AccountLogin?pSKey={skey}");
     let login_body = serde_json::json!({
         "Account": account,
         "Pasw": password,
@@ -1730,26 +1739,14 @@ async fn tw_account_login(
         "__RequestVerificationToken": form_token,
     });
 
-    let login_resp = with_browser_xhr_headers(
-        client
-            .post(&login_url)
-            .header("User-Agent", BROWSER_UA)
-            .header("Content-Type", "application/json; charset=utf-8")
-            .header("X-Requested-With", "XMLHttpRequest")
-            .header("RequestVerificationToken", form_token)
-            .header("Referer", &index_url)
-            .header("Origin", api_base),
-    )
-    .json(&login_body)
-    .send()
-    .await
-    .map_err(|e| map_reqwest_error(&login_url, e))?;
+    let login_resp = tw_login_post(client, "AccountLogin", skey, form_token)
+        .json(&login_body)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| map_reqwest_error(TW_LOGIN, e.without_url()))?;
 
     let login_text = login_resp.text().await.unwrap_or_default();
-    tracing::debug!(
-        "TW AccountLogin response: {}",
-        &login_text[..login_text.len().min(500)]
-    );
 
     let login_json: serde_json::Value = serde_json::from_str(&login_text)
         .map_err(|_| parse_error_str("failed to parse AccountLogin response"))?;
@@ -1814,7 +1811,30 @@ async fn tw_account_login(
     }
 }
 
-/// TW SendLogin flow: GET SendLogin page → parse form → POST return.aspx → extract bfWebToken.
+/// Some sign-ins redirect straight to the portal. Only accept a fresh
+/// platform cookie there, never a login form, holding page or stale session.
+fn tw_redirect_session(
+    url: &url::Url,
+    jar: &std::sync::Arc<reqwest::cookie::Jar>,
+    previous: &str,
+) -> Result<String, LoginError> {
+    let path = url.path().to_ascii_lowercase();
+    let token = read_bf_web_token(jar, TW_HOST);
+    if url.scheme() == "https"
+        && url.host_str() == Some(TW_HOST)
+        && url.port().is_none()
+        && !path.ends_with("/blockipmessage.htm")
+        && !path.ends_with("/bflogin/default.aspx")
+        && !token.is_empty()
+        && token != previous
+    {
+        Ok(token)
+    } else {
+        Err(parse_error_str("unexpected TW sign-in landing page"))
+    }
+}
+
+/// TW SendLogin flow: follow a portal redirect or post the official return form.
 ///
 /// This is the shared completion step used by both regular login and QR login.
 async fn tw_send_login_flow(
@@ -1822,12 +1842,13 @@ async fn tw_send_login_flow(
     skey: &str,
     cookie_jar: &std::sync::Arc<reqwest::cookie::Jar>,
 ) -> Result<String, LoginError> {
-    let api_base = "https://login.beanfun.com";
+    let api_base = TW_LOGIN;
     let index_url = format!("{api_base}/Login/Index?pSKey={skey}");
 
     // Step 4a: GET SendLogin page
     let send_login_url = format!("{api_base}/Login/SendLogin");
-    let send_login_html = client
+    let previous = read_bf_web_token(cookie_jar, TW_HOST);
+    let response = client
         .get(&send_login_url)
         .header("User-Agent", USER_AGENT)
         .header("Referer", &index_url)
@@ -1837,16 +1858,17 @@ async fn tw_send_login_flow(
         )
         .send()
         .await
-        .map_err(|e| map_reqwest_error(&send_login_url, e))?
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| map_reqwest_error(&send_login_url, e.without_url()))?;
+    if response.url().origin().ascii_serialization() != TW_LOGIN {
+        return tw_redirect_session(response.url(), cookie_jar, &previous);
+    }
+    let send_login_html = response
         .text()
         .await
-        .unwrap_or_default();
+        .map_err(|e| map_reqwest_error(&send_login_url, e.without_url()))?;
 
-    tracing::debug!(
-        "TW SendLogin HTML length={}, preview={}",
-        send_login_html.len(),
-        &send_login_html[..send_login_html.len().min(500)]
-    );
+    tracing::debug!(length = send_login_html.len(), "TW SendLogin response");
 
     // Parse hidden form fields (exclude type="submit" inputs)
     let input_re = Regex::new(r#"<input[^>]+>"#)
@@ -1878,113 +1900,49 @@ async fn tw_send_login_flow(
 
     tracing::debug!("TW SendLogin form fields: {}", form_fields.len());
 
-    // Step 4b: POST to return.aspx WITHOUT following redirects.
-    // The C# code sets redirect=false and reads bfWebToken from Set-Cookie.
-    // We build a temporary no-redirect client and manually forward cookies.
-    let return_url = "https://tw.beanfun.com/beanfun_block/bflogin/return.aspx";
-
-    // Encode form body
-    let form_body: String = form_fields
-        .iter()
-        .map(|(k, v)| format!("{}={}", urlencoding::encode(k), urlencoding::encode(v)))
-        .collect::<Vec<_>>()
-        .join("&");
-
-    // Collect cookies from the shared cookie jar
-    let tw_url: url::Url = "https://tw.beanfun.com/".parse().unwrap();
-    let login_url_parsed: url::Url = "https://login.beanfun.com/".parse().unwrap();
-
-    let mut cookie_header = String::new();
-    if let Some(cookies) = cookie_jar.cookies(&tw_url) {
-        if let Ok(s) = cookies.to_str() {
-            cookie_header = s.to_string();
-        }
-    }
-    if let Some(cookies) = cookie_jar.cookies(&login_url_parsed) {
-        if let Ok(s) = cookies.to_str() {
-            if !cookie_header.is_empty() {
-                cookie_header.push_str("; ");
-            }
-            cookie_header.push_str(s);
-        }
-    }
-
-    // The only client in the app that named no deadline at all, and it posts
-    // to beanfun mid-login: a host that accepts the connection and then says
-    // nothing would have held the login open indefinitely.
-    let no_redirect_client = reqwest::Client::builder()
+    // Keep the portal's own ASP.NET session. The login and identity hosts
+    // can each set a different host-only cookie with the same name.
+    let return_url = format!("https://{TW_HOST}/beanfun_block/bflogin/return.aspx");
+    let portal = Client::builder()
+        .cookie_provider(cookie_jar.clone())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(30))
         .build()
-        .map_err(|e| parse_error_str(&format!("failed to build no-redirect client: {e}")))?;
-
-    let mut req = no_redirect_client
-        .post(return_url)
+        .map_err(|e| map_reqwest_error(&return_url, e))?;
+    let resp = portal
+        .post(&return_url)
         .header("User-Agent", USER_AGENT)
-        .header("Referer", &format!("{api_base}/"))
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(form_body);
-
-    if !cookie_header.is_empty() {
-        req = req.header("Cookie", &cookie_header);
-    }
-
-    let resp = req
+        .header("Origin", api_base)
+        .header("Referer", format!("{api_base}/"))
+        .form(&form_fields)
         .send()
         .await
-        .map_err(|e| map_reqwest_error(return_url, e))?;
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| map_reqwest_error(&return_url, e))?;
 
-    // Extract bfWebToken from Set-Cookie header (no redirect, so we see it directly)
-    let mut web_token = String::new();
-    for value in resp.headers().get_all("set-cookie") {
-        if let Ok(s) = value.to_str() {
-            if let Some(token) = s
-                .split(';')
-                .next()
-                .and_then(|part| part.trim().strip_prefix("bfWebToken="))
-            {
-                web_token = token.to_string();
-                tracing::info!(
-                    "extracted bfWebToken from Set-Cookie: len={}",
-                    web_token.len()
-                );
-                break;
-            }
-        }
+    // reqwest stores Set-Cookie even for a 302. Only a token that the
+    // account-list request can actually use completes the login.
+    if resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|target| target.to_ascii_lowercase().contains("blockipmessage.htm"))
+    {
+        return Err(parse_error_str("TW login blocked by the portal"));
     }
-
-    // Also store the Set-Cookie values back into the shared cookie jar
-    // so subsequent requests (get_game_accounts, etc.) have the token.
-    for value in resp.headers().get_all("set-cookie") {
-        if let Ok(s) = value.to_str() {
-            cookie_jar.add_cookie_str(s, &tw_url);
-        }
+    let mut token = read_bf_web_token(cookie_jar, TW_HOST);
+    if token.is_empty() {
+        let echo =
+            format!("https://{TW_HOST}/beanfun_block/generic_handlers/echo_token.ashx?webtoken=1");
+        http_get_text_from(client, &echo, Some(&return_url)).await?;
+        token = read_bf_web_token(cookie_jar, TW_HOST);
     }
-
-    let _body = resp.text().await.unwrap_or_default();
-
-    if web_token.is_empty() {
-        // Fallback: try echo_token to verify login succeeded
-        let token_url =
-            "https://tw.beanfun.com/beanfun_block/generic_handlers/echo_token.ashx?webtoken=1";
-        let token_resp = http_get_text(client, token_url).await?;
-
-        tracing::trace!(
-            "TW echo_token: {}",
-            &token_resp[..token_resp.len().min(200)]
-        );
-
-        if !token_resp.contains("ResultCode:1") {
-            return Err(LoginError::Auth(AuthError::InvalidCredentials {
-                reason: "TW login verification failed (no bfWebToken)".into(),
-            }));
-        }
-
-        // Login succeeded via cookie jar, use placeholder
-        web_token = "cookie_auth".to_string();
+    if token.is_empty() {
+        return Err(LoginError::Auth(AuthError::InvalidCredentials {
+            reason: "TW login verification failed (no bfWebToken)".into(),
+        }));
     }
-
-    Ok(web_token)
+    Ok(token)
 }
 
 /// Start TW QR code login flow.
@@ -2000,7 +1958,7 @@ async fn tw_qr_start_with_session_key(
     client: &Client,
     skey: &str,
 ) -> Result<QrCodeData, LoginError> {
-    let api_base = "https://login.beanfun.com";
+    let api_base = TW_LOGIN;
     let index_url = format!("{api_base}/Login/Index?pSKey={skey}");
 
     // Load index page first (sets cookies) and extract __RequestVerificationToken
@@ -2077,24 +2035,24 @@ async fn tw_qr_poll(
     session_key: &str,
     verification_token: &str,
 ) -> Result<QrPollResult, LoginError> {
-    let url = "https://login.beanfun.com/QRLogin/CheckLoginStatus";
+    let url = format!("{TW_LOGIN}/QRLogin/CheckLoginStatus");
 
     let resp = client
-        .post(url)
+        .post(&url)
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/json, text/plain, */*")
         .header(
             "Referer",
-            &format!("https://login.beanfun.com/Login/Index?pSKey={session_key}"),
+            &format!("{TW_LOGIN}/Login/Index?pSKey={session_key}"),
         )
-        .header("Origin", "https://login.beanfun.com")
+        .header("Origin", TW_LOGIN)
         .header("RequestVerificationToken", verification_token)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .header("Content-Length", "0")
         .body("")
         .send()
         .await
-        .map_err(|e| map_reqwest_error(url, e))?;
+        .map_err(|e| map_reqwest_error(&url, e))?;
 
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
@@ -2144,7 +2102,7 @@ async fn tw_qr_complete(
     session_key: &str,
     cookie_jar: &std::sync::Arc<reqwest::cookie::Jar>,
 ) -> Result<Session, LoginError> {
-    let api_base = "https://login.beanfun.com";
+    let api_base = TW_LOGIN;
 
     // Call QRLogin endpoint
     let qr_login_url = format!("{api_base}/QRLogin/QRLogin");
@@ -2183,7 +2141,7 @@ async fn tw_get_accounts(
     _session: &Session,
     cookie_jar: &std::sync::Arc<reqwest::cookie::Jar>,
 ) -> Result<AccountList, LoginError> {
-    let host = "tw.beanfun.com";
+    let host = TW_HOST;
     let sc = DEFAULT_SERVICE_CODE;
     let sr = DEFAULT_SERVICE_REGION;
 
@@ -2406,33 +2364,26 @@ pub struct AdvanceCheckState {
     pub auth_hint: String,
 }
 
+fn tw_verification_url(target: &str, base: Option<&url::Url>) -> Result<url::Url, LoginError> {
+    let root = url::Url::parse(&format!("https://{TW_AUTH_HOST}/")).unwrap();
+    let url = base
+        .unwrap_or(&root)
+        .join(target)
+        .map_err(|_| parse_error_str("invalid TW verification URL"))?;
+    if url.origin() != root.origin() || !url.username().is_empty() || url.password().is_some() {
+        return Err(parse_error_str("unexpected TW verification origin"));
+    }
+    Ok(url)
+}
+
 /// Fetch the advance check page and parse its form fields + captcha.
 pub async fn get_advance_check_page(
     client: &Client,
     url: Option<&str>,
 ) -> Result<AdvanceCheckState, LoginError> {
-    let page_url = url.unwrap_or("https://tw.newlogin.beanfun.com/LoginCheck/AdvanceCheck.aspx");
+    let page = tw_verification_url(url.unwrap_or("/LoginCheck/AdvanceCheck.aspx"), None)?;
+    let page_url = page.as_str();
     let html = http_get_text(client, page_url).await?;
-
-    tracing::trace!(
-        "advance check HTML length={}, preview={}",
-        html.len(),
-        &html[..html.len().min(2000)]
-    );
-
-    // Log more of the HTML to find auth hint
-    if html.len() > 2000 {
-        tracing::trace!(
-            "advance check HTML part2: {}",
-            &html[2000..html.len().min(4000)]
-        );
-    }
-    if html.len() > 4000 {
-        tracing::trace!(
-            "advance check HTML part3: {}",
-            &html[4000..html.len().min(6000)]
-        );
-    }
 
     // Check if this is the new-style SPA verification page (no ASP.NET form fields)
     // The new page has title "遊戲橘子進階驗證" and uses a JS-based flow
@@ -2440,8 +2391,8 @@ pub async fn get_advance_check_page(
 
     if is_new_style {
         tracing::debug!("detected new-style advance check page (SPA), cannot handle in-app");
-        return Err(LoginError::Auth(AuthError::InvalidCredentials {
-            reason: format!("advance_check_web:{}", page_url),
+        return Err(LoginError::Auth(AuthError::AdvanceCheckRequired {
+            url: Some(page_url.to_string()),
         }));
     }
 
@@ -2483,22 +2434,12 @@ pub async fn get_advance_check_page(
 
     // Extract form action URL if present
     let action_re = Regex::new(r#"<form[^>]+action="([^"]+)""#).ok();
-    let submit_url = action_re
+    let action = action_re
         .and_then(|re| re.captures(&html))
         .and_then(|c| c.get(1))
-        .map(|m| {
-            let action = m.as_str();
-            if action.starts_with("http") {
-                action.to_string()
-            } else if action.starts_with("/") {
-                format!("https://tw.newlogin.beanfun.com{action}")
-            } else {
-                // Relative path — resolve against the page URL's directory
-                let base = page_url.rfind('/').map_or(page_url, |i| &page_url[..i]);
-                format!("{base}/{action}")
-            }
-        })
-        .unwrap_or_else(|| page_url.to_string());
+        .map(|m| html_decode(m.as_str()))
+        .unwrap_or_default();
+    let submit_url = tw_verification_url(&action, Some(&page))?.to_string();
 
     // Extract auth type hint from the HTML
     // lblVerify = "請輸入認證EMAIL" (what to input)
@@ -2535,7 +2476,7 @@ pub async fn get_advance_check_page(
 
     // Download captcha image as base64
     let captcha_url = format!(
-        "https://tw.newlogin.beanfun.com/LoginCheck/BotDetectCaptcha.ashx?get=image&c=c_logincheck_advancecheck_samplecaptcha&t={samplecaptcha}"
+        "https://{TW_AUTH_HOST}/LoginCheck/BotDetectCaptcha.ashx?get=image&c=c_logincheck_advancecheck_samplecaptcha&t={samplecaptcha}"
     );
     let captcha_bytes = client
         .get(&captcha_url)
@@ -2599,7 +2540,7 @@ pub async fn submit_advance_check(
     );
 
     let resp = client
-        .post(&state.submit_url)
+        .post(tw_verification_url(&state.submit_url, None)?)
         .header("User-Agent", USER_AGENT)
         .form(&form)
         .send()
@@ -2652,7 +2593,7 @@ pub async fn refresh_advance_check_captcha(
     samplecaptcha: &str,
 ) -> Result<String, LoginError> {
     let captcha_url = format!(
-        "https://tw.newlogin.beanfun.com/LoginCheck/BotDetectCaptcha.ashx?get=image&c=c_logincheck_advancecheck_samplecaptcha&t={samplecaptcha}"
+        "https://{TW_AUTH_HOST}/LoginCheck/BotDetectCaptcha.ashx?get=image&c=c_logincheck_advancecheck_samplecaptcha&t={samplecaptcha}"
     );
     let captcha_bytes = client
         .get(&captcha_url)
@@ -2753,10 +2694,6 @@ async fn http_get_text_from(
 ) -> Result<String, LoginError> {
     assert_https(url)?;
 
-    if is_auth_url(url) {
-        tracing::info!(url, "HTTP GET start");
-    }
-
     let mut request = client.get(url).header("User-Agent", USER_AGENT);
     if let Some(referer) = referer {
         request = request.header(reqwest::header::REFERER, referer);
@@ -2768,45 +2705,18 @@ async fn http_get_text_from(
         .map_err(|e| map_reqwest_error(url, e))?;
 
     let status = resp.status();
-    let final_url = resp.url().to_string();
-    let location = resp
-        .headers()
-        .get(reqwest::header::LOCATION)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-
+    let endpoint = url.split('?').next().unwrap_or(url);
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        tracing::error!(
-            url,
-            %status,
-            final_url = %final_url,
-            location = %location,
-            response_len = body.len(),
-            preview = %preview_text(&body, 220),
-            "HTTP GET failed with non-success status"
-        );
+        tracing::error!(endpoint, %status, "HTTP GET failed with non-success status");
         return Err(LoginError::Network(NetworkError::HttpError {
             status: status.as_u16(),
-            url: url.to_string(),
+            url: endpoint.to_string(),
         }));
     }
-
-    let body = resp.text().await.map_err(|e| map_reqwest_error(url, e))?;
-
-    if is_auth_url(url) {
-        tracing::info!(
-            url,
-            %status,
-            final_url = %final_url,
-            location = %location,
-            response_len = body.len(),
-            preview = %preview_text(&body, 220),
-            "HTTP GET success"
-        );
-    }
-
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| map_reqwest_error(endpoint, e.without_url()))?;
     Ok(body)
 }
 
@@ -3196,13 +3106,6 @@ fn parse_error_str(msg: &str) -> LoginError {
     })
 }
 
-fn is_auth_url(url: &str) -> bool {
-    url.contains("/beanfun_block/bflogin/")
-        || url.contains("login.beanfun.com")
-        || url.contains("login.hk.beanfun.com")
-        || url.contains("tw.newlogin.beanfun.com")
-}
-
 fn preview_text(text: &str, max_chars: usize) -> String {
     let preview: String = text.chars().take(max_chars).collect();
     preview.replace(['\r', '\n', '\t'], " ")
@@ -3280,7 +3183,7 @@ mod tests {
 
     #[test]
     fn the_game_start_url_has_no_stray_whitespace() {
-        let url = game_start_step2_url("tw.beanfun.com", "1845983", "2026717141832357");
+        let url = game_start_step2_url(TW_HOST, "1845983", "2026717141832357");
         // The bug this guards: a line-continued literal that lost its backslash
         // put spaces inside the query, and beanfun answered with its generic
         // error page — 2 KB of "程式發生錯誤" that parses as a page holding
@@ -3289,7 +3192,7 @@ mod tests {
         assert_eq!(
             url,
             concat!(
-                "https://tw.beanfun.com/beanfun_block/game_zone/game_start_step2.aspx",
+                "https://tw.games.gamania.com/beanfun_block/game_zone/game_start_step2.aspx",
                 "?service_code=610074&service_region=T9&sotp=1845983&dt=2026717141832357",
             )
         );
@@ -3504,6 +3407,132 @@ mod tests {
             url,
             "https://tw.newlogin.beanfun.com/login/callback.aspx?akey=HELLO"
         );
+    }
+
+    #[test]
+    fn tw_regular_login_posts_share_the_new_form_origin() {
+        let client = Client::new();
+        for action in ["CheckAccountType", "AccountLogin"] {
+            let request = tw_login_post(&client, action, "TEST", "form")
+                .build()
+                .unwrap();
+            assert_eq!(
+                request.url().as_str(),
+                format!("https://login.games.gamania.com/Login/{action}?pSKey=TEST")
+            );
+            assert_eq!(
+                request.headers()["Origin"],
+                "https://login.games.gamania.com"
+            );
+            assert_eq!(
+                request.headers()["Referer"],
+                "https://login.games.gamania.com/Login/Index?pSKey=TEST"
+            );
+        }
+    }
+
+    #[test]
+    fn tw_checkin_accepts_current_absolute_and_relative_hops() {
+        let entry = url::Url::parse(TW_ENTRY).unwrap();
+        assert_eq!(entry.host_str(), Some(url_host(&Region::TW)));
+        assert_eq!(url_host(&Region::HK), "bfweb.hk.beanfun.com");
+        let auth = tw_sign_in_redirect(
+            &entry,
+            "https://auth.games.gamania.com/checkin.aspx?skey=TEST&display_mode=0",
+        )
+        .unwrap();
+        assert_eq!(
+            extract_tw_session_key(auth.as_str()).as_deref(),
+            Some("TEST")
+        );
+        let step2 = tw_sign_in_redirect(&auth, "/checkin_step2.aspx").unwrap();
+        assert_eq!(step2.host_str(), Some(TW_AUTH_HOST));
+        let index = tw_sign_in_redirect(
+            &step2,
+            "https://login.games.gamania.com/Login/Index?pSKey=TEST",
+        )
+        .unwrap();
+        assert_eq!(index.origin().ascii_serialization(), TW_LOGIN);
+        assert_eq!(
+            extract_tw_session_key(index.as_str()).as_deref(),
+            Some("TEST")
+        );
+    }
+
+    #[test]
+    fn tw_sign_in_rejects_blocked_and_unrelated_redirects() {
+        let entry = url::Url::parse(TW_ENTRY).unwrap();
+        for url in [
+            "/TW/BlockIPMessage.htm?skey=ignored",
+            "http://auth.games.gamania.com/checkin.aspx?skey=ignored",
+            "https://auth.games.gamania.com.example.org/checkin.aspx?skey=ignored",
+            "https://example.org/?next=https://login.games.gamania.com/Login/Index?pSKey=ignored",
+            "https://login.games.gamania.com:8080/Login/Index?pSKey=ignored",
+        ] {
+            assert!(tw_sign_in_redirect(&entry, url).is_err(), "{url}");
+        }
+        assert!(
+            extract_tw_session_key("https://auth.games.gamania.com/?otherSKey=ignored").is_none()
+        );
+    }
+
+    #[test]
+    fn tw_verification_form_stays_on_identity_origin() {
+        let page = tw_verification_url("/LoginCheck/AdvanceCheck.aspx?id=test", None).unwrap();
+        assert_eq!(
+            tw_verification_url("./AdvanceCheck.aspx?id=next", Some(&page))
+                .unwrap()
+                .as_str(),
+            "https://auth.games.gamania.com/LoginCheck/AdvanceCheck.aspx?id=next"
+        );
+        assert!(tw_verification_url("//example.org/form", Some(&page)).is_err());
+        assert!(tw_verification_url("http://auth.games.gamania.com/form", None).is_err());
+    }
+
+    #[test]
+    fn direct_tw_return_requires_a_fresh_cookie_on_the_portal() {
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        let portal = url::Url::parse("https://tw.games.gamania.com/TW/index.aspx").unwrap();
+        assert!(tw_redirect_session(&portal, &jar, "").is_err());
+        jar.add_cookie_str("bfWebToken=current; Path=/; Secure", &portal);
+        assert_eq!(
+            tw_redirect_session(&portal, &jar, "previous").unwrap(),
+            "current"
+        );
+        assert!(tw_redirect_session(&portal, &jar, "current").is_err());
+        for url in [
+            TW_ENTRY,
+            "https://tw.games.gamania.com/TW/BlockIPMessage.htm",
+            "https://example.org/?next=https://tw.games.gamania.com/TW/index.aspx",
+        ] {
+            assert!(tw_redirect_session(&url.parse().unwrap(), &jar, "").is_err());
+        }
+    }
+
+    #[test]
+    fn tw_return_uses_portal_session_and_shared_cookies_only() {
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        let portal = url::Url::parse(TW_ENTRY).unwrap();
+        let login = url::Url::parse(TW_LOGIN).unwrap();
+        let auth = tw_verification_url("/checkin.aspx", None).unwrap();
+        jar.add_cookie_str("ASP.NET_SessionId=portal; Path=/; Secure", &portal);
+        jar.add_cookie_str("ASP.NET_SessionId=identity; Path=/; Secure", &auth);
+        jar.add_cookie_str("ASP.NET_SessionId=login; Path=/; Secure", &login);
+        jar.add_cookie_str(
+            "shared=test; Domain=.games.gamania.com; Path=/; Secure",
+            &auth,
+        );
+        jar.add_cookie_str("bfWebToken=unrelated; Path=/; Secure", &login);
+        assert!(read_bf_web_token(&jar, TW_HOST).is_empty());
+        let target = portal.join("return.aspx").unwrap();
+        let header = jar.cookies(&target).unwrap();
+        let cookies = header.to_str().unwrap();
+        assert!(cookies.contains("shared=test"));
+        assert!(cookies.contains("ASP.NET_SessionId=portal"));
+        assert_eq!(cookies.matches("ASP.NET_SessionId=").count(), 1);
+        jar.add_cookie_str("bfWebToken=verified; Path=/; Secure", &target);
+        assert_eq!(read_bf_web_token(&jar, TW_HOST), "verified");
+        assert!(read_bf_web_token(&jar, url_host(&Region::HK)).is_empty());
     }
 
     #[test]

@@ -483,9 +483,9 @@ pub async fn open_classic_login(
                 "https://bfweb.hk.beanfun.com/",
                 "https://login.hk.beanfun.com/",
                 "https://beanfun.com/",
-                "https://login.beanfun.com/",
-                "https://tw.beanfun.com/",
-                "https://tw.newlogin.beanfun.com/",
+                super::beanfun_service::TW_LOGIN,
+                &format!("https://{}/", super::beanfun_service::TW_HOST),
+                &format!("https://{}/", super::beanfun_service::TW_AUTH_HOST),
                 // Classic's GamaPass button goes to openid.beanfun.com/login/index
                 // (clientid 17599671-…, redirecting to galaxy .../mstc/beanfun).
                 // Without this origin's cookies that hop starts logged out and the

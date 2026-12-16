@@ -45,10 +45,16 @@ export function VerifyForm({
       setCheckState(state);
       setCaptchaImage(state.captchaImageBase64);
     } catch (err) {
-      const msg = errorMessage(err);
-      if (msg.includes("advance_check_web:")) {
-        const url = msg.replace("advance_check_web:", "").replace("Invalid credentials: ", "");
-        setWebVerifyUrl(url);
+      // Keep the verification query intact. Display errors append the error code.
+      if (
+        typeof err === "object" &&
+        err !== null &&
+        "code" in err &&
+        err.code === "AUTH_WEB_VERIFICATION" &&
+        "details" in err &&
+        typeof err.details === "string"
+      ) {
+        setWebVerifyUrl(err.details);
         // Web-redirect advance check: verification happens in an external
         // browser, so there's no native field to capture/remember. This log
         // distinguishes "remember didn't work" from "we never had the value".
@@ -60,7 +66,7 @@ export function VerifyForm({
           )
           .catch(() => {});
       } else {
-        setError(msg);
+        setError(errorMessage(err));
       }
     } finally {
       setLoading(false);
