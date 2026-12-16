@@ -142,6 +142,13 @@ fn cleanup_webview_data_on_update() {
 ///    d. Check for auto-update (non-blocking, respects config toggle)
 /// 4. Window starts at login size (340×520) — defined in `tauri.conf.json5`
 pub fn run() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--client-vpn")
+    {
+        commands::client::vpn::worker();
+        return;
+    }
     // Web-login game-launch interception. If beanfun invoked us as the "game"
     // (HKCU\SOFTWARE\Gamania\MapleStory\PATH → MapleLink), handle it headlessly
     // and exit — never start the UI or self-elevate. See core::game_intercept.
@@ -218,7 +225,9 @@ pub fn run() {
 
     // Self-elevate to admin if not already elevated.
     // Required for auto-paste (PostMessage to game window) and LR DLL injection.
-    #[cfg(target_os = "windows")]
+    // In dev, relaunching exits the process watched by cargo-tauri, which
+    // then stops Vite. Start the terminal elevated to test admin-only features.
+    #[cfg(all(target_os = "windows", not(debug_assertions)))]
     {
         if !is_elevated() {
             let exe = std::env::current_exe().expect("failed to get current exe path");
@@ -341,6 +350,8 @@ pub fn run() {
             commands::system::get_game_download_list,
             commands::system::get_game_full_client_info,
             commands::system::save_game_full_client_torrent,
+
+            commands::client::client_reset_network,
             commands::client::open_client_manager_window,
             commands::client::client_load_manifest,
             commands::client::client_scan,

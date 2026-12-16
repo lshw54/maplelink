@@ -50,6 +50,8 @@ export interface GameDownloadDto {
 
 /** The official manifest, as the client manager window shows it. */
 export interface ClientManifestDto {
+  preload?: { target: number; size: number; saved: number } | null;
+  cachedPatch?: number | null;
   productName: string;
   version: string;
   publishDate: string;
@@ -95,6 +97,7 @@ export interface ClientScanReportDto {
   files: ClientCheckedFileDto[];
   issueCount: number;
   bytesToFetch: number;
+  patchBytes?: number | null;
   extraFiles: string[];
   cancelled: boolean;
 }
@@ -108,6 +111,8 @@ export interface ClientProgressDto {
   current: string;
   /** The files in flight, with how far each has got. Empty during a scan. */
   active: ClientActiveFileDto[];
+  spaceLimited?: boolean;
+  spaceShortfall?: number;
 }
 
 /** Where the official file list was asked for. */

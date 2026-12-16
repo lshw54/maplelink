@@ -5,7 +5,7 @@ import UiFrame from "./UiFrame";
 import UiCoach from "./UiCoach";
 import styles from "./DemoClientManager.module.css";
 
-type Phase = "idle" | "scanning" | "scanned" | "downloading" | "done";
+type Phase = "idle" | "preloading" | "scanning" | "scanned" | "downloading" | "done";
 type Filter = "all" | "issues" | "ok";
 
 /**
@@ -19,9 +19,9 @@ const BROKEN = [
     size: "412 MB",
     label: { tw: "檔案損壞", cn: "文件损坏", en: "damaged" },
     why: {
-      tw: "大小相同但內容與官方清單不符。",
-      cn: "大小相同但内容与官方清单不符。",
-      en: "Same size, contents differ.",
+      tw: "檔案大小與官方清單不符。",
+      cn: "文件大小与官方清单不符。",
+      en: "The file size differs from the manifest.",
     },
     from: 0,
     span: 60,
@@ -61,26 +61,32 @@ export default function DemoClientManager() {
   const [paused, setPaused] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const [sourceTest, setSourceTest] = useState<"none" | "testing" | "done">("none");
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [autoLaunch, setAutoLaunch] = useState(false);
+  const [launched, setLaunched] = useState(false);
+  const [vpn, setVpn] = useState(false);
+  const [saved, setSaved] = useState(0);
+  const [released, setReleased] = useState(false);
+  const resetDialog = useRef<HTMLDialogElement>(null);
+  const preloading = phase === "preloading";
+  const busy = preloading || phase === "scanning" || phase === "downloading";
 
   // Drive whichever bar is running; pausing simply stops advancing it.
   useEffect(() => {
-    if (phase !== "scanning" && phase !== "downloading") return;
-    timer.current = setInterval(() => {
-      setPct((p) => {
-        if (paused) return p;
-        const next = p + (phase === "scanning" ? 9 : 4);
-        if (next >= 100) {
-          setPhase(phase === "scanning" ? "scanned" : "done");
-          return 100;
-        }
-        return next;
-      });
+    if (!busy || paused) return;
+    const timer = setTimeout(() => {
+      const next = Math.min(100, pct + (phase === "scanning" ? 9 : 4));
+      setPct(next);
+      if (preloading) setSaved(next);
+      if (next < 100) return;
+      if (preloading) setPhase("idle");
+      else if (phase === "scanning") setPhase("scanned");
+      else {
+        setLaunched(autoLaunch);
+        setPhase("done");
+      }
     }, 140);
-    return () => {
-      if (timer.current) clearInterval(timer.current);
-    };
-  }, [phase, paused]);
+    return () => clearTimeout(timer);
+  }, [autoLaunch, busy, paused, pct, phase, preloading]);
 
   // The source test answers after a moment, like the real one.
   useEffect(() => {
@@ -90,7 +96,8 @@ export default function DemoClientManager() {
   }, [sourceTest]);
 
   function start(next: Phase) {
-    setPct(0);
+    setPct(next === "preloading" ? saved : 0);
+    setLaunched(false);
     setPaused(false);
     setPhase(next);
     // A repair points the list at what it is repairing, as the app does.
@@ -98,18 +105,16 @@ export default function DemoClientManager() {
   }
 
   function reset() {
-    setPhase("idle");
-    setPct(0);
-    setPaused(false);
-    setFilter("all");
+    start("idle");
+    setSaved(0);
+    setReleased(false);
     setTab("verify");
     setSourceTest("none");
   }
 
-  const busy = phase === "scanning" || phase === "downloading";
   // The results stay on screen once a check has run, including while the
   // repair downloads — only a fresh check clears them.
-  const scanned = phase !== "idle" && phase !== "scanning";
+  const scanned = phase === "scanned" || phase === "downloading" || phase === "done";
   const repairing = phase === "downloading" || phase === "done";
   const progressOf = (f: (typeof BROKEN)[number]) =>
     phase === "done" ? 1 : phase === "downloading" ? fileProgress(f, pct) : 0;
@@ -119,10 +124,34 @@ export default function DemoClientManager() {
   const coach = (() => {
     if (tab === "download")
       return t(
-        "「自動下載安裝」選一個空資料夾就會整個抓下來；「手動」只給你種子檔，自己用 BT 工具下載。",
-        "「自动下载安装」选一个空文件夹就会整个抓下来；「手动」只给你种子文件，自己用 BT 工具下载。",
-        "Download and install fetches the whole client into an empty folder; Manual just hands you the torrent.",
+        "選擇「自動下載安裝」可將完整遊戲下載至空資料夾，也可儲存種子檔後使用 BT 工具下載。",
+        "选择「自动下载安装」可将完整游戏下载至空文件夹，也可保存种子文件后使用 BT 工具下载。",
+        "Choose Download and install for a fresh installation or save the torrent for your own client.",
       );
+    if (paused)
+      return t("已暫停，按「繼續」即可恢復進度。", "已暂停，点击「继续」即可恢复进度。", "Paused. Select Resume to continue.");
+    if (phase === "idle" && saved > 0 && saved < 100)
+      return t(
+        "已保留部分補丁。按「繼續」可從中斷位置續傳。",
+        "已保留部分补丁。点击「继续」可从中断位置续传。",
+        "Part of the patch is saved. Select Resume to continue from the last saved byte.",
+      );
+    if (preloading)
+      return t("補丁會另存於快取。可按「暫停」或取消後再續傳。",
+        "补丁会另存于缓存。可点击「暂停」或取消后再续传。",
+        "The patch goes into a separate cache. Pause it, or cancel and resume later.");
+    if (phase === "idle" && saved === 100 && !released)
+      return t("預先下載完成，遊戲不會啟動。按「重新取得」模擬正式版本推出。",
+        "预先下载完成，游戏不会启动。点击「重新获取」模拟正式版本发布。",
+        "Pre-download complete. The game stays closed. Select Fetch again to simulate release day.");
+    if (phase === "idle" && released)
+      return t("正式版已更新。請按「開始檢查」，再使用已預先下載的補丁修復。",
+        "正式版已更新。请点击「开始检查」，再使用已预先下载的补丁修复。",
+        "The new version is live. Check files, then repair using the saved patch.");
+    if (phase === "idle" && vpn && sourceTest === "none")
+      return t("已選擇加速器模式。實際下載時，背景程序會使用 MapleStory.exe 名稱。",
+        "已选择加速器模式。实际下载时，后台进程会使用 MapleStory.exe 名称。",
+        "Gaming VPN mode is on. In the app, transfers run in a background process named MapleStory.exe.");
     if (phase === "idle")
       return sourceTest === "done"
         ? t(
@@ -136,44 +165,59 @@ export default function DemoClientManager() {
             "Check the game path above, then press Check files. If the manifest won't load, try Test sources first.",
           );
     if (phase === "scanning")
-      return paused
-        ? t("已暫停，按「繼續」接著檢查。", "已暂停，点「继续」接着检查。", "Paused — press Resume to carry on.")
-        : t(
-            "逐個檔案比對官方清單。隨時可以暫停或取消。",
-            "逐个文件比对官方清单。随时可以暂停或取消。",
-            "Comparing each file against the official manifest. Pause or cancel any time.",
-          );
+      return t(
+        "正在逐一比對官方清單。可隨時暫停或取消檢查。",
+        "正在逐一比对官方清单。可随时暂停或取消检查。",
+        "Comparing files with the official manifest. You can pause or cancel at any time.",
+      );
+    if (phase === "scanned" && released)
+      return t("已找到本機補丁。按「下載並修復」重建檔案並核對內容。",
+        "已找到本地补丁。点击「下载并修复」重建文件并核对内容。",
+        "Saved patch found. Select Download and repair to rebuild and verify the files.");
     if (phase === "scanned")
       return t(
-        "兩個檔案對不上，其餘 1261 個正常。按「下載並修復」就只補回這兩個。",
-        "两个文件对不上，其余 1261 个正常。点「下载并修复」就只补回这两个。",
+        "有 2 個檔案與官方清單不符。按「下載並修復」即可修復這兩個檔案。",
+        "有 2 个文件与官方清单不符。点击「下载并修复」即可修复这两个文件。",
         "Two files do not match; the other 1261 are fine. Download and repair fetches only those two.",
       );
+    if (phase === "downloading" && released)
+      return t("正在使用本機補丁重建檔案。未通過驗證的檔案會另行下載。",
+        "正在使用本地补丁重建文件。未通过验证的文件会另行下载。",
+        "Rebuilding from the saved patch. Any files that fail verification will download separately.");
     if (phase === "downloading")
       return t(
         "兩個檔案同時下載，各有自己的進度條。完成的會移到「正常」，「需要處理」會一路減少。",
         "两个文件同时下载，各有自己的进度条。完成的会移到「正常」，「需要处理」会一路减少。",
         "Both files download at once, each with its own bar. Finished ones move to Fine, so To fix counts down.",
       );
+    if (launched)
+      return t("所有待處理檔案均已修復。遊戲會立即啟動，無須再次完整檢查。",
+        "所有待处理文件均已修复。游戏会立即启动，无需再次完整检查。",
+        "All flagged files have been repaired. The game launches without a second full scan.");
     return t(
-      "修好了。按「全部」可以看到兩個檔案都標示為「已修復」。",
-      "修好了。点「全部」可以看到两个文件都标示为「已修复」。",
+      "修復完成。按「全部」可查看標示為「已修復」的兩個檔案。",
+      "修复完成。点击「全部」可查看标为「已修复」的两个文件。",
       "Repaired. Press All to see both files marked as repaired.",
     );
   })();
 
   const headline = (() => {
+    if (paused) return t("已暫停", "已暂停", "Paused");
+    if (preloading) return t("預先下載", "预先下载", "Pre-download");
+    if (launched) return t("修復完成，已模擬啟動遊戲", "修复完成，已模拟启动游戏", "Repair complete. Game launch simulated.");
+    if (phase === "downloading" && released) return t("正在重建及驗證檔案", "正在重建并验证文件", "Rebuilding and verifying files");
     if (phase === "idle") return t("準備就緒", "准备就绪", "Ready");
-    if (phase === "scanning")
-      return paused ? t("已暫停", "已暂停", "Paused") : t("檢查中", "检查中", "Checking");
+    if (phase === "scanning") return t("檢查中", "检查中", "Checking");
     if (phase === "scanned")
       return t("2 個檔案需要處理", "2 个文件需要处理", "2 files need attention");
-    if (phase === "downloading")
-      return paused ? t("已暫停", "已暂停", "Paused") : t("下載中", "下载中", "Downloading");
+    if (phase === "downloading") return t("下載中", "下载中", "Downloading");
     return t("完成，已寫入 2 個檔案。", "完成，已写入 2 个文件。", "Done. 2 files written.");
   })();
 
   const detail = (() => {
+    if (preloading) return `${Math.round(pct * 2.4)} MB / 240 MB`;
+    if (released && (phase === "scanned" || phase === "downloading"))
+      return t("已預先下載 V283 補丁（240 MB）", "已预先下载 V283 补丁（240 MB）", "V283 patch saved (240 MB)");
     if (phase === "scanning") return `${Math.round((pct / 100) * 1263)} / 1263 · 67.7 GB`;
     if (phase === "downloading") {
       const mb = Math.round((pct / 100) * 680);
@@ -205,7 +249,7 @@ export default function DemoClientManager() {
 
   return (
     <div className={clsx("demo", styles.demo)}>
-      <UiFrame width={760} height={540}>
+      <UiFrame width={800} height={600}>
         <div className={clsx("ml", styles.win)}>
           <div className={styles.win__bar}>
             <span className={styles.win__name}>
@@ -218,18 +262,18 @@ export default function DemoClientManager() {
           <div className={styles.tiles}>
             <div className={styles.tile}>
               <span className={styles.tile__cap}>{t("新楓之谷", "新枫之谷", "MapleStory TW")}</span>
-              <span className={styles.tile__val}>V282.3</span>
+              <span className={styles.tile__val}>{released ? "V283" : "V282.3"}</span>
               <span className={styles.tile__sub}>
-                {t("發布於", "发布于", "Published")} 2026/09/04 · {t("主程式", "主程序", "Executable")} 2026/09/16
+                {t("示範版本", "演示版本", "Example version")}
               </span>
             </div>
             <div className={styles.tile}>
               <span className={styles.tile__cap}>{t("本機客戶端", "本机客户端", "Installed client")}</span>
-              <span className={clsx(styles.tile__val, styles.ok)}>
-                {t("已是最新版本", "已是最新版本", "Up to date")}
+              <span className={clsx(styles.tile__val, released && phase !== "done" ? styles.warn : styles.ok)}>
+                {released && phase !== "done" ? t("需要更新", "需要更新", "Update available") : t("已是最新版本", "已是最新版本", "Up to date")}
               </span>
               <span className={styles.tile__sub}>
-                {phase === "idle"
+                {phase === "idle" || preloading
                   ? t("尚未檢查檔案", "尚未检查文件", "Files not checked yet")
                   : phase === "scanning"
                     ? t("檢查中", "检查中", "Checking")
@@ -261,6 +305,7 @@ export default function DemoClientManager() {
             {(["verify", "download"] as const).map((id) => (
               <button
                 key={id}
+                disabled={busy}
                 onClick={() => setTab(id)}
                 className={clsx(styles.tab, tab === id && styles.tab_on)}
               >
@@ -269,7 +314,28 @@ export default function DemoClientManager() {
                   : t("下載與安裝", "下载与安装", "Download & install")}
               </button>
             ))}
+            <label className={clsx(styles.foot__opt, styles.vpn)}>
+              <input type="checkbox" checked={vpn} disabled={busy} onChange={(e) => setVpn(e.target.checked)} />
+              {t("遊戲 VPN／加速器模式", "游戏 VPN／加速器模式", "Gaming VPN mode")}
+            </label>
+            <label className={styles.foot__opt}>
+              <input type="checkbox" checked={false} disabled={busy} onChange={() => resetDialog.current?.showModal()} />
+              {t("修復「無法登入伺服器」", "修复“无法登录服务器”", "Fix “Unable to log in to server”")}
+            </label>
           </div>
+
+          <dialog className={styles.dialog} ref={resetDialog} aria-labelledby="demo-reset-title">
+            <strong id="demo-reset-title">{t("重設網路（示範）", "重置网络（演示）", "Network reset preview")}</strong>
+            <p>{t(
+              "實際重設需要管理員權限，並會暫時中斷整台電腦的網路連線。此示範不會變更任何設定。",
+              "实际重置需要管理员权限，并会暂时中断整台电脑的网络连接。此演示不会更改任何设置。",
+              "A real reset requires administrator access and temporarily disconnects the entire computer. This demo changes no settings.",
+            )}</p>
+            <form method="dialog">
+              <button className={styles.btnGhost}>{t("取消", "取消", "Cancel")}</button>
+              <button className={styles.btnMain}>{t("模擬確認", "模拟确认", "Simulate reset")}</button>
+            </form>
+          </dialog>
 
           {tab === "verify" ? (
             <div className={styles.body}>
@@ -305,6 +371,27 @@ export default function DemoClientManager() {
                   </div>
                 )}
               </div>
+
+              {!released && (phase === "idle" || preloading) && (
+                <div className={styles.preload}>
+                  <span>
+                    {saved === 100
+                      ? t("V283 補丁已預先下載", "V283 补丁已预先下载", "V283 patch saved")
+                      : t("V283 補丁", "V283 补丁", "V283 patch")}
+                    {" · 240 MB"}
+                    {saved > 0 && saved < 100 && ` · ${saved}%`}
+                  </span>
+                  {saved === 100 ? (
+                    <button className={styles.btnGhost} onClick={() => setReleased(true)}>
+                      {t("重新取得", "重新获取", "Fetch again")}
+                    </button>
+                  ) : !preloading && (
+                    <button className={styles.btnMain} onClick={() => start("preloading")}>
+                      {saved ? t("繼續", "继续", "Resume") : t("預先下載", "预先下载", "Pre-download")}
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className={styles.prog}>
                 <div className={styles.prog__top}>
@@ -391,7 +478,7 @@ export default function DemoClientManager() {
                         {done
                           ? t("已修復", "已修复", "repaired")
                           : moving
-                            ? `${t("下載中", "下载中", "downloading")} ${Math.round(got * 100)}%`
+                            ? `${released ? t("重建中", "重建中", "rebuilding") : t("下載中", "下载中", "downloading")} ${Math.round(got * 100)}%`
                             : t(f.label.tw, f.label.cn, f.label.en)}
                       </span>
                       <span className={styles.row__size}>{f.size}</span>
@@ -474,9 +561,9 @@ export default function DemoClientManager() {
             {tab === "download" ? (
               <span className={styles.foot__note}>
                 {t(
-                  "本頁只提供官方連結與種子檔，不會自行下載。",
-                  "本页只提供官方链接与种子文件，不会自行下载。",
-                  "This tab only hands over official links and a torrent; it downloads nothing by itself.",
+                  "「自動下載安裝」會切換至「檢查與修復」分頁執行下載。",
+                  "「自动下载安装」会切换至「检查与修复」分页执行下载。",
+                  "Download and install switches to Check & repair to complete the transfer.",
                 )}
               </span>
             ) : (
@@ -484,10 +571,10 @@ export default function DemoClientManager() {
                 <span className={styles.foot__group}>
                   <span className={styles.foot__label}>{t("檢查方式", "检查方式", "CHECK")}</span>
                   <span className={styles.foot__opt}>
-                    <i className={styles.radio_on} /> {t("快速", "快速", "Quick")}
+                    <i className={released ? styles.radio : styles.radio_on} /> {t("快速", "快速", "Quick")}
                   </span>
                   <span className={styles.foot__opt}>
-                    <i className={styles.radio} /> {t("完整", "完整", "Full")}
+                    <i className={released ? styles.radio_on : styles.radio} /> {t("完整", "完整", "Full")}
                   </span>
                 </span>
                 <span className={styles.foot__div} />
@@ -496,6 +583,10 @@ export default function DemoClientManager() {
                   <span className={styles.foot__opt}>
                     <i className={styles.check} /> {t("自動檢查", "自动检查", "Auto check")}
                   </span>
+                  <label className={styles.foot__opt}>
+                    <input type="checkbox" checked={autoLaunch} disabled={busy} onChange={(e) => setAutoLaunch(e.target.checked)} />
+                    {t("更新後自動啟動遊戲", "更新后自动启动游戏", "Launch after update")}
+                  </label>
                   <span className={styles.foot__opt}>
                     {t("同時下載", "同时下载", "At once")} <span className={styles.select}>6 ▾</span>
                   </span>
@@ -507,7 +598,7 @@ export default function DemoClientManager() {
                     <button className={styles.btnGhost} onClick={() => setPaused(!paused)}>
                       {paused ? t("繼續", "继续", "Resume") : t("暫停", "暂停", "Pause")}
                     </button>
-                    <button className={styles.btnGhost} onClick={reset}>
+                    <button className={styles.btnGhost} onClick={() => start("idle")}>
                       {t("取消", "取消", "Cancel")}
                     </button>
                   </>

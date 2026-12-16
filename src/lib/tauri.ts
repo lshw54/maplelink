@@ -117,7 +117,7 @@ export const commands = {
   // Launcher
   launchGame: (sessionId: string, accountId: string, otp?: string) =>
     invoke<number>("launch_game", { sessionId, accountId, otp: otp ?? null }),
-  launchGameDirect: () => invoke<number>("launch_game_direct"),
+  launchGameDirect: (updatedDir?: string) => invoke<number>("launch_game_direct", { updatedDir }),
   isGameRunning: () => invoke<boolean>("is_game_running"),
   getGamePid: () => invoke<number>("get_game_pid"),
   /** Resolves once the game is confirmed gone; false if it outlived the wait. */
@@ -208,11 +208,14 @@ export const commands = {
   // Client manager (its own window): compare a local install and fetch back
   // whatever does not match the official manifest.
   openClientManagerWindow: () => invoke("open_client_manager_window"),
-  clientLoadManifest: () => invoke<ClientManifestDto>("client_load_manifest"),
+  clientLoadManifest: (vpn: boolean) => invoke<ClientManifestDto>("client_load_manifest", { vpn }),
+  clientResetNetwork: () => invoke("client_reset_network"),
   clientScan: (dir: string, mode: "quick" | "full") =>
     invoke<ClientScanReportDto>("client_scan", { dir, mode }),
-  clientDownload: (dir: string, paths: string[], concurrency: number) =>
-    invoke<ClientDownloadReportDto>("client_download", { dir, paths, concurrency }),
+  clientPreload: (vpn: boolean) =>
+    invoke<ClientDownloadReportDto>("client_download", { dir: "", paths: [], vpn, preload: true }),
+  clientDownload: (dir: string, paths: string[], concurrency: number, vpn: boolean) =>
+    invoke<ClientDownloadReportDto>("client_download", { dir, paths, concurrency, vpn }),
   clientCancel: () => invoke("client_cancel"),
   clientSetPaused: (paused: boolean) => invoke("client_set_paused", { paused }),
   prefGet: (key: string) => invoke<string | null>("pref_get", { key }),
