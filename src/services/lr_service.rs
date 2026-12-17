@@ -94,8 +94,14 @@ const ASCII_FALLBACK_DIR: &str = "MapleLink";
 #[cfg(any(target_os = "windows", test))]
 const VC_RUNTIME_DLL: &str = "VCRUNTIME140.dll";
 
-/// Gzip-compressed x64 `rslocalehook_hook.dll` embedded directly inside `maplelink.exe`.
-const EMBEDDED_HOOK_DLL_GZ: &[u8] = include_bytes!("../../resources/lr/rslocalehook_hook.dll.gz");
+/// Gzip-compressed x64 `rslocalehook_hook.dll` compiled from in-tree source
+/// (`crates/rslocalehook-hook`) by `build.rs` and embedded into `maplelink.exe`.
+#[cfg(target_os = "windows")]
+const EMBEDDED_HOOK_DLL_GZ: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/rslocalehook_hook.dll.gz"));
+
+#[cfg(not(target_os = "windows"))]
+const EMBEDDED_HOOK_DLL_GZ: &[u8] = &[];
 
 /// Decompress and cache the embedded hook DLL bytes once per process.
 pub fn hook_dll_bytes() -> &'static [u8] {
