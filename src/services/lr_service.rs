@@ -1,18 +1,87 @@
-//! Locale Remulator (LR) file management. The embedded files are extracted at
-//! runtime to a directory whose path survives LR's ANSI conversions.
+//! Rust Locale Hook (`rslocalehook`) file management & in-process DLL injection.
 //!
-//! LR spoofs the system locale so MapleStory runs under Traditional Chinese
-//! code-page (950) without requiring the user to change their Windows locale.
+//! Replaces legacy Locale Remulator (`LRProc.exe` + 4 files) with a single
+//! gzip-compressed x64 `rslocalehook_hook.dll` (~132 KB) extracted at runtime
+//! and injected directly by MapleLink via `CreateProcessW(CREATE_SUSPENDED)` +
+//! `CreateRemoteThread(LoadLibraryW)`.
+//!
+//! Spoofs the system locale to Traditional Chinese (`zh-TW`, LCID `0x0404` /
+//! `1028`, ANSI code page `950`, UTC+8 bias `480`) with built-in NGS /
+//! BlackCipher anti-cheat exclusions and IME hooking enabled.
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::core::error::ProcessError;
 use crate::utils::ascii_path;
 
-/// The LR profile GUID for "Run in Taiwan (Admin)" in `LRConfig.xml`.
-pub const LR_PROFILE_GUID: &str = "ef3e7b42-a87c-4c07-ae3e-eeebeef12762";
+/// Extracted hook DLL filename (64-bit `rslocalehook_hook.dll`).
+pub const HOOK_DLL_NAME: &str = "rslocalehook_hook.dll";
+
+/// Traditional Chinese (Taiwan) locale parameters passed to `rslocalehook_hook.dll`.
+pub const TW_CODEPAGE: u32 = 950;
+pub const TW_LCID: u32 = 0x0404; // 1028
+pub const TW_BIAS_MINUTES: i32 = 480; // UTC+8 (Taipei), east-positive
+
+/// Built-in anti-cheat / DRM / packer exclusions (from `rslocalehook-common`).
+pub const DEFAULT_ANTICHEAT: &[&str] = &[
+    // INCA nProtect GameGuard
+    "gameguard",
+    "gamemon",
+    "npgg",
+    "npprue",
+    // Wellbia XIGNCODE3 / xHunter
+    "xigncode",
+    "xhunter",
+    // AhnLab HackShield
+    "hackshield",
+    "hshield",
+    "ehsvc",
+    // Tencent TenProtect / Anti-Cheat Expert (ACE)
+    "anticheatexpert",
+    "ace-base",
+    "ace-guard",
+    "tenprotect",
+    "tensafe",
+    "tphelper",
+    "qqprotect",
+    // Epic EasyAntiCheat
+    "easyanticheat",
+    "eac_launcher",
+    // BattlEye
+    "battleye",
+    "beservice",
+    "beclient",
+    "bedaisy",
+    // Riot Vanguard
+    "vgc",
+    "vgk",
+    "vgtray",
+    // Even Balance PunkBuster
+    "pnkbstr",
+    // miHoYo mhyprot
+    "mhyprot",
+    // Denuvo Anti-Cheat
+    "denuvo",
+    // Game Protect Kit
+    "sddyn",
+    "sdictn",
+    "sdgame",
+    "gpk.",
+    "gpe.",
+    "gt",
+    "gpkit",
+    // Nexon Game Security (BlackCipher / MapleStory TW)
+    "blackxchg",
+    "blackcipher",
+    "blackcall",
+    "blackcat",
+    "grap",
+    "ngservice",
+];
 
 /// Shared roots to try when the per-user path is unsuitable or unwritable.
 const ASCII_ROOTS: [&str; 3] = ["ProgramData", "ALLUSERSPROFILE", "SystemDrive"];
@@ -21,34 +90,25 @@ const ASCII_ROOTS: [&str; 3] = ["ProgramData", "ALLUSERSPROFILE", "SystemDrive"]
 /// uninstaller (`installer/hooks.nsh`), which deletes it.
 const ASCII_FALLBACK_DIR: &str = "MapleLink";
 
-/// The bundled x64 LRProc and LRHookx64 import this runtime.
+/// The bundled x64 `rslocalehook_hook.dll` imports the MSVC runtime.
 #[cfg(any(target_os = "windows", test))]
 const VC_RUNTIME_DLL: &str = "VCRUNTIME140.dll";
 
-/// Embedded LR files — compiled directly into the binary so a standalone
-/// `maplelink.exe` works without needing a `resources/lr/` folder alongside it.
-const EMBEDDED_LR: &[(&str, &[u8])] = &[
-    (
-        "LRProc.exe",
-        include_bytes!("../../resources/lr/LRProc.exe"),
-    ),
-    (
-        "LRHookx32.dll",
-        include_bytes!("../../resources/lr/LRHookx32.dll"),
-    ),
-    (
-        "LRHookx64.dll",
-        include_bytes!("../../resources/lr/LRHookx64.dll"),
-    ),
-    (
-        "LRConfig.xml",
-        include_bytes!("../../resources/lr/LRConfig.xml"),
-    ),
-    (
-        "LRSubMenus.dll",
-        include_bytes!("../../resources/lr/LRSubMenus.dll"),
-    ),
-];
+/// Gzip-compressed x64 `rslocalehook_hook.dll` embedded directly inside `maplelink.exe`.
+const EMBEDDED_HOOK_DLL_GZ: &[u8] = include_bytes!("../../resources/lr/rslocalehook_hook.dll.gz");
+
+/// Decompress and cache the embedded hook DLL bytes once per process.
+pub fn hook_dll_bytes() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| {
+        let mut decoder = flate2::read::GzDecoder::new(EMBEDDED_HOOK_DLL_GZ);
+        let mut out = Vec::with_capacity(300 * 1024);
+        decoder
+            .read_to_end(&mut out)
+            .expect("embedded rslocalehook_hook.dll.gz must be valid gzip");
+        out
+    })
+}
 
 /// Replace one file atomically. Each extraction uses its own staging file
 /// because the UI and the headless launcher can run at the same time.
@@ -107,9 +167,8 @@ fn lr_dir_candidates(app_data_dir: &Path, fallback_root: &str) -> Vec<PathBuf> {
     candidates
 }
 
-/// LRProc uses the CLR assembly location to locate its hooks and Detours
-/// passes the DLL path through ANSI. Validate the real directory too so a
-/// short name or junction cannot send LR back to a Unicode profile path.
+/// Validate a custom LR fallback directory (must be an existing absolute ASCII
+/// directory whose canonical target is also ASCII).
 pub(crate) fn check_lr_dir(dir: &Path) -> io::Result<()> {
     if !dir.is_absolute()
         || !ascii_path::is_ascii(dir)
@@ -122,13 +181,13 @@ pub(crate) fn check_lr_dir(dir: &Path) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Locale Remulator requires an absolute ASCII directory",
+            "Locale hook directory must be an absolute ASCII directory",
         ));
     }
     if !fs::metadata(dir)?.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotADirectory,
-            "Locale Remulator needs a folder",
+            "Locale hook needs a folder",
         ));
     }
     Ok(())
@@ -137,16 +196,14 @@ pub(crate) fn check_lr_dir(dir: &Path) -> io::Result<()> {
 fn prepare_lr_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     check_lr_dir(dir)?;
-    for &(filename, data) in EMBEDDED_LR {
-        sync_lr_file(dir, filename, data)
-            .map_err(|error| io::Error::new(error.kind(), format!("{filename}: {error}")))?;
-    }
+    let dll = hook_dll_bytes();
+    sync_lr_file(dir, HOOK_DLL_NAME, dll)
+        .map_err(|error| io::Error::new(error.kind(), format!("{HOOK_DLL_NAME}: {error}")))?;
     Ok(())
 }
 
-/// Extract the full LR bundle before returning its executable. A directory
-/// may exist even when the launcher cannot write its files, so try the next
-/// location if preparing the bundle fails.
+/// Extract `rslocalehook_hook.dll` into the best available directory and return
+/// its full path.
 pub fn ensure_lr_files_in(
     app_data_dir: &Path,
     fallback_root: &str,
@@ -165,11 +222,11 @@ fn prepare_lr_from_candidates(
     for dir in candidates {
         match prepare_lr_dir(dir) {
             Ok(()) => {
-                tracing::debug!(dir = %dir.display(), "Locale Remulator files ready");
-                return Ok(dir.join("LRProc.exe"));
+                tracing::debug!(dir = %dir.display(), "rslocalehook DLL ready");
+                return Ok(dir.join(HOOK_DLL_NAME));
             }
             Err(error) => {
-                tracing::warn!(dir = %dir.display(), "could not prepare LR files: {error}");
+                tracing::warn!(dir = %dir.display(), "could not prepare rslocalehook DLL: {error}");
                 failures.push(format!("{}: {error}", dir.display()));
             }
         }
@@ -177,10 +234,10 @@ fn prepare_lr_from_candidates(
 
     let primary = app_data_dir.join("lr");
     let reason = if failures.is_empty() {
-        "No absolute ASCII directory is available for Locale Remulator".to_owned()
+        "No absolute ASCII directory is available for rslocalehook".to_owned()
     } else {
         format!(
-            "Failed to prepare Locale Remulator: {}",
+            "Failed to prepare rslocalehook: {}",
             failures.join("; ")
         )
     };
@@ -190,7 +247,8 @@ fn prepare_lr_from_candidates(
     })
 }
 
-/// Prepare LR for the in-app launcher without blocking the async runtime.
+/// Prepare `rslocalehook_hook.dll` for the in-app launcher without blocking the
+/// async runtime.
 pub async fn ensure_lr_files(
     app_data_dir: PathBuf,
     fallback_root: String,
@@ -198,12 +256,12 @@ pub async fn ensure_lr_files(
     tokio::task::spawn_blocking(move || ensure_lr_files_in(&app_data_dir, &fallback_root))
         .await
         .map_err(|error| ProcessError::SpawnFailed {
-            path: "LRProc.exe".to_owned(),
-            reason: format!("LR extraction task failed: {error}"),
+            path: HOOK_DLL_NAME.to_owned(),
+            reason: format!("rslocalehook extraction task failed: {error}"),
         })?
 }
 
-/// Report readiness only when a complete, current bundle exists.
+/// Report readiness only when a current `rslocalehook_hook.dll` exists.
 #[cfg(target_os = "windows")]
 pub fn find_lr_proc(app_data_dir: &Path, fallback_root: &str) -> Option<PathBuf> {
     lr_proc_in(&lr_dir_candidates(app_data_dir, fallback_root))
@@ -211,18 +269,258 @@ pub fn find_lr_proc(app_data_dir: &Path, fallback_root: &str) -> Option<PathBuf>
 
 #[cfg(any(target_os = "windows", test))]
 fn lr_proc_in(candidates: &[PathBuf]) -> Option<PathBuf> {
+    let expected = hook_dll_bytes();
     candidates
         .iter()
-        .find(|dir| {
-            check_lr_dir(dir).is_ok()
-                && EMBEDDED_LR
-                    .iter()
-                    .all(|(filename, data)| lr_file_matches(&dir.join(filename), data))
-        })
-        .map(|dir| dir.join("LRProc.exe"))
+        .find(|dir| check_lr_dir(dir).is_ok() && lr_file_matches(&dir.join(HOOK_DLL_NAME), expected))
+        .map(|dir| dir.join(HOOK_DLL_NAME))
 }
 
-/// Catch a missing runtime before Windows starts LRProc or the injected game.
+/// Build the UTF-16 double-NUL-terminated environment block passed to
+/// `CreateProcessW(..., CREATE_UNICODE_ENVIRONMENT, ...)` for `rslocalehook`.
+///
+/// Using an explicit child environment block avoids mutating MapleLink's own
+/// process environment (thread-safe across concurrent tasks).
+pub(crate) fn build_hook_env_block(hook_dll: &Path) -> Vec<u16> {
+    let mut vars: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for (k, v) in std::env::vars() {
+        vars.insert(k.to_ascii_uppercase(), (k, v));
+    }
+    let no_hook = DEFAULT_ANTICHEAT.join("\n");
+    let overrides = [
+        ("RSLOCALEHOOK_CODEPAGE", TW_CODEPAGE.to_string()),
+        ("RSLOCALEHOOK_LCID", TW_LCID.to_string()),
+        ("RSLOCALEHOOK_BIAS", TW_BIAS_MINUTES.to_string()),
+        ("RSLOCALEHOOK_HOOKIME", "1".to_string()),
+        ("RSLOCALEHOOK_HOOKLCID", "0".to_string()),
+        ("RSLOCALEHOOK_DLL", hook_dll.to_string_lossy().into_owned()),
+        ("RSLOCALEHOOK_NOHOOK", no_hook),
+    ];
+    for (k, v) in overrides {
+        vars.insert(k.to_ascii_uppercase(), (k.to_string(), v));
+    }
+
+    let mut block: Vec<u16> = Vec::with_capacity(4096);
+    for (_, (k, v)) in vars {
+        block.extend(k.encode_utf16());
+        block.push(b'=' as u16);
+        block.extend(v.encode_utf16());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+/// Spawn `executable` suspended, inject `rslocalehook_hook.dll` via
+/// `LoadLibraryW`, resume its main thread, and return the real game PID.
+#[cfg(target_os = "windows")]
+pub fn spawn_with_locale_hook(
+    executable: &str,
+    raw_args: Option<&str>,
+    working_dir: &str,
+    hook_dll: &Path,
+    breakaway_from_job: bool,
+) -> Result<u32, ProcessError> {
+    use std::ffi::OsStr;
+    use std::mem;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
+    use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::Win32::System::Memory::{
+        VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, CreateRemoteThread, GetExitCodeThread, ResumeThread, TerminateProcess,
+        WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP,
+        CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, INFINITE, LPTHREAD_START_ROUTINE,
+        PROCESS_INFORMATION, STARTUPINFOW,
+    };
+
+    fn to_wide_null(s: &str) -> Vec<u16> {
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    unsafe fn inject_dll(process: HANDLE, dll_path: &Path) -> Result<(), String> {
+        let dll_wide = to_wide_null(&dll_path.to_string_lossy());
+        let byte_len = dll_wide.len() * mem::size_of::<u16>();
+
+        let kernel32_name = to_wide_null("kernel32.dll");
+        let kernel32 = GetModuleHandleW(kernel32_name.as_ptr());
+        if kernel32.is_null() {
+            return Err(format!("GetModuleHandleW(kernel32) failed ({})", GetLastError()));
+        }
+        let load_library = GetProcAddress(kernel32, c"LoadLibraryW".as_ptr() as *const u8);
+        let Some(load_library_fn) = load_library else {
+            return Err(format!("GetProcAddress(LoadLibraryW) failed ({})", GetLastError()));
+        };
+
+        let remote = VirtualAllocEx(
+            process,
+            null(),
+            byte_len,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        );
+        if remote.is_null() {
+            return Err(format!("VirtualAllocEx failed ({})", GetLastError()));
+        }
+
+        let wrote = WriteProcessMemory(
+            process,
+            remote,
+            dll_wide.as_ptr() as *const _,
+            byte_len,
+            null_mut(),
+        );
+        if wrote == 0 {
+            let err = GetLastError();
+            VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+            return Err(format!("WriteProcessMemory failed ({err})"));
+        }
+
+        let start: LPTHREAD_START_ROUTINE = Some(mem::transmute(load_library_fn));
+        let thread = CreateRemoteThread(process, null(), 0, start, remote, 0, null_mut());
+        if thread.is_null() {
+            let err = GetLastError();
+            VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+            return Err(format!("CreateRemoteThread failed ({err})"));
+        }
+
+        WaitForSingleObject(thread, INFINITE);
+        let mut module = 0u32;
+        GetExitCodeThread(thread, &mut module);
+        VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+        CloseHandle(thread);
+
+        if module == 0 {
+            return Err("LoadLibraryW returned NULL inside target process".to_string());
+        }
+        Ok(())
+    }
+
+    let full_cmd = match raw_args.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(args) => format!("\"{executable}\" {args}"),
+        None => format!("\"{executable}\""),
+    };
+
+    let application = to_wide_null(executable);
+    let working_w = to_wide_null(working_dir);
+    let env_block = build_hook_env_block(hook_dll);
+
+    let base_flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP;
+    let first_flags = if breakaway_from_job {
+        base_flags | CREATE_BREAKAWAY_FROM_JOB
+    } else {
+        base_flags
+    };
+
+    let mut cmd_w = to_wide_null(&full_cmd);
+    let mut si: STARTUPINFOW = unsafe { mem::zeroed() };
+    si.cb = mem::size_of::<STARTUPINFOW>() as u32;
+    let mut pi: PROCESS_INFORMATION = unsafe { mem::zeroed() };
+
+    let mut ok = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            cmd_w.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            first_flags,
+            env_block.as_ptr() as *const _,
+            if working_dir.is_empty() {
+                null()
+            } else {
+                working_w.as_ptr()
+            },
+            &si,
+            &mut pi,
+        )
+    };
+
+    if ok == 0 && breakaway_from_job && unsafe { GetLastError() } == 5 {
+        tracing::warn!("CreateProcessW with BREAKAWAY_FROM_JOB denied, retrying without");
+        cmd_w = to_wide_null(&full_cmd);
+        si = unsafe { mem::zeroed() };
+        si.cb = mem::size_of::<STARTUPINFOW>() as u32;
+        pi = unsafe { mem::zeroed() };
+        ok = unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                cmd_w.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                base_flags,
+                env_block.as_ptr() as *const _,
+                if working_dir.is_empty() {
+                    null()
+                } else {
+                    working_w.as_ptr()
+                },
+                &si,
+                &mut pi,
+            )
+        };
+    }
+
+    if ok == 0 {
+        let err = io::Error::last_os_error();
+        return Err(ProcessError::SpawnFailed {
+            path: executable.to_string(),
+            reason: format!("CreateProcessW failed: {err}"),
+        });
+    }
+
+    if let Err(reason) = unsafe { inject_dll(pi.hProcess, hook_dll) } {
+        unsafe {
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        return Err(ProcessError::SpawnFailed {
+            path: hook_dll.display().to_string(),
+            reason: format!("rslocalehook injection failed: {reason}"),
+        });
+    }
+
+    unsafe {
+        ResumeThread(pi.hThread);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+
+    let pid = pi.dwProcessId;
+    tracing::info!(
+        pid,
+        dll = %hook_dll.display(),
+        game = executable,
+        "launched game with rslocalehook_hook.dll (CP950 / zh-TW / IME)"
+    );
+    Ok(pid)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn spawn_with_locale_hook(
+    executable: &str,
+    _raw_args: Option<&str>,
+    _working_dir: &str,
+    _hook_dll: &Path,
+    _breakaway_from_job: bool,
+) -> Result<u32, ProcessError> {
+    Err(ProcessError::SpawnFailed {
+        path: executable.to_string(),
+        reason: "rslocalehook launch is only supported on Windows".to_string(),
+    })
+}
+
+/// Catch a missing runtime before Windows loads `rslocalehook_hook.dll`.
 /// The game directory and inherited PATH also support app-local runtimes.
 #[cfg(target_os = "windows")]
 pub fn check_launch_runtime(game_path: &Path) -> Result<(), ProcessError> {
@@ -269,7 +567,7 @@ pub fn check_launch_runtime(_game_path: &Path) -> Result<(), ProcessError> {
 /// Check if the system locale is Traditional Chinese.
 ///
 /// Returns `true` for zh-TW, zh-HK, zh-MO, zh-CHT, zh-Hant locales,
-/// meaning LR is not needed.
+/// meaning locale hooking is not needed.
 #[cfg(target_os = "windows")]
 pub fn is_system_locale_chinese_traditional() -> bool {
     use std::ffi::OsString;
@@ -313,6 +611,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("maplelink_lr_test_{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn embedded_hook_dll_decompresses_to_valid_x64_pe() {
+        let bytes = hook_dll_bytes();
+        assert!(bytes.len() > 100_000);
+        assert_eq!(&bytes[0..2], b"MZ");
+        let pe_off = u32::from_le_bytes(bytes[0x3C..0x40].try_into().unwrap()) as usize;
+        assert_eq!(&bytes[pe_off..pe_off + 4], b"PE\0\0");
+        let machine = u16::from_le_bytes(bytes[pe_off + 4..pe_off + 6].try_into().unwrap());
+        assert_eq!(machine, 0x8664); // AMD64
+    }
+
+    #[test]
+    fn env_block_sets_tw_cp950_and_ngs_exclusions() {
+        let block = build_hook_env_block(Path::new(r"C:\ProgramData\MapleLink\lr\rslocalehook_hook.dll"));
+        assert!(block.ends_with(&[0, 0]));
+        let decoded = String::from_utf16_lossy(&block);
+        assert!(decoded.contains("RSLOCALEHOOK_CODEPAGE=950\0"));
+        assert!(decoded.contains("RSLOCALEHOOK_LCID=1028\0"));
+        assert!(decoded.contains("RSLOCALEHOOK_BIAS=480\0"));
+        assert!(decoded.contains("RSLOCALEHOOK_HOOKIME=1\0"));
+        assert!(decoded.contains("blackcipher"));
+        assert!(decoded.contains("blackxchg"));
     }
 
     #[test]
@@ -388,7 +710,7 @@ mod tests {
 
         assert_eq!(dirs.first(), Some(&expected));
         let chosen = prepare_lr_from_candidates(&app_data, &dirs[..1]).unwrap();
-        assert_eq!(chosen, expected.join("LRProc.exe"));
+        assert_eq!(chosen, expected.join(HOOK_DLL_NAME));
         assert_eq!(lr_proc_in(&dirs[..1]), Some(chosen));
     }
 
@@ -409,9 +731,7 @@ mod tests {
             .join(MIXED_CHINESE_PROFILE)
             .join("AppData/Roaming/com.maplelink.app/lr");
         fs::create_dir_all(&legacy).unwrap();
-        for &(filename, data) in EMBEDDED_LR {
-            fs::write(legacy.join(filename), data).unwrap();
-        }
+        fs::write(legacy.join(HOOK_DLL_NAME), hook_dll_bytes()).unwrap();
 
         assert_eq!(lr_proc_in(&[legacy]), None);
     }
@@ -419,16 +739,16 @@ mod tests {
     #[test]
     fn readiness_requires_the_complete_current_bundle() {
         let dir = scratch();
-        fs::write(dir.join("LRProc.exe"), EMBEDDED_LR[0].1).unwrap();
+        fs::write(dir.join(HOOK_DLL_NAME), b"stale").unwrap();
         assert_eq!(lr_proc_in(std::slice::from_ref(&dir)), None);
 
         prepare_lr_dir(&dir).unwrap();
         assert_eq!(
             lr_proc_in(std::slice::from_ref(&dir)),
-            Some(dir.join("LRProc.exe")),
+            Some(dir.join(HOOK_DLL_NAME)),
         );
 
-        fs::write(dir.join("LRConfig.xml"), b"old").unwrap();
+        fs::write(dir.join(HOOK_DLL_NAME), b"old").unwrap();
         assert_eq!(lr_proc_in(&[dir]), None);
     }
 
@@ -439,20 +759,20 @@ mod tests {
             .join(MIXED_CHINESE_PROFILE)
             .join("AppData/Roaming/com.maplelink.app");
         let blocked = root.join("blocked");
-        fs::create_dir_all(blocked.join("LRHookx32.dll")).unwrap();
+        fs::create_dir_all(blocked.join(HOOK_DLL_NAME)).unwrap();
         let backup = root.join("backup");
         let legacy = app_data.join("lr");
         fs::create_dir_all(&legacy).unwrap();
-        fs::write(legacy.join("LRProc.exe"), b"legacy").unwrap();
+        fs::write(legacy.join(HOOK_DLL_NAME), b"legacy").unwrap();
 
         let chosen = prepare_lr_from_candidates(
             &app_data,
             &[blocked.clone(), legacy.clone(), backup.clone()],
         )
         .unwrap();
-        assert_eq!(chosen, backup.join("LRProc.exe"));
+        assert_eq!(chosen, backup.join(HOOK_DLL_NAME));
         assert_eq!(lr_proc_in(&[blocked, backup]), Some(chosen));
-        assert_eq!(fs::read(legacy.join("LRProc.exe")).unwrap(), b"legacy");
+        assert_eq!(fs::read(legacy.join(HOOK_DLL_NAME)).unwrap(), b"legacy");
     }
 
     #[test]
