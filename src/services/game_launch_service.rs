@@ -269,7 +269,7 @@ pub fn find_process_pid_by_name(name: &str) -> Option<u32> {
     let name_lower = name.to_lowercase();
     let mut found = None;
     for_each_process(|exe_name, pid| {
-        if exe_name == name_lower {
+        if exe_name == name_lower && !crate::services::local_proxy::is_helper_pid(pid) {
             found = Some(pid);
             true
         } else {
