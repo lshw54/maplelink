@@ -552,7 +552,8 @@ impl ClientManagerView {
                         }
                     }
                     Err(e) => {
-                        v.manifest_error = Some(e.message);
+                        v.manifest_error =
+                            Some(crate::i18n::localize_error(&v.config.language, &e));
                     }
                 }
                 cx.notify();
@@ -615,7 +616,8 @@ impl ClientManagerView {
                         v.refresh_local_and_network(cx);
                     }
                     Err(e) => {
-                        v.manifest_error = Some(e.message);
+                        v.manifest_error =
+                            Some(crate::i18n::localize_error(&v.config.language, &e));
                     }
                 }
                 cx.notify();
@@ -720,11 +722,12 @@ impl ClientManagerView {
                     }
                     Ok(Err(e)) => {
                         v.phase = ManagerPhase::Idle;
-                        v.status_line = e.message;
+                        v.status_line = crate::i18n::localize_error(&v.config.language, &e);
                     }
                     Err(e) => {
                         v.phase = ManagerPhase::Idle;
-                        v.status_line = e.to_string();
+                        v.status_line =
+                            crate::i18n::localize_error_text(&v.config.language, &e.to_string());
                     }
                 }
                 cx.notify();
@@ -932,7 +935,7 @@ impl ClientManagerView {
                         } else {
                             ManagerPhase::Idle
                         };
-                        v.status_line = e.message;
+                        v.status_line = crate::i18n::localize_error(&v.config.language, &e);
                     }
                     Err(e) => {
                         v.phase = if v.scan_report.is_some() {
@@ -940,7 +943,8 @@ impl ClientManagerView {
                         } else {
                             ManagerPhase::Idle
                         };
-                        v.status_line = e.to_string();
+                        v.status_line =
+                            crate::i18n::localize_error_text(&v.config.language, &e.to_string());
                     }
                 }
                 cx.notify();
@@ -1107,7 +1111,7 @@ impl ClientManagerView {
                                 ManagerPhase::Idle
                             };
                         }
-                        v.status_line = e.message;
+                        v.status_line = crate::i18n::localize_error(&v.config.language, &e);
                     }
                     Err(e) => {
                         if !preload {
@@ -1117,7 +1121,8 @@ impl ClientManagerView {
                                 ManagerPhase::Idle
                             };
                         }
-                        v.status_line = e.to_string();
+                        v.status_line =
+                            crate::i18n::localize_error_text(&v.config.language, &e.to_string());
                     }
                 }
                 cx.notify();
