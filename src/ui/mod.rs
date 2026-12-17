@@ -58,6 +58,13 @@ pub fn run_gpui(rt: Arc<AppRuntime>) {
         text_input::bind_keys(cx);
 
         #[cfg(debug_assertions)]
+        if std::env::var("MAPLELINK_DEV_PREVIEW").ok().as_deref() == Some("debug_console") {
+            open_debug_console_gpui_window(rt.clone(), cx);
+            cx.activate(true);
+            return;
+        }
+
+        #[cfg(debug_assertions)]
         if matches!(
             std::env::var("MAPLELINK_DEV_PREVIEW").ok().as_deref(),
             Some("client_manager")
