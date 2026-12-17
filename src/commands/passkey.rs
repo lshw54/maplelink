@@ -1,23 +1,10 @@
-//! Tauri commands for the GamaPass passkey source (toolbox → login).
-//!
-//! The choice lives in the prefs store; the extension files live under the
-//! app data dir. Loading into the WebView2 profile happens when the GamaPass
-//! window opens ([`crate::services::webview_login`]).
+//! Direct Rust handlers for the GamaPass passkey source (zero Tauri).
 
-use tauri::Manager;
+use std::sync::Arc;
 
-use crate::models::app_state::AppState;
 use crate::models::error::{ErrorCategory, ErrorDto};
+use crate::runtime::AppRuntime;
 use crate::services::passkey_manager::{self, InstallRecord, Manager as PmManager, PasskeySource};
-
-fn app_data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, ErrorDto> {
-    app.path().app_data_dir().map_err(|e| ErrorDto {
-        code: "SYS_PATH_ERROR".to_string(),
-        message: format!("Failed to get app data dir: {e}"),
-        category: ErrorCategory::Process,
-        details: None,
-    })
-}
 
 fn failed(code: &str, message: String) -> ErrorDto {
     ErrorDto {
@@ -37,7 +24,6 @@ fn parse_manager(key: &str) -> Result<PmManager, ErrorDto> {
     })
 }
 
-/// What the settings page shows for one manager.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagerStatusDto {
@@ -46,7 +32,6 @@ pub struct ManagerStatusDto {
     pub installed: Option<InstallRecord>,
 }
 
-/// Current source plus the install state of every supported manager.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PasskeySettingsDto {
@@ -54,38 +39,33 @@ pub struct PasskeySettingsDto {
     pub managers: Vec<ManagerStatusDto>,
 }
 
-fn settings(app: &tauri::AppHandle) -> Result<PasskeySettingsDto, ErrorDto> {
-    let data = app_data_dir(app)?;
+fn settings(rt: &AppRuntime) -> PasskeySettingsDto {
+    let data = &rt.dirs.data_dir;
     let source = PasskeySource::parse(
-        crate::services::prefs::get(&data, passkey_manager::PREF_SOURCE).as_deref(),
+        crate::services::prefs::get(data, passkey_manager::PREF_SOURCE).as_deref(),
     );
-    Ok(PasskeySettingsDto {
+    PasskeySettingsDto {
         source: source.key().to_string(),
         managers: PmManager::ALL
             .iter()
             .map(|m| ManagerStatusDto {
                 key: m.key().to_string(),
                 name: m.display_name().to_string(),
-                installed: passkey_manager::status(&data, *m),
+                installed: passkey_manager::status(data, *m),
             })
             .collect(),
-    })
+    }
 }
 
-#[tauri::command]
-pub async fn passkey_settings_get(app: tauri::AppHandle) -> Result<PasskeySettingsDto, ErrorDto> {
-    settings(&app)
+pub async fn passkey_settings_get(rt: &AppRuntime) -> Result<PasskeySettingsDto, ErrorDto> {
+    Ok(settings(rt))
 }
 
-/// Choose where GamaPass passkeys are answered. `windows` or a manager key;
-/// a manager must be installed first. Takes effect on the next GamaPass
-/// window.
-#[tauri::command]
 pub async fn passkey_source_set(
     source: String,
-    app: tauri::AppHandle,
+    rt: &AppRuntime,
 ) -> Result<PasskeySettingsDto, ErrorDto> {
-    let data = app_data_dir(&app)?;
+    let data = &rt.dirs.data_dir;
     let parsed = PasskeySource::parse(Some(&source));
     if source.trim() != "windows" && parsed == PasskeySource::Windows {
         return Err(failed(
@@ -94,63 +74,54 @@ pub async fn passkey_source_set(
         ));
     }
     if let Some(m) = parsed.manager() {
-        if passkey_manager::status(&data, m).is_none() {
+        if passkey_manager::status(data, m).is_none() {
             return Err(failed(
                 "PASSKEY_MANAGER_NOT_INSTALLED",
                 format!("{} is not installed", m.display_name()),
             ));
         }
     }
-    crate::services::prefs::set(&data, passkey_manager::PREF_SOURCE, parsed.key())
+    crate::services::prefs::set(data, passkey_manager::PREF_SOURCE, parsed.key())
         .map_err(|e| failed("PASSKEY_PREF_WRITE", e))?;
     tracing::info!("passkey source set to {}", parsed.key());
-    settings(&app)
+    Ok(settings(rt))
 }
 
-/// Download, verify and prepare a manager's extension.
-#[tauri::command]
 pub async fn passkey_manager_install(
     manager: String,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
+    rt: &AppRuntime,
 ) -> Result<PasskeySettingsDto, ErrorDto> {
     let m = parse_manager(&manager)?;
-    let data = app_data_dir(&app)?;
-    passkey_manager::install(&state.http_client, &data, m)
+    passkey_manager::install(&rt.state.http_client, &rt.dirs.data_dir, m)
         .await
         .map_err(|e| {
             tracing::warn!("passkey manager: install {} failed: {e}", m.display_name());
             failed("PASSKEY_INSTALL_FAILED", e)
         })?;
-    settings(&app)
+    Ok(settings(rt))
 }
 
-/// Delete a manager's files. Falls back to `windows` if it was selected.
-#[tauri::command]
 pub async fn passkey_manager_remove(
     manager: String,
-    app: tauri::AppHandle,
+    rt: &AppRuntime,
 ) -> Result<PasskeySettingsDto, ErrorDto> {
     let m = parse_manager(&manager)?;
-    let data = app_data_dir(&app)?;
+    let data = &rt.dirs.data_dir;
     let current = PasskeySource::parse(
-        crate::services::prefs::get(&data, passkey_manager::PREF_SOURCE).as_deref(),
+        crate::services::prefs::get(data, passkey_manager::PREF_SOURCE).as_deref(),
     );
     if current == PasskeySource::Manager(m) {
-        crate::services::prefs::set(&data, passkey_manager::PREF_SOURCE, "windows")
+        crate::services::prefs::set(data, passkey_manager::PREF_SOURCE, "windows")
             .map_err(|e| failed("PASSKEY_PREF_WRITE", e))?;
     }
-    passkey_manager::uninstall(&data, m).map_err(|e| failed("PASSKEY_REMOVE_FAILED", e))?;
-    crate::services::gamepass_extensions::close_all(&app);
-    settings(&app)
+    passkey_manager::uninstall(data, m).map_err(|e| failed("PASSKEY_REMOVE_FAILED", e))?;
+    crate::services::gamepass_extensions::close_all();
+    Ok(settings(rt))
 }
 
-/// Open the manager's own vault page in a MapleLink window on the GamaPass
-/// profile, so the player can sign in or unlock before a login.
-#[tauri::command]
-pub async fn passkey_manager_open(manager: String, app: tauri::AppHandle) -> Result<(), ErrorDto> {
+pub async fn passkey_manager_open(manager: String, rt: Arc<AppRuntime>) -> Result<(), ErrorDto> {
     let m = parse_manager(&manager)?;
-    crate::services::webview_login::open_passkey_manager_window(app, m)
+    crate::services::webview_login::open_passkey_manager_window(rt, m)
         .await
         .map_err(|e| failed("PASSKEY_OPEN_FAILED", e))
 }
