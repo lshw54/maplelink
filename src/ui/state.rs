@@ -174,6 +174,7 @@ pub struct VerifyUiState {
     pub captcha_image: Option<Arc<Image>>,
     pub web_verify_url: Option<String>,
     pub loading: bool,
+    pub re_logging: bool,
     pub error: Option<String>,
 }
 
