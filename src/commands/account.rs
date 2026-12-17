@@ -294,17 +294,18 @@ pub async fn get_remain_point(
     Ok(points)
 }
 
-/// Retrieve OTP and auto-paste credentials into the MapleStory game window.
+/// Retrieve a single OTP and auto-paste it into the MapleStory game window.
 ///
-/// 1. Fetches fresh OTP credentials for the given account.
-/// 2. Attempts to find the MapleStory window and auto-input the credentials.
-/// 3. Returns `true` if auto-paste succeeded, `false` if the window was not
-///    found (the OTP is copied to the clipboard by the frontend in that case).
+/// 1. Fetches fresh OTP credentials **once** for the given account (avoiding a
+///    second fetch that would invalidate the freshly pasted OTP on Beanfun).
+/// 2. Attempts to find the MapleStory window and auto-input those credentials.
+/// 3. Returns `(credentials, pasted)` so the UI displays and copies the exact
+///    same OTP that was typed into the game.
 pub async fn auto_paste_otp(
     session_id: String,
     account_id: String,
     state: &AppState,
-) -> Result<bool, ErrorDto> {
+) -> Result<(GameCredentialsDto, bool), ErrorDto> {
     auth::validate_input("account_id", &account_id).map_err(to_dto)?;
 
     let ss = state.require_session(&session_id).await?;
@@ -334,6 +335,7 @@ pub async fn auto_paste_otp(
     drop(session_guard);
     drop(_bf_lock);
 
+    let dto = GameCredentialsDto::from(&creds);
     let otp = creds.otp.clone();
     let aid = creds.account_id.clone();
     let pasted = tokio::task::spawn_blocking(move || {
@@ -348,7 +350,7 @@ pub async fn auto_paste_otp(
         tracing::info!(account_id = %account_id, "auto-paste skipped (window not found)");
     }
 
-    Ok(pasted)
+    Ok((dto, pasted))
 }
 
 /// Change the display name of a game account (context menu action).
