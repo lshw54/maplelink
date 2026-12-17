@@ -64,7 +64,13 @@ impl MapleLinkApp {
                             div()
                                 .mt(px(1.5))
                                 .flex_shrink_0()
-                                .child(crate::ui::icons::icon(icon_name, 13.0).text_color(fg)),
+                                .child(if matches!(toast.kind, ToastKind::Loading) {
+                                    crate::ui::anim::spinner(("toast-spin", id), 13.0, fg)
+                                } else {
+                                    crate::ui::icons::icon(icon_name, 13.0)
+                                        .text_color(fg)
+                                        .into_any_element()
+                                }),
                         )
                         .child(
                             div()
@@ -885,54 +891,95 @@ impl MapleLinkApp {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
-        let (title, msg, is_err) = match self.classic_status {
-            ClassicStatus::Launching => (
-                t(lang, "launcher.game_classic_title"),
-                t(lang, "login.classic_launching"),
-                false,
-            ),
-            ClassicStatus::Launched => (
-                t(lang, "launcher.game_classic_title"),
-                t(lang, "login.classic_launched"),
-                false,
-            ),
-            ClassicStatus::NeedsLogin => (
-                t(lang, "login.classic_needs_login_title"),
-                t(lang, "login.classic_needs_login"),
-                true,
-            ),
-            ClassicStatus::Failed => (
-                t(lang, "login.classic_failed_title"),
-                t(lang, "login.classic_launch_failed"),
-                true,
-            ),
-            ClassicStatus::Idle => (String::new(), String::new(), false),
+        let is_launching = self.classic_status == ClassicStatus::Launching;
+        let title = match self.classic_status {
+            ClassicStatus::Launching => t(lang, "login.classic_launching"),
+            ClassicStatus::Launched => t(lang, "login.classic_launched"),
+            ClassicStatus::NeedsLogin => t(lang, "login.classic_needs_login_title"),
+            ClassicStatus::Failed => t(lang, "login.classic_failed_title"),
+            ClassicStatus::Idle => String::new(),
+        };
+        let body = match self.classic_status {
+            ClassicStatus::NeedsLogin => Some(t(lang, "login.classic_needs_login")),
+            ClassicStatus::Failed => Some(t(lang, "login.classic_launch_failed")),
+            _ => None,
         };
 
-        modal_backdrop("modal-classic-status").child(
-            Self::modal_card(p, 320.0)
-                .child(
+        // Match original `App.tsx` full-screen Classic status & loading overlay
+        div()
+            .id("modal-classic-status")
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.0))
+            .px(px(24.0))
+            .bg(gpui::hsla(p.bg.h, p.bg.s, p.bg.l, 0.96))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            // Fixed-height icon/spinner slot (36x36) so block never jumps
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(36.0))
+                    .h(px(36.0))
+                    .child(match self.classic_status {
+                        ClassicStatus::Launching => {
+                            crate::ui::anim::spinner("classic-launch-spin", 32.0, p.accent)
+                        }
+                        ClassicStatus::Launched => crate::ui::icons::icon("check", 24.0)
+                            .text_color(p.success)
+                            .into_any_element(),
+                        ClassicStatus::NeedsLogin => div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(36.0))
+                            .h(px(36.0))
+                            .rounded(px(99.0))
+                            .bg(p.accent_soft)
+                            .child(crate::ui::icons::icon("key", 18.0).text_color(p.accent))
+                            .into_any_element(),
+                        ClassicStatus::Failed => crate::ui::icons::icon("alert", 24.0)
+                            .text_color(p.warning)
+                            .into_any_element(),
+                        ClassicStatus::Idle => div().into_any_element(),
+                    }),
+            )
+            .child(
+                div()
+                    .max_w(px(280.0))
+                    .text_center()
+                    .text_size(px(13.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(p.text)
+                    .child(title),
+            )
+            .when_some(body, |d, txt| {
+                d.child(
                     div()
-                        .text_size(px(14.0))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(if is_err { p.danger } else { p.accent })
-                        .child(title),
+                        .max_w(px(280.0))
+                        .text_center()
+                        .text_size(px(11.0))
+                        .text_color(p.text_dim)
+                        .child(txt),
                 )
-                .child(div().text_size(px(12.0)).text_color(p.text_dim).child(msg))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .child(
-                            primary_btn("cl-st-ok", t(lang, "common.ok"), p, false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.classic_status = ClassicStatus::Idle;
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                ),
-        )
+            })
+            .when(!is_launching, |d| {
+                d.child(
+                    secondary_btn("cl-st-ok", t(lang, "common.ok"), p)
+                        .px(px(18.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.classic_status = ClassicStatus::Idle;
+                            cx.notify();
+                        })),
+                )
+            })
     }
 
     fn render_classic_check_modal(
