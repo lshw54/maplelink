@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use gpui::{
-    div, ease_out_quint, hsla, prelude::*, pulsating_between, px, Animation, AnimationExt,
-    AnimationPhase, AnyElement, ElementId, SharedString, SpringAnimation, SpringConfig,
+    div, ease_out_quint, hsla, percentage, prelude::*, pulsating_between, px, Animation,
+    AnimationExt, AnimationPhase, AnyElement, ElementId, Hsla, SharedString, SpringAnimation,
+    SpringConfig, Transformation,
 };
 
 use super::theme::Palette;
@@ -90,6 +91,60 @@ pub fn pulse_dot(el: gpui::Div, id: impl Into<ElementId>) -> AnyElement {
         |el, alpha| el.opacity(alpha),
     )
     .into_any_element()
+}
+
+/// Smooth 120 FPS rotating circular spinner matching Tailwind `animate-spin`.
+pub fn spinner(id: impl Into<ElementId>, size_px: f32, color: Hsla) -> AnyElement {
+    crate::ui::icons::icon("spinner", size_px)
+        .text_color(color)
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(800)).repeat(),
+            |svg_el, delta| svg_el.with_transformation(Transformation::rotate(percentage(delta))),
+        )
+        .into_any_element()
+}
+
+/// Smooth 120 FPS sliding indeterminate shimmer bar matching original `LoginPage.tsx` GamePass waiting.
+pub fn shimmer_bar(
+    id: impl Into<ElementId>,
+    width_px: f32,
+    height_px: f32,
+    track: Hsla,
+    fill: Hsla,
+) -> AnyElement {
+    let pill_w = width_px * 0.36;
+    div()
+        .relative()
+        .w(px(width_px))
+        .h(px(height_px))
+        .rounded(px(99.0))
+        .bg(track)
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .h_full()
+                .w(px(pill_w))
+                .rounded(px(99.0))
+                .bg(fill)
+                .with_animation(
+                    id,
+                    Animation::new(Duration::from_millis(1400)).repeat(),
+                    move |el, delta| {
+                        // Smooth ease-in-out sweep from -pill_w to +width_px
+                        let eased = if delta < 0.5 {
+                            2.0 * delta * delta
+                        } else {
+                            1.0 - (-2.0 * delta + 2.0).powi(2) / 2.0
+                        };
+                        let x = -pill_w + eased * (width_px + pill_w);
+                        el.left(px(x))
+                    },
+                ),
+        )
+        .into_any_element()
 }
 
 /// Physics spring toggle switch track + sliding knob (smooth position & color interpolation).
