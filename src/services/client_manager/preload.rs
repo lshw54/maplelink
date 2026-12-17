@@ -8,9 +8,9 @@ use tokio::io::AsyncWriteExt;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Offer {
-    target: u32,
-    size: u64,
-    saved: u64,
+    pub target: u32,
+    pub size: u64,
+    pub saved: u64,
     validator: Option<String>,
 }
 
