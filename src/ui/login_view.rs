@@ -300,8 +300,10 @@ impl MapleLinkApp {
                             remember: rem,
                         });
                         if err.code == "AUTH_TOTP_REQUIRED" {
-                            app.totp_input.update(cx, |i, cx| i.set_text("", cx));
+                            app.reset_totp_digits();
+                            app.login_error = None;
                             app.login_view = LoginView::Totp;
+                            app.login_anim_gen = app.login_anim_gen.wrapping_add(1);
                         } else if err.code == "AUTH_ADVANCE_CHECK" {
                             app.start_advance_check(err.message, cx);
                         } else if err.code != "AUTH_RECAPTCHA_CANCELLED" {
@@ -319,11 +321,118 @@ impl MapleLinkApp {
         cx.notify();
     }
 
+    pub fn totp_code(&self) -> String {
+        self.totp_digits.concat()
+    }
+
+    pub fn reset_totp_digits(&mut self) {
+        self.totp_digits = std::array::from_fn(|_| String::new());
+        self.totp_active_idx = 0;
+        self.totp_needs_focus = true;
+    }
+
+    fn put_totp_digit(&mut self, digit: char, cx: &mut Context<Self>) {
+        if self.login_busy {
+            return;
+        }
+        let idx = self.totp_active_idx.min(5);
+        self.totp_digits[idx] = digit.to_string();
+        if idx < 5 {
+            self.totp_active_idx = idx + 1;
+            cx.notify();
+        } else if self.totp_auto_submit && self.totp_digits.iter().all(|d| !d.is_empty()) {
+            self.submit_totp(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub fn handle_totp_key_down(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        if self.login_busy {
+            return;
+        }
+        let ks = &ev.keystroke;
+        let key = ks.key.as_str();
+        let ctrl_or_cmd = ks.modifiers.control || ks.modifiers.platform;
+
+        // Paste 6-digit TOTP code (Ctrl+V / Cmd+V)
+        if ctrl_or_cmd && key.eq_ignore_ascii_case("v") {
+            if let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                let cleaned: Vec<char> = clip.chars().filter(|c| c.is_ascii_digit()).take(6).collect();
+                if !cleaned.is_empty() {
+                    for (i, ch) in cleaned.iter().enumerate() {
+                        self.totp_digits[i] = ch.to_string();
+                    }
+                    self.totp_active_idx = cleaned.len().min(5);
+                    if self.totp_auto_submit && self.totp_digits.iter().all(|d| !d.is_empty()) {
+                        self.submit_totp(cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
+
+        // Single numeric digit (both top-row and numpad)
+        if !ctrl_or_cmd && !ks.modifiers.alt {
+            if let Some(ch) = ks
+                .key_char
+                .as_deref()
+                .and_then(|s| s.chars().next())
+                .filter(|c| c.is_ascii_digit())
+                .or_else(|| {
+                    (key.len() == 1)
+                        .then(|| key.chars().next())
+                        .flatten()
+                        .filter(|c| c.is_ascii_digit())
+                })
+            {
+                self.put_totp_digit(ch, cx);
+                return;
+            }
+        }
+
+        match key {
+            "left" => {
+                if self.totp_active_idx > 0 {
+                    self.totp_active_idx -= 1;
+                    cx.notify();
+                }
+            }
+            "right" => {
+                if self.totp_active_idx < 5 {
+                    self.totp_active_idx += 1;
+                    cx.notify();
+                }
+            }
+            "backspace" => {
+                let idx = self.totp_active_idx.min(5);
+                if !self.totp_digits[idx].is_empty() {
+                    self.totp_digits[idx].clear();
+                } else if idx > 0 {
+                    self.totp_active_idx = idx - 1;
+                    self.totp_digits[idx - 1].clear();
+                }
+                cx.notify();
+            }
+            "delete" => {
+                let idx = self.totp_active_idx.min(5);
+                self.totp_digits[idx].clear();
+                cx.notify();
+            }
+            "enter" => {
+                self.submit_totp(cx);
+            }
+            _ => {}
+        }
+    }
+
     pub fn submit_totp(&mut self, cx: &mut Context<Self>) {
         if self.login_busy {
             return;
         }
-        let code = self.totp_input.read(cx).text().trim().to_string();
+        let code = self.totp_code();
         let Some(pending) = self.pending_creds.clone() else {
             return;
         };
@@ -355,9 +464,12 @@ impl MapleLinkApp {
                     Ok(Ok(dto)) => app.finish_login(dto, cx),
                     Ok(Err(e)) => {
                         app.login_error = Some(e.message);
-                        app.totp_input.update(cx, |i, cx| i.set_text("", cx));
+                        app.reset_totp_digits();
                     }
-                    Err(e) => app.login_error = Some(e.to_string()),
+                    Err(e) => {
+                        app.login_error = Some(e.to_string());
+                        app.reset_totp_digits();
+                    }
                 }
                 cx.notify();
             });
@@ -741,7 +853,12 @@ impl MapleLinkApp {
         cx.notify();
     }
 
-    pub fn render_login_page(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+    pub fn render_login_page(
+        &self,
+        p: &Palette,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let lang = &self.config.language;
         let compact = self.config.compact_ui;
 
@@ -773,7 +890,9 @@ impl MapleLinkApp {
                             .child(match self.login_view {
                                 LoginView::Normal => self.render_normal_login(p, cx).into_any_element(),
                                 LoginView::Qr => self.render_qr_login(p, cx).into_any_element(),
-                                LoginView::Totp => self.render_totp_form(p, cx).into_any_element(),
+                                LoginView::Totp => {
+                                    self.render_totp_form(p, window, cx).into_any_element()
+                                }
                                 LoginView::Verify => self.render_verify_form(p, cx).into_any_element(),
                                 LoginView::GamePass => {
                                     self.render_gamepass_waiting(p, cx).into_any_element()
@@ -1645,65 +1764,229 @@ impl MapleLinkApp {
             )
     }
 
-    fn render_totp_form(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_totp_form(
+        &self,
+        p: &Palette,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
+        let is_focused = self.totp_focus.is_focused(window);
+        let code_ready = self.totp_digits.iter().all(|d| !d.is_empty());
+        let submit_disabled = self.login_busy || !code_ready;
+
         div()
+            .id("totp-form-root")
+            .track_focus(&self.totp_focus)
+            .on_key_down(cx.listener(|this, ev, _, cx| {
+                this.handle_totp_key_down(ev, cx);
+            }))
             .flex()
             .flex_col()
             .items_center()
             .w_full()
-            .gap(px(12.0))
-            .child(div().text_size(px(28.0)).child("🔐"))
+            // Branding (matches original TotpForm.tsx: 40×40 icon + tracked title + dim subtitle)
             .child(
                 div()
-                    .text_size(px(14.0))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(t(lang, "login.totp.title")),
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .mb(px(24.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(40.0))
+                            .h(px(40.0))
+                            .mb(px(10.0))
+                            .rounded(px(10.0))
+                            .bg(p.accent_soft)
+                            .border_1()
+                            .border_color(p.accent_border)
+                            .child(icons::icon("lock", 20.0).text_color(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(p.text_dim)
+                            .child(t(lang, "login.totp.title").to_uppercase()),
+                    )
+                    .child(
+                        div()
+                            .mt(px(6.0))
+                            .text_size(px(12.0))
+                            .text_color(p.text_faint)
+                            .child(t(lang, "login.totp.instruction")),
+                    ),
             )
+            // 6 individual 40×48 digit boxes split 3 — 3
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .text_color(p.text_dim)
-                    .child(t(lang, "login.totp.instruction")),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
+                    .mb(px(20.0))
+                    .children((0..6).flat_map(|i| {
+                        let digit = self.totp_digits[i].clone();
+                        let active = is_focused && self.totp_active_idx == i;
+                        let filled = !digit.is_empty();
+                        let mut elems: Vec<gpui::AnyElement> = Vec::with_capacity(2);
+                        if i == 3 {
+                            elems.push(
+                                div()
+                                    .mx(px(2.0))
+                                    .w(px(8.0))
+                                    .h(px(2.0))
+                                    .rounded(px(2.0))
+                                    .bg(p.text_faint)
+                                    .into_any_element(),
+                            );
+                        }
+                        elems.push(
+                            div()
+                                .id(("totp-digit", i))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(40.0))
+                                .h(px(48.0))
+                                .rounded(px(10.0))
+                                .border(px(1.5))
+                                .border_color(if active {
+                                    p.accent
+                                } else if filled {
+                                    p.accent_border
+                                } else {
+                                    p.border
+                                })
+                                .bg(if active { p.surface_hover } else { p.surface })
+                                .font_family("Consolas")
+                                .text_size(px(22.0))
+                                .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                .text_color(p.accent)
+                                .cursor_text()
+                                .when(self.login_busy, |d| d.opacity(0.5))
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.totp_active_idx = i;
+                                        window.focus(&this.totp_focus, cx);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(if filled {
+                                    div().child(digit).into_any_element()
+                                } else if active {
+                                    div()
+                                        .w(px(1.5))
+                                        .h(px(20.0))
+                                        .rounded(px(1.0))
+                                        .bg(p.accent)
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                })
+                                .into_any_element(),
+                        );
+                        elems
+                    })),
             )
-            .child(div().w_full().child(self.totp_input.clone()))
+            // Error text
             .when_some(self.login_error.clone(), |d, e| {
-                d.child(div().text_size(px(11.0)).text_color(p.danger).child(e))
-            })
-            .child(
-                widgets::checkbox(
-                    "totp-auto",
-                    t(lang, "login.totp.auto_submit"),
-                    self.totp_auto_submit,
-                    p,
+                d.child(
+                    div()
+                        .mb(px(12.0))
+                        .text_size(px(12.0))
+                        .text_color(p.danger)
+                        .child(e),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.totp_auto_submit = !this.totp_auto_submit;
-                    cx.notify();
-                })),
-            )
+            })
+            // Auto-submit toggle
             .child(
-                widgets::primary_btn(
-                    "totp-submit",
-                    if self.login_busy {
+                div().mb(px(16.0)).child(
+                    widgets::checkbox(
+                        "totp-auto",
+                        t(lang, "login.totp.auto_submit"),
+                        self.totp_auto_submit,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.totp_auto_submit = !this.totp_auto_submit;
+                        cx.notify();
+                    })),
+                ),
+            )
+            // Verify button (full-width gradient with spinner)
+            .child(
+                div()
+                    .id("totp-submit")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
+                    .w_full()
+                    .h(px(40.0))
+                    .px(px(20.0))
+                    .rounded(px(8.0))
+                    .bg(p.accent_gradient())
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.on_accent)
+                    .when(!submit_disabled, |d| {
+                        d.shadow(p.accent_shadow(12.0, 2.0))
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.92))
+                            .active(|s| s.opacity(0.84))
+                    })
+                    .when(submit_disabled, |d| d.opacity(0.4))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.login_busy && this.totp_digits.iter().all(|d| !d.is_empty()) {
+                            this.submit_totp(cx);
+                        }
+                    }))
+                    .when(self.login_busy, |d| {
+                        d.child(crate::ui::anim::spinner(
+                            "totp-verify-spin",
+                            13.0,
+                            p.on_accent,
+                        ))
+                    })
+                    .child(if self.login_busy {
                         t(lang, "login.totp.verifying")
                     } else {
                         t(lang, "login.totp.submit")
-                    },
-                    p,
-                    self.login_busy,
-                )
-                .w_full()
-                .on_click(cx.listener(|this, _, _, cx| this.submit_totp(cx))),
+                    }),
             )
+            // Back button (full-width outlined, mt-2.5 = 10px)
             .child(
-                widgets::secondary_btn("totp-back", t(lang, "login.back_normal"), p).on_click(
-                    cx.listener(|this, _, _, cx| {
+                div()
+                    .id("totp-back")
+                    .mt(px(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .h(px(36.0))
+                    .px(px(14.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(p.border)
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text_dim)
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(p.accent).text_color(p.accent))
+                    .active(|s| s.opacity(0.8))
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.login_view = LoginView::Normal;
                         this.login_error = None;
+                        this.login_anim_gen = this.login_anim_gen.wrapping_add(1);
                         cx.notify();
-                    }),
-                ),
+                    }))
+                    .child(t(lang, "login.back_normal")),
             )
     }
 
