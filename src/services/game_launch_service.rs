@@ -14,7 +14,7 @@ use crate::services::lr_service;
 /// Poll for the game's auto-updater `Patcher.exe` in `game_dir` and kill it as
 /// soon as it appears (blocks the game's forced update). When killed, emit a
 /// `patcher-killed` event with the detected client + server versions.
-pub async fn kill_patcher_loop(game_dir: &str, app: &tauri::AppHandle) {
+pub async fn kill_patcher_loop(game_dir: &str, runtime: std::sync::Arc<crate::runtime::AppRuntime>) {
     #[cfg(target_os = "windows")]
     {
         let patcher_path = std::path::Path::new(game_dir)
@@ -34,17 +34,13 @@ pub async fn kill_patcher_loop(game_dir: &str, app: &tauri::AppHandle) {
                 .unwrap_or(false);
 
             if found {
-                // Get client version from game exe
-                use tauri::Emitter;
                 let game_exe = std::path::Path::new(game_dir).join("MapleStory.exe");
                 let client_version = get_exe_version(&game_exe);
-                // Try to get server version from MapleStory login server
                 let server_version = get_server_version().await;
-                let payload = serde_json::json!({
-                    "clientVersion": client_version,
-                    "serverVersion": server_version,
+                runtime.emit(crate::runtime::AppEvent::PatcherKilled {
+                    client_version,
+                    server_version,
                 });
-                let _ = app.emit("patcher-killed", payload);
                 return;
             }
         }
@@ -53,7 +49,7 @@ pub async fn kill_patcher_loop(game_dir: &str, app: &tauri::AppHandle) {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = game_dir;
-        let _ = app;
+        let _ = runtime;
     }
 }
 
@@ -338,14 +334,15 @@ pub async fn skip_play_window_loop() {
 /// Uses CreateProcessW to avoid console window flash and capture the child PID.
 /// TW non-traditional mode passes server/port/account/otp args.
 pub async fn launch_with_lr(
-    app: &tauri::AppHandle,
+    app_data_dir: std::path::PathBuf,
+    fallback_root: String,
     launch_cmd: &game_launcher::LaunchCommand,
     traditional_login: bool,
     _region: &Region,
     credentials: &GameCredentials,
 ) -> Result<u32, ProcessError> {
     lr_service::check_launch_runtime(std::path::Path::new(&launch_cmd.executable))?;
-    let lr_proc = lr_service::ensure_lr_files(app).await?;
+    let lr_proc = lr_service::ensure_lr_files(app_data_dir, fallback_root).await?;
     let lr_path = lr_proc.to_string_lossy().to_string();
 
     let use_cmd_args =
