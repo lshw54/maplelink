@@ -15,9 +15,7 @@ use crate::models::app_state::AppState;
 /// Erase all local user data for café mode. Safe to call on the window-close
 /// path — the immediate deletions are a handful of small files, and the locked
 /// WebView2 folder is deferred to a detached process.
-pub fn wipe_local_data(app: &tauri::AppHandle, state: &AppState) {
-    use tauri::Manager;
-
+pub fn wipe_local_data(log_dir: &std::path::Path, state: &AppState) {
     // Credential store + display overrides (DPAPI .dat/.key pairs) and config.
     // Deliberately NOT announcement.json — it only records which announcement
     // has been read (no user data), and wiping it would force every café user
@@ -38,14 +36,12 @@ pub fn wipe_local_data(app: &tauri::AppHandle, state: &AppState) {
     }
 
     // Logs can contain account ids / OTPs, so they go too.
-    if let Ok(log_dir) = app.path().app_log_dir() {
-        if let Err(e) = std::fs::remove_dir_all(&log_dir) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(
-                    "cafe wipe: could not remove logs {}: {e}",
-                    log_dir.display()
-                );
-            }
+    if let Err(e) = std::fs::remove_dir_all(log_dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(
+                "cafe wipe: could not remove logs {}: {e}",
+                log_dir.display()
+            );
         }
     }
 
