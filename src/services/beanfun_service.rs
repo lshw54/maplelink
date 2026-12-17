@@ -7,7 +7,16 @@
 //! All network I/O lives here — the rest of the app calls these functions
 //! through [`crate::commands`] handlers.
 
+use std::sync::LazyLock;
+
 use regex::Regex;
+
+macro_rules! cached_re {
+    ($pat:expr) => {{
+        static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new($pat).expect("valid static regex"));
+        &*RE
+    }};
+}
 use reqwest::cookie::CookieStore;
 use reqwest::Client;
 use tokio::time::{sleep, Duration};
@@ -1871,12 +1880,9 @@ async fn tw_send_login_flow(
     tracing::debug!(length = send_login_html.len(), "TW SendLogin response");
 
     // Parse hidden form fields (exclude type="submit" inputs)
-    let input_re = Regex::new(r#"<input[^>]+>"#)
-        .map_err(|_| parse_error_str("failed to compile input regex"))?;
-    let name_re = Regex::new(r#"name\s*=\s*['"]([^'"]+)['"]"#)
-        .map_err(|_| parse_error_str("failed to compile name regex"))?;
-    let value_re = Regex::new(r#"value\s*=\s*['"]([^'"]*)['"]"#)
-        .map_err(|_| parse_error_str("failed to compile value regex"))?;
+    let input_re = cached_re!(r#"<input[^>]+>"#);
+    let name_re = cached_re!(r#"name\s*=\s*['"]([^'"]+)['"]"#);
+    let value_re = cached_re!(r#"value\s*=\s*['"]([^'"]*)['"]"#);
 
     let mut form_fields: Vec<(String, String)> = Vec::new();
     for cap in input_re.captures_iter(&send_login_html) {
@@ -3132,7 +3138,7 @@ fn html_decode(s: &str) -> String {
         .replace("&#39;", "'");
 
     // Decode numeric character references: &#NNNN; → Unicode char
-    let re = Regex::new(r"&#(\d+);").unwrap();
+    let re = cached_re!(r"&#(\d+);");
     re.replace_all(&s, |caps: &regex::Captures| {
         caps.get(1)
             .and_then(|m| m.as_str().parse::<u32>().ok())
