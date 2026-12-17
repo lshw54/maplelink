@@ -1709,13 +1709,22 @@ fn read_wz_marker(dir: &Path) -> Option<u16> {
 pub fn local_version(dir: &Path, official: &str) -> Option<LocalVersion> {
     let marker = read_wz_marker(dir)?;
     let official_number = version_number(official);
+    let mut candidates: Vec<u32> = (1..=2000)
+        .filter(|v| version_marker(*v) == marker)
+        .collect();
+    // Put the most plausible previous version (closest below `official_number`,
+    // e.g. V283 for V284) first instead of burying it behind V204.
+    if let Some(off) = official_number {
+        candidates.sort_by_key(|&v| {
+            let is_future = v > off;
+            let dist = v.abs_diff(off);
+            (is_future, dist)
+        });
+    }
     Some(LocalVersion {
         marker,
         matches_official: official_number.is_some_and(|v| version_marker(v) == marker),
-        // Far enough to cover any version this client will plausibly be on.
-        candidates: (1..=2000)
-            .filter(|v| version_marker(*v) == marker)
-            .collect(),
+        candidates,
     })
 }
 
