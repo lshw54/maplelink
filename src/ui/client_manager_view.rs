@@ -188,6 +188,7 @@ pub struct ClientManagerView {
     progress: Option<Progress>,
     rate_sample: Option<(std::time::Instant, u64)>,
     rate_bps: f64,
+    rate_for_patch: bool,
     count_sample: Option<(std::time::Instant, usize)>,
     count_rate: f64,
     busy: bool,
@@ -317,6 +318,7 @@ impl ClientManagerView {
             progress: None,
             rate_sample: None,
             rate_bps: 0.0,
+            rate_for_patch: false,
             count_sample: None,
             count_rate: 0.0,
             busy: false,
@@ -777,6 +779,7 @@ impl ClientManagerView {
     fn reset_rate_samples(&mut self) {
         self.rate_sample = None;
         self.rate_bps = 0.0;
+        self.rate_for_patch = false;
         self.count_sample = None;
         self.count_rate = 0.0;
     }
@@ -787,32 +790,81 @@ impl ClientManagerView {
             return;
         }
         let now = std::time::Instant::now();
+        self.record_progress_sample_at(p, now);
+    }
+
+    fn record_progress_sample_at(&mut self, p: &Progress, now: std::time::Instant) {
+        if let Some(pa) = p.active.iter().find(|f| f.path.ends_with(".patch")) {
+            if !self.rate_for_patch {
+                self.rate_sample = None;
+                self.rate_bps = 0.0;
+                self.rate_for_patch = true;
+            }
+            if pa.total > 0 && pa.done < pa.total {
+                if let Some((prev_t, prev_b)) = self.rate_sample {
+                    if pa.done < prev_b {
+                        self.rate_sample = Some((now, pa.done));
+                    } else {
+                        let dt = now.duration_since(prev_t).as_secs_f64();
+                        if dt >= 0.35 {
+                            let inst = (pa.done - prev_b) as f64 / dt;
+                            self.rate_bps = if self.rate_bps > 0.0 {
+                                self.rate_bps * 0.65 + inst * 0.35
+                            } else {
+                                inst
+                            };
+                            self.rate_sample = Some((now, pa.done));
+                        }
+                    }
+                } else {
+                    self.rate_sample = Some((now, pa.done));
+                }
+            } else {
+                // Patch finished downloading and is now being unpacked/applied.
+                self.rate_sample = None;
+                self.rate_bps = 0.0;
+            }
+            return;
+        }
+        if self.rate_for_patch {
+            self.rate_sample = None;
+            self.rate_bps = 0.0;
+            self.rate_for_patch = false;
+        }
         if p.bytes_total > 0 {
             if let Some((prev_t, prev_b)) = self.rate_sample {
-                let dt = now.duration_since(prev_t).as_secs_f64();
-                if dt >= 0.35 && p.bytes_done >= prev_b {
-                    let inst = (p.bytes_done - prev_b) as f64 / dt;
-                    self.rate_bps = if self.rate_bps > 0.0 {
-                        self.rate_bps * 0.65 + inst * 0.35
-                    } else {
-                        inst
-                    };
+                if p.bytes_done < prev_b {
                     self.rate_sample = Some((now, p.bytes_done));
+                } else {
+                    let dt = now.duration_since(prev_t).as_secs_f64();
+                    if dt >= 0.35 {
+                        let inst = (p.bytes_done - prev_b) as f64 / dt;
+                        self.rate_bps = if self.rate_bps > 0.0 {
+                            self.rate_bps * 0.65 + inst * 0.35
+                        } else {
+                            inst
+                        };
+                        self.rate_sample = Some((now, p.bytes_done));
+                    }
                 }
             } else {
                 self.rate_sample = Some((now, p.bytes_done));
             }
         } else if p.total > 0 {
             if let Some((prev_t, prev_d)) = self.count_sample {
-                let dt = now.duration_since(prev_t).as_secs_f64();
-                if dt >= 0.25 && p.done >= prev_d {
-                    let inst = (p.done - prev_d) as f64 / dt;
-                    self.count_rate = if self.count_rate > 0.0 {
-                        self.count_rate * 0.65 + inst * 0.35
-                    } else {
-                        inst
-                    };
+                if p.done < prev_d {
                     self.count_sample = Some((now, p.done));
+                } else {
+                    let dt = now.duration_since(prev_t).as_secs_f64();
+                    if dt >= 0.25 {
+                        let inst = (p.done - prev_d) as f64 / dt;
+                        self.count_rate = if self.count_rate > 0.0 {
+                            self.count_rate * 0.65 + inst * 0.35
+                        } else {
+                            inst
+                        };
+                        self.count_sample = Some((now, p.done));
+                    }
                 }
             } else {
                 self.count_sample = Some((now, p.done));
@@ -1884,27 +1936,35 @@ impl ClientManagerView {
             None
         };
 
+        let format_byte_speed_eta = |done: u64, total: u64| -> String {
+            if self.busy && !self.paused && total > 0 && self.rate_bps > 1.0 {
+                let rate_str = tf(
+                    lang,
+                    "client.rate",
+                    &[("rate", &format_bytes(self.rate_bps as u64))],
+                );
+                let left = total.saturating_sub(done);
+                if left > 0 {
+                    let eta = format_duration(left as f64 / self.rate_bps);
+                    format!(
+                        " · {rate_str} · {}",
+                        tf(lang, "client.eta", &[("time", &eta)])
+                    )
+                } else {
+                    format!(" · {rate_str}")
+                }
+            } else {
+                String::new()
+            }
+        };
+
         let counted = self
             .progress
             .as_ref()
             .map(|pr| {
                 let speed_eta = if self.busy && !self.paused {
                     if pr.bytes_total > 0 && self.rate_bps > 1.0 {
-                        let rate_str = tf(
-                            lang,
-                            "client.rate",
-                            &[("rate", &format_bytes(self.rate_bps as u64))],
-                        );
-                        let left = pr.bytes_total.saturating_sub(pr.bytes_done);
-                        if left > 0 {
-                            let eta = format_duration(left as f64 / self.rate_bps);
-                            format!(
-                                " · {rate_str} · {}",
-                                tf(lang, "client.eta", &[("time", &eta)])
-                            )
-                        } else {
-                            format!(" · {rate_str}")
-                        }
+                        format_byte_speed_eta(pr.bytes_done, pr.bytes_total)
                     } else if pr.bytes_total == 0 && pr.total > pr.done && self.count_rate > 0.5 {
                         let left = pr.total - pr.done;
                         let eta = format_duration(left as f64 / self.count_rate);
@@ -1947,9 +2007,14 @@ impl ClientManagerView {
                 None,
             )
         } else if self.busy && self.paused {
+            let detail = if let Some(pa) = patch {
+                format!("{} / {}", format_bytes(pa.done), format_bytes(pa.total))
+            } else {
+                counted.clone()
+            };
             (
                 t(lang, "client.paused"),
-                counted.clone(),
+                detail,
                 ProgressTone::Warn,
                 self.progress
                     .as_ref()
@@ -2010,7 +2075,17 @@ impl ClientManagerView {
                     t(lang, "client.downloading")
                 };
                 let detail = if let Some(pa) = patch {
-                    format!("{} / {}", format_bytes(pa.done), format_bytes(pa.total))
+                    let speed_eta = if pa.total > 0 && pa.done < pa.total {
+                        format_byte_speed_eta(pa.done, pa.total)
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "{} / {}{}",
+                        format_bytes(pa.done),
+                        format_bytes(pa.total),
+                        speed_eta
+                    )
                 } else {
                     counted.clone()
                 };
