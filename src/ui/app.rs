@@ -45,7 +45,10 @@ pub struct MapleLinkApp {
     pub login_view: LoginView,
     pub account_input: Entity<TextInput>,
     pub password_input: Entity<TextInput>,
-    pub totp_input: Entity<TextInput>,
+    pub totp_digits: [String; 6],
+    pub totp_active_idx: usize,
+    pub totp_focus: gpui::FocusHandle,
+    pub totp_needs_focus: bool,
     pub verify_auth_input: Entity<TextInput>,
     pub verify_captcha_input: Entity<TextInput>,
     pub remember_password: bool,
@@ -157,7 +160,7 @@ impl MapleLinkApp {
         let password_input = make_input(t(lang, "login.password_placeholder"), true, cx);
         account_input.update(cx, |i, _| i.set_right_padding(32.0));
         password_input.update(cx, |i, _| i.set_right_padding(34.0));
-        let totp_input = make_input("000000".to_string(), false, cx);
+        let totp_focus = cx.focus_handle();
         let verify_auth_input = make_input(t(lang, "login.verify.auth_info_placeholder"), false, cx);
         let verify_captcha_input = make_input(t(lang, "login.verify.captcha_placeholder"), false, cx);
         let add_account_input = make_input(t(lang, "launcher.add_account.prompt"), false, cx);
@@ -203,16 +206,6 @@ impl MapleLinkApp {
                 }
                 _ => {}
             }
-        })
-        .detach();
-        cx.subscribe(&totp_input, |this, _, ev: &TextInputEvent, cx| match ev {
-            TextInputEvent::Changed(val) => {
-                if this.totp_auto_submit && val.trim().len() == 6 && val.trim().chars().all(|c| c.is_ascii_digit()) {
-                    this.submit_totp(cx);
-                }
-            }
-            TextInputEvent::Submit(_) => this.submit_totp(cx),
-            _ => {}
         })
         .detach();
         cx.subscribe_in(&verify_auth_input, window, |this, _, ev: &TextInputEvent, window, cx| {
@@ -266,7 +259,10 @@ impl MapleLinkApp {
             login_view: initial_login_view,
             account_input,
             password_input,
-            totp_input,
+            totp_digits: std::array::from_fn(|_| String::new()),
+            totp_active_idx: 0,
+            totp_focus,
+            totp_needs_focus: false,
             verify_auth_input,
             verify_captcha_input,
             remember_password: true,
@@ -404,7 +400,6 @@ impl MapleLinkApp {
         for inp in [
             &self.account_input,
             &self.password_input,
-            &self.totp_input,
             &self.verify_auth_input,
             &self.verify_captcha_input,
             &self.add_account_input,
@@ -805,6 +800,22 @@ impl MapleLinkApp {
                 self.announcement_open = true;
                 self.announcement_forced = false;
                 self.announcement_countdown = 0;
+                self.sync_window_size(window);
+            }
+            "login_totp" => {
+                self.config.region = Region::HK;
+                self.page = Page::Login;
+                self.login_view = LoginView::Totp;
+                self.totp_digits = [
+                    "4".into(),
+                    "8".into(),
+                    "2".into(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ];
+                self.totp_active_idx = 3;
+                self.totp_needs_focus = true;
                 self.sync_window_size(window);
             }
             _ => {}
@@ -1574,6 +1585,11 @@ impl Render for MapleLinkApp {
         // banners (including async transitions like finish_login & logout!).
         self.sync_window_size(window);
 
+        if self.totp_needs_focus && self.page == Page::Login && self.login_view == LoginView::Totp {
+            self.totp_needs_focus = false;
+            window.focus(&self.totp_focus, cx);
+        }
+
         let p = self.palette();
         let lang = &self.config.language;
         let font = crate::ui::theme::ui_font_family(lang);
@@ -1730,7 +1746,9 @@ impl Render for MapleLinkApp {
                             .flex_col()
                             .size_full()
                             .child(match self.page {
-                                Page::Login => self.render_login_page(&p, cx).into_any_element(),
+                                Page::Login => {
+                                    self.render_login_page(&p, window, cx).into_any_element()
+                                }
                                 Page::Main => self.render_main_page(&p, cx).into_any_element(),
                                 Page::Toolbox => self.render_toolbox_page(&p, cx).into_any_element(),
                                 Page::WebLaunch => {
