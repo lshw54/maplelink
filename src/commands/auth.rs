@@ -2,13 +2,14 @@
 //!
 //! Thin wrappers: validate inputs, delegate to core/service, map errors to [`ErrorDto`].
 
-use tauri::State;
+use std::sync::Arc;
 
 use crate::core::auth;
 use crate::core::error::{to_dto, AuthError};
 use crate::models::app_state::AppState;
 use crate::models::error::ErrorDto;
 use crate::models::session::SessionDto;
+use crate::runtime::AppRuntime;
 use crate::services::beanfun_service::{self, QrCodeData, QrPollResult};
 use crate::services::{recaptcha_window, webview_login};
 
@@ -17,8 +18,7 @@ use crate::services::{recaptcha_window, webview_login};
 // ---------------------------------------------------------------------------
 
 /// Create a new empty session and return its ID.
-#[tauri::command]
-pub async fn create_session(state: State<'_, AppState>) -> Result<String, ErrorDto> {
+pub async fn create_session(state: &AppState) -> Result<String, ErrorDto> {
     let (id, _) = state.create_session().await;
     tracing::info!("created new session: {id}");
     Ok(id)
@@ -29,7 +29,6 @@ pub async fn create_session(state: State<'_, AppState>) -> Result<String, ErrorD
 // ---------------------------------------------------------------------------
 
 /// Normal username + password login.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn login(
     session_id: String,
@@ -37,7 +36,7 @@ pub async fn login(
     password: String,
     recaptcha_check: Option<String>,
     recaptcha_login: Option<String>,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<SessionDto, ErrorDto> {
     // Input validation
     auth::validate_input("account", &account).map_err(to_dto)?;
@@ -112,12 +111,11 @@ pub async fn login(
 ///
 /// Frontend flow: collect account → `open_recaptcha_window({ step: "check" })`
 /// → await `recaptcha-token` → call this → reveal password field.
-#[tauri::command]
 pub async fn tw_login_check(
     session_id: String,
     account: String,
     recaptcha_check: Option<String>,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(), ErrorDto> {
     auth::validate_input("account", &account).map_err(to_dto)?;
 
@@ -154,12 +152,11 @@ pub async fn tw_login_check(
 /// Phase 2 of two-phase TW Regular login: submit the password with the second
 /// reCAPTCHA (`recaptcha_login`), reusing the state stashed by
 /// [`tw_login_check`]. Returns the session and fetches game accounts on success.
-#[tauri::command]
 pub async fn tw_login_submit(
     session_id: String,
     password: String,
     recaptcha_login: Option<String>,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<SessionDto, ErrorDto> {
     auth::validate_input("password", &password).map_err(to_dto)?;
 
@@ -246,10 +243,9 @@ pub async fn tw_login_submit(
 }
 
 /// Start a QR-code login flow (TW region).
-#[tauri::command]
 pub async fn qr_login_start(
     session_id: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<QrCodeData, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
     let region = state.config.read().await.region.clone();
@@ -260,12 +256,11 @@ pub async fn qr_login_start(
 }
 
 /// Poll the status of an in-progress QR-code login.
-#[tauri::command]
 pub async fn qr_login_poll(
     session_id: String,
     session_key: String,
     verification_token: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<QrPollResult, ErrorDto> {
     auth::validate_input("session_key", &session_key).map_err(to_dto)?;
 
@@ -311,11 +306,10 @@ pub async fn qr_login_poll(
 ///
 /// Reads the partial session (with TOTP state) stored during login,
 /// then calls the session-based TOTP verification.
-#[tauri::command]
 pub async fn totp_verify(
     session_id: String,
     code: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<SessionDto, ErrorDto> {
     auth::validate_input("code", &code).map_err(to_dto)?;
 
@@ -354,11 +348,10 @@ pub async fn totp_verify(
 /// Fetch the advance check (verification) page for TW login.
 ///
 /// Returns the form state including captcha image as base64.
-#[tauri::command]
 pub async fn get_advance_check(
     session_id: String,
     url: Option<String>,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<beanfun_service::AdvanceCheckState, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
 
@@ -385,7 +378,6 @@ pub async fn get_advance_check(
 /// Returns `true` if verification succeeded. After success, the caller
 /// should retry the login.
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
 pub async fn submit_advance_check(
     session_id: String,
     viewstate: String,
@@ -395,7 +387,7 @@ pub async fn submit_advance_check(
     submit_url: String,
     verify_code: String,
     captcha_code: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<bool, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
 
@@ -422,11 +414,10 @@ pub async fn submit_advance_check(
 }
 
 /// Refresh the captcha image for an in-progress advance check.
-#[tauri::command]
 pub async fn refresh_advance_check_captcha(
     session_id: String,
     samplecaptcha: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<String, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
 
@@ -438,22 +429,14 @@ pub async fn refresh_advance_check_captcha(
 }
 
 /// Log out — clear all in-memory credentials for this session (Req 1.8, 13.3).
-#[tauri::command]
-pub async fn logout(
-    session_id: String,
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), ErrorDto> {
-    // Try to call beanfun logout endpoint before removing the session
+pub async fn logout(session_id: String, state: &AppState) -> Result<(), ErrorDto> {
     if let Some(ss) = state.get_session(&session_id).await {
-        let region = state.config.read().await.region.clone();
+        let region = crate::services::web_popup_service::session_region(&ss, state).await;
         let _ = beanfun_service::logout(&ss.http_client, &region).await;
     }
 
-    // A browser window still showing this account's member centre would outlive
-    // the account it belongs to, cookies and all.
     if crate::services::browser_window::current_session().as_deref() == Some(session_id.as_str()) {
-        crate::services::browser_window::close(&app).await;
+        crate::services::browser_window::close().await;
     }
 
     state.remove_session(&session_id).await;
@@ -498,10 +481,9 @@ fn saved_account_region(
 /// region when none is given.
 ///
 /// Used by the login form to populate the account dropdown and auto-fill.
-#[tauri::command]
 pub async fn get_saved_accounts(
     region: Option<String>,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<Vec<SavedAccountDto>, ErrorDto> {
     let region_str = saved_account_region(region, &state.config.read().await.region);
 
@@ -522,9 +504,8 @@ pub async fn get_saved_accounts(
 /// Return all saved accounts across all regions.
 ///
 /// Used by the Account Manager tab in the toolbox.
-#[tauri::command]
 pub async fn get_all_saved_accounts(
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<Vec<SavedAccountDto>, ErrorDto> {
     let accounts = state.saved_accounts.read().await;
     let dtos = accounts
@@ -545,10 +526,9 @@ pub async fn get_all_saved_accounts(
 /// available.
 ///
 /// Used on app launch to auto-fill the login form.
-#[tauri::command]
 pub async fn get_last_saved_account(
     region: Option<String>,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<Option<LastSavedAccountDto>, ErrorDto> {
     let region_str = saved_account_region(region, &state.config.read().await.region);
 
@@ -587,11 +567,10 @@ pub struct LastSavedAccountDto {
 /// ID, in `region` (the login form's, or the configured one when none is given).
 ///
 /// Used when the user selects a different account from the dropdown.
-#[tauri::command]
 pub async fn get_saved_account_detail(
     account: String,
     region: Option<String>,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<Option<LastSavedAccountDto>, ErrorDto> {
     let region_str = saved_account_region(region, &state.config.read().await.region);
 
@@ -616,11 +595,10 @@ pub async fn get_saved_account_detail(
 
 /// Remember (or clear) the advance-check verify info (email / phone) for an
 /// account, so it can be pre-filled next time an advance check appears.
-#[tauri::command]
 pub async fn save_verify_info(
     account: String,
     verify_info: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(), ErrorDto> {
     let region = state.config.read().await.region.clone();
     let region_str = format!("{region:?}");
@@ -659,11 +637,10 @@ pub async fn save_verify_info(
 /// Removes the account from the in-memory list and persists to disk.
 /// If `region` is provided, deletes only from that region; otherwise
 /// uses the current app region.
-#[tauri::command]
 pub async fn delete_saved_account(
     account: String,
     region: Option<String>,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<bool, ErrorDto> {
     let region_str = match region {
         Some(r) => r,
@@ -695,12 +672,11 @@ pub async fn delete_saved_account(
 ///
 /// The account is always saved. The password is only persisted if
 /// `remember_password` is `true`.
-#[tauri::command]
 pub async fn save_login_credentials(
     account: String,
     password: String,
     remember_password: bool,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(), ErrorDto> {
     let region = state.config.read().await.region.clone();
     let region_str = format!("{region:?}");
@@ -734,138 +710,35 @@ pub async fn save_login_credentials(
 
 /// Open the GamePass login popup (TW region). Returns the new session's ID so
 /// the frontend can track this GamePass session.
-#[tauri::command]
-pub async fn open_gamepass_login(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<String, ErrorDto> {
-    webview_login::open_gamepass_login_window(app, state.inner()).await
+pub async fn open_gamepass_login(rt: Arc<AppRuntime>) -> Result<String, ErrorDto> {
+    webview_login::open_gamepass_login_window(rt).await
 }
 
-/// Open the MapleStory Classic (懷舊服) portal for an already-authenticated
-/// session. Seeds the session's beanfun cookies into a webview and drives the
-/// galaxy SSO through to the classic portal; the game is launched from there via
-/// the site's own `ngm://` handler.
-#[tauri::command]
-pub async fn open_classic_login(
-    session_id: String,
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), ErrorDto> {
-    crate::services::classic_service::open_classic_login(session_id, app, state.inner()).await
+pub async fn open_classic_login(session_id: String, rt: Arc<AppRuntime>) -> Result<(), ErrorDto> {
+    crate::services::classic_service::open_classic_login(session_id, rt).await
 }
 
-/// Check the local prerequisites for launching MapleStory Classic (NGM handler,
-/// its executable, WebView2 runtime).
-#[tauri::command]
 pub async fn classic_self_check(
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<crate::services::classic_service::ClassicCheck, ErrorDto> {
     let manual = state.config.read().await.classic_ngm_path.clone();
     Ok(crate::services::classic_service::self_check(&manual))
 }
 
-/// Reported by the classic portal's init script when GamaPass asks which game
-/// account to sign in with and there is more than one to choose from. Hands the
-/// list to the frontend, which shows a native picker.
-#[tauri::command]
-pub fn classic_accounts_found(
-    accounts: Vec<crate::services::classic_service::ClassicAccount>,
-    app: tauri::AppHandle,
-) {
-    crate::services::classic_service::accounts_found(accounts, &app);
+pub fn classic_pick_account(value: String) -> Result<(), ErrorDto> {
+    crate::services::classic_service::pick_account(&value)
 }
 
-/// Reported by the classic portal when it puts a password form on screen —
-/// Classic on TW is a separate login from the regular server, so this is an
-/// expected step, not a failure. The portal window is revealed for the user.
-#[tauri::command]
-pub fn classic_needs_login() {
-    crate::services::classic_service::mark_needs_login();
-}
-
-/// Reported by the classic portal when it shows the "install Nexon Game
-/// Manager" guide instead of launching.
-#[tauri::command]
-pub fn classic_ngm_missing() {
-    crate::services::classic_service::mark_ngm_missing();
-}
-
-/// Apply the game account the user picked in the native dialog, resuming the
-/// GamaPass sign-in inside the classic portal window.
-#[tauri::command]
-pub fn classic_pick_account(value: String, app: tauri::AppHandle) -> Result<(), ErrorDto> {
-    crate::services::classic_service::pick_account(&value, &app)
-}
-
-/// Called by the GamePass webview init script when login completes.
-///
-/// `web_token` is the JS `document.cookie` value, only useful as a fallback
-/// (bfWebToken is HttpOnly so JS usually can't read it); the finalizer prefers
-/// the WebView2 CookieManager-extracted cookie.
-#[tauri::command]
-pub async fn gamepass_webview_done(
-    session_id: String,
-    web_token: String,
-    _cookies: String,
-    account_html: String,
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), ErrorDto> {
-    tracing::info!("=== GamePass webview_done (JS IPC) session: {session_id} ===");
-    let completed = webview_login::try_finalize_gamepass(
-        &app,
-        state.inner(),
-        &session_id,
-        &account_html,
-        &web_token,
-    )
-    .await?;
-    if !completed {
-        tracing::info!("GamePass (JS IPC): bfWebToken not present yet — backend poll will retry");
-    }
-    Ok(())
-}
-
-/// Open the external reCAPTCHA helper window for TW Regular (帳密) login.
-///
-/// `step` distinguishes the two challenge points (`"check"` for
-/// `CheckAccountType`, `"login"` for `AccountLogin`); it is echoed back in the
-/// `recaptcha-token` event so the frontend can route each token. Defaults to
-/// `"login"`.
-#[tauri::command]
 pub async fn open_recaptcha_window(
     step: Option<String>,
-    app: tauri::AppHandle,
+    rt: Arc<AppRuntime>,
 ) -> Result<(), ErrorDto> {
-    recaptcha_window::open_recaptcha_helper_window(app, step.unwrap_or_else(|| "login".to_string()))
+    recaptcha_window::open_recaptcha_helper_window(rt, step.unwrap_or_else(|| "login".to_string()))
         .await
 }
 
-/// Close the reCAPTCHA helper window (called by its own script when the widget
-/// fails to render, or as a frontend cleanup). Destroying it fires
-/// `recaptcha-cancelled`, which unblocks any pending login.
-#[tauri::command]
-pub async fn close_recaptcha_window(app: tauri::AppHandle) -> Result<(), ErrorDto> {
-    recaptcha_window::close_recaptcha_helper_window(&app);
-    Ok(())
-}
-
-/// Fallback IPC path for receiving a reCAPTCHA token. Usually beanfun's page
-/// CSP blocks Tauri IPC, so the real delivery happens via the URL-fragment poll
-/// (see [`recaptcha_window::open_recaptcha_helper_window`]); this remains for
-/// pages where IPC is allowed.
-#[tauri::command]
-pub async fn submit_login_token(
-    token: String,
-    step: Option<String>,
-    app: tauri::AppHandle,
-) -> Result<(), ErrorDto> {
-    recaptcha_window::deliver_recaptcha_token(
-        &app,
-        token,
-        step.unwrap_or_else(|| "login".to_string()),
-    );
+pub async fn close_recaptcha_window() -> Result<(), ErrorDto> {
+    recaptcha_window::close_recaptcha_helper_window();
     Ok(())
 }
 
