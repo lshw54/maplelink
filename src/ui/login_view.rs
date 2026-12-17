@@ -288,6 +288,7 @@ impl MapleLinkApp {
 
             let _ = this.update(cx, |app, cx| {
                 app.login_busy = false;
+                app.verify.re_logging = false;
                 match outcome {
                     Ok(Ok(dto)) => {
                         app.finish_login(dto, cx);
@@ -307,10 +308,14 @@ impl MapleLinkApp {
                         } else if err.code == "AUTH_ADVANCE_CHECK" {
                             app.start_advance_check(err.message, cx);
                         } else if err.code != "AUTH_RECAPTCHA_CANCELLED" {
+                            app.login_view = LoginView::Normal;
                             app.login_error = Some(err.message);
+                        } else if app.login_view == LoginView::Verify {
+                            app.login_view = LoginView::Normal;
                         }
                     }
                     Err(e) => {
+                        app.login_view = LoginView::Normal;
                         app.login_error = Some(format!("Login task failed: {e}"));
                     }
                 }
@@ -585,7 +590,8 @@ impl MapleLinkApp {
                 app.verify.loading = false;
                 match res {
                     Ok(Ok(())) => {
-                        app.login_view = LoginView::Normal;
+                        // Stay on VerifyForm and show original reLogging spinner + "登入中..."
+                        app.verify.re_logging = true;
                         app.submit_normal_login(cx);
                     }
                     Ok(Err(e)) => {
@@ -1438,17 +1444,10 @@ impl MapleLinkApp {
                                     .hover(|s| s.opacity(0.92))
                                     .active(|s| s.opacity(0.84))
                             })
-                            .when(self.login_busy || is_empty_creds, |d| d.opacity(0.45))
+                            .when(self.login_busy || is_empty_creds, |d| d.opacity(0.4))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.submit_normal_login(cx);
                             }))
-                            .when(self.login_busy, |d| {
-                                d.child(crate::ui::anim::spinner(
-                                    "login-submit-spin",
-                                    13.0,
-                                    p.on_accent,
-                                ))
-                            })
                             .child(if self.login_busy {
                                 t(lang, "login.logging_in")
                             } else if self.classic_mode {
@@ -1947,13 +1946,6 @@ impl MapleLinkApp {
                             this.submit_totp(cx);
                         }
                     }))
-                    .when(self.login_busy, |d| {
-                        d.child(crate::ui::anim::spinner(
-                            "totp-verify-spin",
-                            13.0,
-                            p.on_accent,
-                        ))
-                    })
                     .child(if self.login_busy {
                         t(lang, "login.totp.verifying")
                     } else {
@@ -1992,6 +1984,27 @@ impl MapleLinkApp {
 
     fn render_verify_form(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let lang = &self.config.language;
+
+        // Re-logging in after verification (exact original VerifyForm.tsx L180-187)
+        if self.verify.re_logging {
+            return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .w_full()
+                .py(px(48.0))
+                .gap(px(16.0))
+                .child(crate::ui::anim::spinner("verify-relog-spin", 24.0, p.accent))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_dim)
+                        .child(t(lang, "login.logging_in")),
+                );
+        }
+
+        // Initial AdvanceCheck fetch loading (exact original VerifyForm.tsx L171-177)
         if self.verify.loading
             && self.verify.state.is_none()
             && self.verify.web_verify_url.is_none()
@@ -2002,123 +2015,287 @@ impl MapleLinkApp {
                 .items_center()
                 .justify_center()
                 .w_full()
-                .py(px(28.0))
-                .gap(px(12.0))
-                .child(crate::ui::anim::spinner("verify-load-spin", 26.0, p.accent))
+                .py(px(32.0))
+                .gap(px(16.0))
                 .child(
                     div()
                         .text_size(px(12.0))
                         .text_color(p.text_dim)
                         .child(t(lang, "app.loading")),
-                )
-                .child(
-                    widgets::secondary_btn("ver-load-back", t(lang, "login.back_normal"), p)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.login_view = LoginView::Normal;
-                            cx.notify();
-                        })),
                 );
         }
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .text_size(px(14.0))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(t(lang, "login.verify.title")),
-            )
-            .when_some(self.verify.web_verify_url.clone(), |d, url| {
-                d.child(
+
+        // Web-redirect verification
+        if let Some(url) = self.verify.web_verify_url.clone() {
+            return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .w_full()
+                .gap(px(16.0))
+                .child(
                     div()
-                        .text_size(px(11.5))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(36.0))
+                        .h(px(36.0))
+                        .rounded(px(10.0))
+                        .bg(p.accent_soft)
+                        .border_1()
+                        .border_color(p.accent_border)
+                        .child(icons::icon("lock", 18.0).text_color(p.accent)),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.text_dim)
+                        .child(t(lang, "login.verify.title").to_uppercase()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
                         .text_color(p.text_dim)
                         .child(t(lang, "login.verify.web_required")),
                 )
                 .child(
-                    widgets::primary_btn("ver-open-web", t(lang, "login.verify.open_browser"), p, false)
+                    div()
+                        .id("ver-open-web")
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .w_full()
+                        .h(px(40.0))
+                        .rounded(px(8.0))
+                        .bg(p.accent_gradient())
+                        .shadow(p.accent_shadow(12.0, 2.0))
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.on_accent)
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.92))
                         .on_click(move |_, _, _| {
                             let _ = sys_cmd::open_external(&url);
+                        })
+                        .child(t(lang, "login.verify.open_browser")),
+                )
+                .child(
+                    div()
+                        .id("ver-web-back")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w_full()
+                        .h(px(36.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(p.border)
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.text_dim)
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(p.accent).text_color(p.accent))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.login_view = LoginView::Normal;
+                            cx.notify();
+                        }))
+                        .child(t(lang, "login.back_normal")),
+                );
+        }
+
+        // Parse auth_hint into label + masked value (matches VerifyForm.tsx L218-232)
+        let (hint_label, hint_value) = self
+            .verify
+            .state
+            .as_ref()
+            .map(|st| {
+                let mut lines = st.auth_hint.split('\n');
+                (
+                    lines.next().unwrap_or("").to_string(),
+                    lines.next().unwrap_or("").to_string(),
+                )
+            })
+            .unwrap_or_default();
+
+        let can_submit = !self.verify.loading
+            && !self.verify_auth_input.read(cx).text().trim().is_empty()
+            && !self.verify_captcha_input.read(cx).text().trim().is_empty();
+
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            // Auth hint card
+            .when(!hint_label.is_empty() || !hint_value.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .mb(px(12.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(p.accent_soft)
+                        .when(!hint_label.is_empty(), |c| {
+                            c.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(p.text_dim)
+                                    .child(hint_label.clone()),
+                            )
+                        })
+                        .when(!hint_value.is_empty(), |c| {
+                            c.child(
+                                div()
+                                    .mt(px(2.0))
+                                    .text_size(px(12.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child(hint_value.clone()),
+                            )
                         }),
                 )
             })
-            .when(self.verify.web_verify_url.is_none(), |d| {
-                d.when_some(self.verify.state.as_ref(), |d, st| {
-                    d.child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(p.text_dim)
-                            .child(st.auth_hint.clone()),
-                    )
-                })
-                .child(self.verify_auth_input.clone())
-                .when_some(self.verify.captcha_image.clone(), |d, im| {
-                    d.child(
-                        div()
-                            .id("ver-captcha-img")
-                            .flex()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let (Some(p_c), Some(st)) =
-                                    (this.pending_creds.clone(), this.verify.state.clone())
-                                {
-                                    let rt = this.rt.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let state = rt.state.clone();
-                                        if let Ok(Ok(uri)) = rt
-                                            .spawn(async move {
-                                                auth_cmd::refresh_advance_check_captcha(
-                                                    p_c.session_id,
-                                                    st.samplecaptcha,
-                                                    &state,
-                                                )
-                                                .await
-                                            })
-                                            .await
-                                        {
-                                            let _ = this.update(cx, |app, cx| {
-                                                app.verify.captcha_image =
-                                                    assets::decode_data_uri(&uri);
-                                                cx.notify();
-                                            });
-                                        }
+            // Auth info input
+            .child(div().mb(px(8.0)).child(self.verify_auth_input.clone()))
+            // Captcha code input
+            .child(div().mb(px(8.0)).child(self.verify_captcha_input.clone()))
+            // Captcha image (200×40 bordered, clickable to refresh)
+            .child(
+                div()
+                    .id("ver-captcha-img")
+                    .mb(px(12.0))
+                    .flex()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.75))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let (Some(p_c), Some(st)) =
+                            (this.pending_creds.clone(), this.verify.state.clone())
+                        {
+                            let rt = this.rt.clone();
+                            cx.spawn(async move |this, cx| {
+                                let state = rt.state.clone();
+                                if let Ok(Ok(uri)) = rt
+                                    .spawn(async move {
+                                        auth_cmd::refresh_advance_check_captcha(
+                                            p_c.session_id,
+                                            st.samplecaptcha,
+                                            &state,
+                                        )
+                                        .await
                                     })
-                                    .detach();
+                                    .await
+                                {
+                                    let _ = this.update(cx, |app, cx| {
+                                        app.verify.captcha_image =
+                                            assets::decode_data_uri(&uri);
+                                        app.verify_captcha_input
+                                            .update(cx, |i, cx| i.set_text("", cx));
+                                        cx.notify();
+                                    });
                                 }
-                            }))
-                            .child(img(im).h(px(44.0)).rounded(px(6.0))),
-                    )
-                })
-                .child(self.verify_captcha_input.clone())
-                .when_some(self.verify.error.clone(), |d, e| {
-                    d.child(div().text_size(px(11.0)).text_color(p.danger).child(e))
-                })
-                .child(
-                    widgets::primary_btn(
-                        "ver-submit",
-                        if self.verify.loading {
-                            t(lang, "login.verify.submitting")
-                        } else {
-                            t(lang, "login.verify.submit")
-                        },
-                        p,
-                        self.verify.loading,
-                    )
-                    .w_full()
-                    .on_click(cx.listener(|this, _, _, cx| this.submit_verify(cx))),
+                            })
+                            .detach();
+                        }
+                    }))
+                    .child(if let Some(im) = self.verify.captcha_image.clone() {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(200.0))
+                            .h(px(40.0))
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(p.border)
+                            .overflow_hidden()
+                            .child(img(im).w(px(200.0)).h(px(40.0)))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(200.0))
+                            .h(px(40.0))
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.surface)
+                            .text_size(px(12.0))
+                            .text_color(p.text_dim)
+                            .child(t(lang, "login.verify.refresh_captcha"))
+                            .into_any_element()
+                    }),
+            )
+            // Error text
+            .when_some(self.verify.error.clone(), |d, e| {
+                d.child(
+                    div()
+                        .mb(px(8.0))
+                        .text_size(px(12.0))
+                        .text_color(p.danger)
+                        .child(e),
                 )
             })
+            // Full-width gradient submit button
             .child(
-                widgets::secondary_btn("ver-back", t(lang, "login.back_normal"), p).on_click(
-                    cx.listener(|this, _, _, cx| {
+                div()
+                    .id("ver-submit")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .h(px(40.0))
+                    .rounded(px(8.0))
+                    .bg(p.accent_gradient())
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.on_accent)
+                    .when(can_submit, |d| {
+                        d.shadow(p.accent_shadow(12.0, 2.0))
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.92))
+                            .active(|s| s.opacity(0.84))
+                    })
+                    .when(!can_submit, |d| d.opacity(0.4))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.verify.loading {
+                            this.submit_verify(cx);
+                        }
+                    }))
+                    .child(if self.verify.loading {
+                        t(lang, "login.verify.submitting")
+                    } else {
+                        t(lang, "login.verify.submit")
+                    }),
+            )
+            // Full-width outlined Back button
+            .child(
+                div()
+                    .id("ver-back")
+                    .mt(px(8.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .h(px(36.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(p.border)
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text_dim)
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(p.accent).text_color(p.accent))
+                    .active(|s| s.opacity(0.8))
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.login_view = LoginView::Normal;
                         cx.notify();
-                    }),
-                ),
+                    }))
+                    .child(t(lang, "login.back_normal")),
             )
     }
 
