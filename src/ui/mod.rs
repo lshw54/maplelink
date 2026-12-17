@@ -60,7 +60,10 @@ pub fn run_gpui(rt: Arc<AppRuntime>) {
         #[cfg(debug_assertions)]
         if matches!(
             std::env::var("MAPLELINK_DEV_PREVIEW").ok().as_deref(),
-            Some("client_manager") | Some("client_manager_download")
+            Some("client_manager")
+                | Some("client_manager_download")
+                | Some("client_manager_ok")
+                | Some("client_manager_warn")
         ) {
             open_client_manager_gpui_window(rt.clone(), cx);
             cx.activate(true);
