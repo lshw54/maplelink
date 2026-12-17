@@ -635,6 +635,10 @@ impl MapleLinkApp {
             account_limit_max: 0,
         });
         self.active_session_id = Some(sid.clone());
+        self.accounts_loading = true;
+        if self.classic_mode {
+            self.classic_status = ClassicStatus::Launching;
+        }
         self.page = Page::Main;
 
         let rt = self.rt.clone();
@@ -683,9 +687,7 @@ impl MapleLinkApp {
                 .unwrap_or((vec![], 0, None));
 
             let _ = this.update(cx, |app, cx| {
-                if classic {
-                    app.classic_status = ClassicStatus::Launching;
-                }
+                app.accounts_loading = false;
                 if let Some(tab) = app.sessions.iter_mut().find(|s| s.session_id == sid) {
                     tab.game_accounts = accounts.clone();
                     tab.remain_point = points;
@@ -1297,23 +1299,44 @@ impl MapleLinkApp {
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        widgets::primary_btn(
-                            "btn-login-submit",
-                            if self.login_busy {
+                        div()
+                            .id("btn-login-submit")
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(6.0))
+                            .h(px(42.0))
+                            .px(px(14.0))
+                            .rounded(px(8.0))
+                            .bg(p.accent_gradient())
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(p.on_accent)
+                            .when(!(self.login_busy || is_empty_creds), |d| {
+                                d.shadow(p.accent_shadow(12.0, 2.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.92))
+                                    .active(|s| s.opacity(0.84))
+                            })
+                            .when(self.login_busy || is_empty_creds, |d| d.opacity(0.45))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.submit_normal_login(cx);
+                            }))
+                            .when(self.login_busy, |d| {
+                                d.child(crate::ui::anim::spinner(
+                                    "login-submit-spin",
+                                    13.0,
+                                    p.on_accent,
+                                ))
+                            })
+                            .child(if self.login_busy {
                                 t(lang, "login.logging_in")
                             } else if self.classic_mode {
                                 t(lang, "login.classic_hk_login")
                             } else {
                                 t(lang, "login.submit")
-                            },
-                            p,
-                            self.login_busy || is_empty_creds,
-                        )
-                        .flex_1()
-                        .h(px(42.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.submit_normal_login(cx);
-                        })),
+                            }),
                     )
                     .when(is_tw && !self.classic_mode, |d| {
                         d.child(
@@ -1469,6 +1492,7 @@ impl MapleLinkApp {
             )
             .child(
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1476,14 +1500,58 @@ impl MapleLinkApp {
                     .h(px(qr_px + 16.0))
                     .rounded(px(12.0))
                     .bg(gpui::rgb(0xffffff))
-                    .child(if let Some(im) = self.qr.image.clone() {
-                        img(im).w(px(qr_px)).h(px(qr_px)).into_any_element()
+                    .child(if self.qr.status == "loading" {
+                        crate::ui::anim::spinner("qr-load-spin", 26.0, p.accent)
+                    } else if let Some(im) = self.qr.image.clone() {
+                        div()
+                            .when(self.qr.status == "expired", |d| d.opacity(0.22))
+                            .child(img(im).w(px(qr_px)).h(px(qr_px)))
+                            .into_any_element()
                     } else {
                         div()
                             .text_size(px(12.0))
-                            .text_color(gpui::rgb(0x333333))
-                            .child(t(lang, "app.loading"))
+                            .text_color(gpui::rgb(0x555555))
+                            .child("—")
                             .into_any_element()
+                    })
+                    .when(self.qr.status == "expired", |d| {
+                        d.child(
+                            div()
+                                .id("qr-expired-overlay")
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.0))
+                                .rounded(px(12.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_qr_login(cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(44.0))
+                                        .h(px(44.0))
+                                        .rounded(px(99.0))
+                                        .bg(p.accent)
+                                        .shadow_md()
+                                        .child(
+                                            icons::icon("refresh", 22.0).text_color(p.on_accent),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(gpui::rgb(0x444444))
+                                        .child(t(lang, "login.qr.expired_short")),
+                                ),
+                        )
                     }),
             )
             .child(
@@ -1641,6 +1709,33 @@ impl MapleLinkApp {
 
     fn render_verify_form(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let lang = &self.config.language;
+        if self.verify.loading
+            && self.verify.state.is_none()
+            && self.verify.web_verify_url.is_none()
+        {
+            return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .w_full()
+                .py(px(28.0))
+                .gap(px(12.0))
+                .child(crate::ui::anim::spinner("verify-load-spin", 26.0, p.accent))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_dim)
+                        .child(t(lang, "app.loading")),
+                )
+                .child(
+                    widgets::secondary_btn("ver-load-back", t(lang, "login.back_normal"), p)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.login_view = LoginView::Normal;
+                            cx.notify();
+                        })),
+                );
+        }
         div()
             .flex()
             .flex_col()
@@ -1763,6 +1858,17 @@ impl MapleLinkApp {
                     .text_size(px(11.5))
                     .text_color(p.text_dim)
                     .child(t(lang, "login.gamepass_instruction")),
+            )
+            .child(
+                div()
+                    .mt(px(4.0))
+                    .child(crate::ui::anim::shimmer_bar(
+                        "gp-wait-shimmer",
+                        128.0,
+                        4.0,
+                        p.surface,
+                        p.accent,
+                    )),
             )
             .child(
                 widgets::secondary_btn("gp-back", t(lang, "login.back_normal"), p).on_click(
