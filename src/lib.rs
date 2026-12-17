@@ -229,9 +229,13 @@ pub fn run() {
         // and pre-warm the MapleStory.exe loopback proxy if VPN mode is enabled.
         let rt_proxy = rt.clone();
         rt.spawn(async move {
+            let was_enabled = rt_proxy.state.config.read().await.webview_via_proxy;
             services::local_proxy::enable_for_china_once(&rt_proxy.state).await;
             let enabled = rt_proxy.state.config.read().await.webview_via_proxy;
             if enabled {
+                if !was_enabled {
+                    rt_proxy.emit(AppEvent::ConfigChanged("webviewViaProxy".into()));
+                }
                 let _ = services::prefs::set(&rt_proxy.dirs.data_dir, "client.gaming_vpn", "1");
                 let _ = services::local_proxy::start().await;
             }
