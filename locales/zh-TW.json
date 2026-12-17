@@ -708,6 +708,7 @@
   "client.patch_banner_cached_body": "已預先下載 {{patch}} 官方補丁：按下「下載並修復」後會直接套用本機補丁升級，最後僅補下載少數未通過驗證的檔案，不會重新下載整套 {{total}} 遊戲。",
   "client.major": "跨版本會自動完整檢查並優先嘗試較小的官方補丁。",
   "client.applying": "正在重建及驗證檔案",
+  "client.indexing_patch": "正在分析補丁索引",
   "client.folder_note": "只影響這個視窗的檢查與修復，不會改動「設定」裡的遊戲路徑。",
   "client.rate": "{{rate}}/s",
   "client.eta": "剩約 {{time}}",
