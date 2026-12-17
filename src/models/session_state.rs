@@ -105,6 +105,8 @@ impl SessionState {
             // installs its root in the Windows store, which native-tls reads,
             // so those users validate too.
             .http1_only()
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(8)
             .timeout(Duration::from_secs(30))
             .build()
             .expect("failed to build HTTP client");
