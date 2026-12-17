@@ -258,18 +258,37 @@ mod win {
                     };
                     RegisterClassW(&wc_disp);
 
-                    // Register visible popup window class
+                    // Register visible popup window class with MapleLink's embedded exe icon
                     let win_class = to_wide(CLASS_NAME);
-                    let wc_win = WNDCLASSW {
+                    let app_icon_big = LoadImageW(
+                        hinstance,
+                        1usize as *const u16,
+                        IMAGE_ICON,
+                        GetSystemMetrics(SM_CXICON),
+                        GetSystemMetrics(SM_CYICON),
+                        LR_DEFAULTCOLOR,
+                    ) as HICON;
+                    let app_icon_small = LoadImageW(
+                        hinstance,
+                        1usize as *const u16,
+                        IMAGE_ICON,
+                        GetSystemMetrics(SM_CXSMICON),
+                        GetSystemMetrics(SM_CYSMICON),
+                        LR_DEFAULTCOLOR,
+                    ) as HICON;
+                    let wc_win = WNDCLASSEXW {
+                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                         style: CS_HREDRAW | CS_VREDRAW,
                         lpfnWndProc: Some(popup_wndproc),
                         hInstance: hinstance,
+                        hIcon: app_icon_big,
+                        hIconSm: app_icon_small,
                         hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
                         hbrBackground: GetStockObject(BLACK_BRUSH),
                         lpszClassName: win_class.as_ptr(),
                         ..std::mem::zeroed()
                     };
-                    RegisterClassW(&wc_win);
+                    RegisterClassExW(&wc_win);
 
                     let disp_hwnd = CreateWindowExW(
                         0,
