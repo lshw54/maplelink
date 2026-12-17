@@ -329,9 +329,9 @@ pub async fn skip_play_window_loop() {
     }
 }
 
-/// Launch the game via Locale Remulator.
+/// Launch the game directly with `rslocalehook_hook.dll` injected into the
+/// suspended game process (zero intermediate `LRProc.exe` process).
 ///
-/// Uses CreateProcessW to avoid console window flash and capture the child PID.
 /// TW non-traditional mode passes server/port/account/otp args.
 pub async fn launch_with_lr(
     app_data_dir: std::path::PathBuf,
@@ -342,147 +342,40 @@ pub async fn launch_with_lr(
     credentials: &GameCredentials,
 ) -> Result<u32, ProcessError> {
     lr_service::check_launch_runtime(std::path::Path::new(&launch_cmd.executable))?;
-    let lr_proc = lr_service::ensure_lr_files(app_data_dir, fallback_root).await?;
-    let lr_path = lr_proc.to_string_lossy().to_string();
+    let hook_dll = lr_service::ensure_lr_files(app_data_dir, fallback_root).await?;
 
     let use_cmd_args =
         !traditional_login && !credentials.account_id.is_empty() && !credentials.otp.is_empty();
 
-    // Build LR arguments: GUID + game path (+ optional server/port/account/otp)
-    let lr_args = if use_cmd_args {
-        // Use the command line template from the beanfun service if available,
-        // replacing %s placeholders with account_id and otp (matching original
-        // Beanfun behavior).  Only supported for TW region.
+    let raw_args = if use_cmd_args {
         let template = credentials
             .command_line_template
             .as_deref()
             .unwrap_or("tw.login.maplestory.beanfun.com 8484 BeanFun %s %s");
-        let cmd_line = template
-            .replacen("%s", &credentials.account_id, 1)
-            .replacen("%s", &credentials.otp, 1);
-        format!(
-            "{} \"{}\" {}",
-            lr_service::LR_PROFILE_GUID,
-            launch_cmd.executable,
-            cmd_line,
+        Some(
+            template
+                .replacen("%s", &credentials.account_id, 1)
+                .replacen("%s", &credentials.otp, 1),
         )
     } else {
-        format!(
-            "{} \"{}\"",
-            lr_service::LR_PROFILE_GUID,
-            launch_cmd.executable
-        )
+        None
     };
 
     tracing::info!(
-        lr_proc = %lr_path,
+        hook_dll = %hook_dll.display(),
         game = %launch_cmd.executable,
         traditional_login,
-        "launching game via Locale Remulator"
+        "launching game via rslocalehook direct DLL injection"
     );
 
-    // Use CreateProcessW to get the child PID (ShellExecuteW doesn't return it).
-    // Since maplelink.exe already runs elevated, the child inherits the token.
-    // CREATE_BREAKAWAY_FROM_JOB (0x01000000) + CREATE_NEW_PROCESS_GROUP (0x00000200)
-    // ensure the game survives if MapleLink exits.
-    #[cfg(target_os = "windows")]
-    {
-        use std::ffi::OsStr;
-        use std::mem;
-        use std::os::windows::ffi::OsStrExt;
-
-        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
-        use windows_sys::Win32::System::Threading::{
-            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
-        };
-
-        fn to_wide_null(s: &str) -> Vec<u16> {
-            OsStr::new(s)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect()
-        }
-
-        let application = to_wide_null(&lr_path);
-        // CreateProcessW wants a mutable command line buffer
-        let mut cmd_line = to_wide_null(&format!("\"{}\" {}", lr_path, lr_args));
-        let working_dir = to_wide_null(&launch_cmd.working_dir);
-
-        let mut si: STARTUPINFOW = unsafe { mem::zeroed() };
-        si.cb = mem::size_of::<STARTUPINFOW>() as u32;
-
-        let mut pi: PROCESS_INFORMATION = unsafe { mem::zeroed() };
-
-        // Try with CREATE_BREAKAWAY_FROM_JOB first. If the current job object
-        // doesn't allow breakaway, this fails with ERROR_ACCESS_DENIED (5).
-        // Fall back to CREATE_NEW_PROCESS_GROUP only.
-        let mut success = unsafe {
-            CreateProcessW(
-                application.as_ptr(),
-                cmd_line.as_mut_ptr(),
-                std::ptr::null(),     // lpProcessAttributes
-                std::ptr::null(),     // lpThreadAttributes
-                0,                    // bInheritHandles = FALSE
-                0x01000200,           // CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP
-                std::ptr::null(),     // lpEnvironment (inherit)
-                working_dir.as_ptr(), // lpCurrentDirectory
-                &si,
-                &mut pi,
-            )
-        };
-
-        if success == 0 {
-            let err_code = unsafe { GetLastError() };
-            if err_code == 5 {
-                // ACCESS_DENIED — retry without CREATE_BREAKAWAY_FROM_JOB
-                tracing::warn!("CreateProcessW with BREAKAWAY_FROM_JOB denied, retrying without");
-                cmd_line = to_wide_null(&format!("\"{}\" {}", lr_path, lr_args));
-                si = unsafe { mem::zeroed() };
-                si.cb = mem::size_of::<STARTUPINFOW>() as u32;
-                pi = unsafe { mem::zeroed() };
-
-                success = unsafe {
-                    CreateProcessW(
-                        application.as_ptr(),
-                        cmd_line.as_mut_ptr(),
-                        std::ptr::null(),
-                        std::ptr::null(),
-                        0,
-                        0x00000200, // CREATE_NEW_PROCESS_GROUP only
-                        std::ptr::null(),
-                        working_dir.as_ptr(),
-                        &si,
-                        &mut pi,
-                    )
-                };
-            }
-        }
-
-        if success == 0 {
-            let err = std::io::Error::last_os_error();
-            return Err(ProcessError::SpawnFailed {
-                path: lr_path,
-                reason: format!("CreateProcessW failed: {err}"),
-            });
-        }
-
-        let pid = pi.dwProcessId;
-
-        // Close handles — we only need the PID, not the handles.
-        unsafe {
-            CloseHandle(pi.hProcess);
-            CloseHandle(pi.hThread);
-        }
-
-        tracing::info!(pid, "LRProc.exe started via CreateProcessW");
-        Ok(pid)
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err(ProcessError::SpawnFailed {
-            path: lr_path,
-            reason: "LR launch is only supported on Windows".to_string(),
-        })
-    }
+    let exe = launch_cmd.executable.clone();
+    let cwd = launch_cmd.working_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        lr_service::spawn_with_locale_hook(&exe, raw_args.as_deref(), &cwd, &hook_dll, true)
+    })
+    .await
+    .map_err(|e| ProcessError::SpawnFailed {
+        path: launch_cmd.executable.clone(),
+        reason: format!("rslocalehook launch task failed: {e}"),
+    })?
 }
