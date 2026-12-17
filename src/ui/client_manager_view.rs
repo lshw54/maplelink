@@ -159,6 +159,15 @@ fn flatten_tree(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum RateMode {
+    #[default]
+    Normal,
+    PatchDownload,
+    PatchIndex,
+    PatchApply,
+}
+
 pub struct ClientManagerView {
     rt: Arc<AppRuntime>,
     config: AppConfig,
@@ -188,7 +197,7 @@ pub struct ClientManagerView {
     progress: Option<Progress>,
     rate_sample: Option<(std::time::Instant, u64)>,
     rate_bps: f64,
-    rate_for_patch: bool,
+    rate_mode: RateMode,
     count_sample: Option<(std::time::Instant, usize)>,
     count_rate: f64,
     busy: bool,
@@ -318,7 +327,7 @@ impl ClientManagerView {
             progress: None,
             rate_sample: None,
             rate_bps: 0.0,
-            rate_for_patch: false,
+            rate_mode: RateMode::Normal,
             count_sample: None,
             count_rate: 0.0,
             busy: false,
@@ -462,6 +471,7 @@ impl ClientManagerView {
                     active: vec![],
                     space_limited: false,
                     space_shortfall: 0,
+                    patch_apply: None,
                 });
             }
             Some("client_manager_warn") => {
@@ -779,7 +789,7 @@ impl ClientManagerView {
     fn reset_rate_samples(&mut self) {
         self.rate_sample = None;
         self.rate_bps = 0.0;
-        self.rate_for_patch = false;
+        self.rate_mode = RateMode::Normal;
         self.count_sample = None;
         self.count_rate = 0.0;
     }
@@ -793,64 +803,66 @@ impl ClientManagerView {
         self.record_progress_sample_at(p, now);
     }
 
+    fn record_byte_rate(&mut self, mode: RateMode, done: u64, now: std::time::Instant) {
+        if self.rate_mode != mode {
+            self.rate_sample = None;
+            self.rate_bps = 0.0;
+            self.rate_mode = mode;
+        }
+        if let Some((prev_t, prev_b)) = self.rate_sample {
+            if done < prev_b {
+                self.rate_sample = Some((now, done));
+            } else {
+                let dt = now.duration_since(prev_t).as_secs_f64();
+                if dt >= 0.35 {
+                    let inst = (done - prev_b) as f64 / dt;
+                    self.rate_bps = if self.rate_bps > 0.0 {
+                        self.rate_bps * 0.65 + inst * 0.35
+                    } else {
+                        inst
+                    };
+                    self.rate_sample = Some((now, done));
+                }
+            }
+        } else {
+            self.rate_sample = Some((now, done));
+        }
+    }
+
     fn record_progress_sample_at(&mut self, p: &Progress, now: std::time::Instant) {
-        if let Some(pa) = p.active.iter().find(|f| f.path.ends_with(".patch")) {
-            if !self.rate_for_patch {
+        if let Some(pa) = &p.patch_apply {
+            let mode = if pa.indexing {
+                RateMode::PatchIndex
+            } else {
+                RateMode::PatchApply
+            };
+            if pa.bytes_total > 0 {
+                self.record_byte_rate(mode, pa.bytes_done.min(pa.bytes_total), now);
+            } else if self.rate_mode != mode {
                 self.rate_sample = None;
                 self.rate_bps = 0.0;
-                self.rate_for_patch = true;
+                self.rate_mode = mode;
             }
+            return;
+        }
+        if let Some(pa) = p.active.iter().find(|f| f.path.ends_with(".patch")) {
             if pa.total > 0 && pa.done < pa.total {
-                if let Some((prev_t, prev_b)) = self.rate_sample {
-                    if pa.done < prev_b {
-                        self.rate_sample = Some((now, pa.done));
-                    } else {
-                        let dt = now.duration_since(prev_t).as_secs_f64();
-                        if dt >= 0.35 {
-                            let inst = (pa.done - prev_b) as f64 / dt;
-                            self.rate_bps = if self.rate_bps > 0.0 {
-                                self.rate_bps * 0.65 + inst * 0.35
-                            } else {
-                                inst
-                            };
-                            self.rate_sample = Some((now, pa.done));
-                        }
-                    }
-                } else {
-                    self.rate_sample = Some((now, pa.done));
-                }
+                self.record_byte_rate(RateMode::PatchDownload, pa.done, now);
             } else {
-                // Patch finished downloading and is now being unpacked/applied.
+                self.rate_mode = RateMode::PatchDownload;
                 self.rate_sample = None;
                 self.rate_bps = 0.0;
             }
             return;
         }
-        if self.rate_for_patch {
-            self.rate_sample = None;
-            self.rate_bps = 0.0;
-            self.rate_for_patch = false;
-        }
         if p.bytes_total > 0 {
-            if let Some((prev_t, prev_b)) = self.rate_sample {
-                if p.bytes_done < prev_b {
-                    self.rate_sample = Some((now, p.bytes_done));
-                } else {
-                    let dt = now.duration_since(prev_t).as_secs_f64();
-                    if dt >= 0.35 {
-                        let inst = (p.bytes_done - prev_b) as f64 / dt;
-                        self.rate_bps = if self.rate_bps > 0.0 {
-                            self.rate_bps * 0.65 + inst * 0.35
-                        } else {
-                            inst
-                        };
-                        self.rate_sample = Some((now, p.bytes_done));
-                    }
-                }
-            } else {
-                self.rate_sample = Some((now, p.bytes_done));
-            }
+            self.record_byte_rate(RateMode::Normal, p.bytes_done, now);
         } else if p.total > 0 {
+            if self.rate_mode != RateMode::Normal {
+                self.rate_sample = None;
+                self.rate_bps = 0.0;
+                self.rate_mode = RateMode::Normal;
+            }
             if let Some((prev_t, prev_d)) = self.count_sample {
                 if p.done < prev_d {
                     self.count_sample = Some((now, p.done));
@@ -1928,6 +1940,11 @@ impl ClientManagerView {
         } else {
             0
         };
+        let patch_apply = if self.phase == ManagerPhase::Downloading {
+            self.progress.as_ref().and_then(|pr| pr.patch_apply.as_ref())
+        } else {
+            None
+        };
         let patch = if self.phase == ManagerPhase::Downloading {
             self.progress
                 .as_ref()
@@ -2007,20 +2024,43 @@ impl ClientManagerView {
                 None,
             )
         } else if self.busy && self.paused {
-            let detail = if let Some(pa) = patch {
-                format!("{} / {}", format_bytes(pa.done), format_bytes(pa.total))
+            let (detail, file) = if let Some(pa) = patch_apply {
+                let shown_bytes = pa.bytes_done.min(pa.bytes_total);
+                let shown_files = pa.files_done.min(pa.files_total);
+                let d = if pa.indexing || pa.files_total == 0 {
+                    format!(
+                        "{} / {}",
+                        format_bytes(shown_bytes),
+                        format_bytes(pa.bytes_total)
+                    )
+                } else {
+                    format!(
+                        "{} / {} · {} / {}",
+                        shown_files,
+                        pa.files_total,
+                        format_bytes(shown_bytes),
+                        format_bytes(pa.bytes_total)
+                    )
+                };
+                (d, (!pa.current.is_empty()).then(|| pa.current.clone()))
+            } else if let Some(pa) = patch {
+                (
+                    format!("{} / {}", format_bytes(pa.done), format_bytes(pa.total)),
+                    self.progress
+                        .as_ref()
+                        .map(|pr| pr.current.clone())
+                        .filter(|s| !s.is_empty()),
+                )
             } else {
-                counted.clone()
+                (
+                    counted.clone(),
+                    self.progress
+                        .as_ref()
+                        .map(|pr| pr.current.clone())
+                        .filter(|s| !s.is_empty()),
+                )
             };
-            (
-                t(lang, "client.paused"),
-                detail,
-                ProgressTone::Warn,
-                self.progress
-                    .as_ref()
-                    .map(|pr| pr.current.clone())
-                    .filter(|s| !s.is_empty()),
-            )
+            (t(lang, "client.paused"), detail, ProgressTone::Warn, file)
         } else if self.preloading {
             (
                 t(lang, "client.preload"),
@@ -2069,35 +2109,71 @@ impl ClientManagerView {
                             ("max", &self.concurrency.to_string()),
                         ],
                     )
+                } else if let Some(pa) = patch_apply {
+                    if pa.indexing {
+                        t(lang, "client.indexing_patch")
+                    } else {
+                        t(lang, "client.applying")
+                    }
                 } else if patch.is_some_and(|pa| pa.total > 0 && pa.done == pa.total) {
                     t(lang, "client.applying")
                 } else {
                     t(lang, "client.downloading")
                 };
-                let detail = if let Some(pa) = patch {
+                let (detail, file) = if let Some(pa) = patch_apply {
+                    let shown_bytes = pa.bytes_done.min(pa.bytes_total);
+                    let shown_files = pa.files_done.min(pa.files_total);
+                    let speed_eta = if pa.bytes_total > 0 && shown_bytes < pa.bytes_total {
+                        format_byte_speed_eta(shown_bytes, pa.bytes_total)
+                    } else {
+                        String::new()
+                    };
+                    let d = if pa.indexing || pa.files_total == 0 {
+                        format!(
+                            "{} / {}{}",
+                            format_bytes(shown_bytes),
+                            format_bytes(pa.bytes_total),
+                            speed_eta
+                        )
+                    } else {
+                        format!(
+                            "{} / {} · {} / {}{}",
+                            shown_files,
+                            pa.files_total,
+                            format_bytes(shown_bytes),
+                            format_bytes(pa.bytes_total),
+                            speed_eta
+                        )
+                    };
+                    (d, (!pa.current.is_empty()).then(|| pa.current.clone()))
+                } else if let Some(pa) = patch {
                     let speed_eta = if pa.total > 0 && pa.done < pa.total {
                         format_byte_speed_eta(pa.done, pa.total)
                     } else {
                         String::new()
                     };
-                    format!(
-                        "{} / {}{}",
-                        format_bytes(pa.done),
-                        format_bytes(pa.total),
-                        speed_eta
+                    (
+                        format!(
+                            "{} / {}{}",
+                            format_bytes(pa.done),
+                            format_bytes(pa.total),
+                            speed_eta
+                        ),
+                        self.progress
+                            .as_ref()
+                            .map(|pr| pr.current.clone())
+                            .filter(|s| !s.is_empty()),
                     )
                 } else {
-                    counted.clone()
+                    (
+                        counted.clone(),
+                        self.progress
+                            .as_ref()
+                            .map(|pr| pr.current.clone())
+                            .filter(|s| !s.is_empty()),
+                    )
                 };
-                (
-                    headline,
-                    detail,
-                    ProgressTone::Busy,
-                    self.progress
-                        .as_ref()
-                        .map(|pr| pr.current.clone())
-                        .filter(|s| !s.is_empty()),
-                )
+                (headline, detail, ProgressTone::Busy, file)
             }
         } else if let Some(ref outcome) = self.download_outcome {
             if outcome.cancelled {
@@ -2233,6 +2309,14 @@ impl ClientManagerView {
                 .filter(|pr| pr.bytes_total > 0)
                 .map(|pr| (pr.bytes_done as f64 / pr.bytes_total as f64) as f32)
                 .unwrap_or(0.0)
+        } else if let Some(pa) = patch_apply {
+            if pa.bytes_total > 0 {
+                (pa.bytes_done.min(pa.bytes_total) as f64 / pa.bytes_total as f64) as f32
+            } else if pa.files_total > 0 {
+                (pa.files_done.min(pa.files_total) as f64 / pa.files_total as f64) as f32
+            } else {
+                0.0
+            }
         } else if let Some(pa) = patch {
             if pa.total > 0 {
                 (pa.done as f64 / pa.total as f64) as f32
