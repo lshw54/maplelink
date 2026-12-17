@@ -45,6 +45,56 @@ pub const KEEP_LINKS_IN_WINDOW: &str = r#"
 })();
 "#;
 
+/// Build an init script that measures the loaded web page's natural layout
+/// dimensions (once past `about:blank` and intermediate `auth.aspx` hops) and
+/// notifies Rust via `__maplelinkInvoke('__auto_fit', { width, height })` so
+/// the popup auto-adjusts to match the page cleanly without fighting manual
+/// user resizing.
+pub fn build_auto_fit_script(min_w: i32, max_w: i32, min_h: i32, max_h: i32) -> String {
+    format!(
+        r#"
+(function () {{
+  if (window !== window.top) return;
+  function shouldSkip() {{
+    var href = (location.href || '').toLowerCase();
+    if (!href || href === 'about:blank') return true;
+    if (href.indexOf('/auth.aspx') !== -1) return true;
+    return false;
+  }}
+  function measureAndFit() {{
+    if (shouldSkip() || !document.body || !window.__maplelinkInvoke) return;
+    try {{
+      var bestW = 0;
+      var selectors = ['table[width]', '#wrapper', '#container', '#main', '.container', '.wrapper', '.main'];
+      for (var i = 0; i < selectors.length; i++) {{
+        var el = document.querySelector(selectors[i]);
+        if (el) {{
+          var r = el.getBoundingClientRect();
+          if (r.width >= 480 && r.width > bestW) bestW = Math.ceil(r.width);
+        }}
+      }}
+      var docW = Math.max(
+        document.documentElement ? document.documentElement.scrollWidth : 0,
+        document.body ? document.body.scrollWidth : 0
+      );
+      var contentW = bestW > 0 ? Math.max(bestW, Math.min(docW, bestW + 80)) : docW;
+      var contentH = Math.max(
+        document.body ? document.body.scrollHeight : 0,
+        document.documentElement ? document.documentElement.scrollHeight : 0
+      );
+      if (contentW < 300 || contentH < 200) return;
+      var w = Math.min(Math.max(Math.ceil(contentW + 36), {min_w}), {max_w});
+      var h = Math.min(Math.max(Math.ceil(contentH + 40), {min_h}), {max_h});
+      window.__maplelinkInvoke('__auto_fit', {{ width: w, height: h }});
+    }} catch (e) {{}}
+  }}
+  document.addEventListener('DOMContentLoaded', function () {{ setTimeout(measureAndFit, 120); }});
+  window.addEventListener('load', function () {{ setTimeout(measureAndFit, 260); }});
+}})();
+"#
+    )
+}
+
 /// Extract `bfWebToken` from `cookie_jar` for the session's OWN `region`
 /// (never global `config.region`, which may belong to another logged-in tab).
 pub fn web_token_from_jar(cookie_jar: &Arc<reqwest::cookie::Jar>, region: &Region) -> String {
@@ -203,6 +253,7 @@ pub async fn open_gash_popup(session_id: String, rt: Arc<AppRuntime>) -> Result<
     );
     ensure_token_cookies(&mut seed_cookies, host, &token);
 
+    let auto_fit_js = build_auto_fit_script(780, 1240, 520, 880);
     let init_script = format!(
         r#"
     (() => {{
@@ -212,15 +263,20 @@ pub async fn open_gash_popup(session_id: String, rt: Arc<AppRuntime>) -> Result<
         Object.defineProperty(navigator, 'hardwareConcurrency', {{get: () => 8}});
     }})();
     {KEEP_LINKS_IN_WINDOW}
+    {auto_fit_js}
     "#
     );
 
     let browser_args = crate::services::webview_util::browser_args(state).await;
-    let on_msg: native_webview::MessageHandler = Arc::new(|cmd, args| {
-        if cmd == "resize_gash_popup" {
-            let w = args.get("width").and_then(|v| v.as_f64()).unwrap_or(840.0) as i32;
-            let h = args.get("height").and_then(|v| v.as_f64()).unwrap_or(520.0) as i32;
-            native_webview::resize("gash-popup", w.clamp(600, 1400), h.clamp(400, 960));
+    let fit_passes = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let on_msg: native_webview::MessageHandler = Arc::new(move |cmd, args| {
+        if cmd == "__auto_fit" || cmd == "resize_gash_popup" {
+            if fit_passes.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 3 {
+                return;
+            }
+            let w = args.get("width").and_then(|v| v.as_f64()).unwrap_or(920.0) as i32;
+            let h = args.get("height").and_then(|v| v.as_f64()).unwrap_or(640.0) as i32;
+            native_webview::resize("gash-popup", w.clamp(760, 1240), h.clamp(500, 880));
         }
     });
 
@@ -228,8 +284,8 @@ pub async fn open_gash_popup(session_id: String, rt: Arc<AppRuntime>) -> Result<
         label: label.to_string(),
         title: "Beanfun 儲值與購點".to_string(),
         url: "about:blank".to_string(),
-        width: 840,
-        height: 520,
+        width: 920,
+        height: 640,
         resizable: true,
         visible: false,
         user_data_folder: Some(rt.dirs.data_dir.join("EBWebView")),
@@ -258,16 +314,7 @@ pub async fn open_gash_popup(session_id: String, rt: Arc<AppRuntime>) -> Result<
         } else {
             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        let _ = native_webview::eval(
-            label,
-            r#"(function(){
-                var c = document.querySelector('table[width]') || document.querySelector('#wrapper') || document.body;
-                var w = Math.min(Math.max((c ? c.offsetWidth : 800) + 48, 700), 1200);
-                var h = Math.min(Math.max(document.body.scrollHeight + 80, 460), 900);
-                if (window.__maplelinkInvoke) window.__maplelinkInvoke('resize_gash_popup', { width: w, height: h });
-            })();"#,
-        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         native_webview::show(label);
     });
 
@@ -321,6 +368,18 @@ pub async fn open_auth_popup(
     ensure_token_cookies(&mut seed_cookies, host, &token);
 
     let browser_args = crate::services::webview_util::browser_args(state).await;
+    let auto_fit_js = build_auto_fit_script(800, 1260, 560, 880);
+    let fit_passes = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let on_msg: native_webview::MessageHandler = Arc::new(move |cmd, args| {
+        if cmd == "__auto_fit" {
+            if fit_passes.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 3 {
+                return;
+            }
+            let w = args.get("width").and_then(|v| v.as_f64()).unwrap_or(1024.0) as i32;
+            let h = args.get("height").and_then(|v| v.as_f64()).unwrap_or(720.0) as i32;
+            native_webview::resize("auth-popup", w.clamp(780, 1260), h.clamp(540, 880));
+        }
+    });
     native_webview::open_window(WebviewOptions {
         label: label.to_string(),
         title: title.clone(),
@@ -332,7 +391,8 @@ pub async fn open_auth_popup(
         user_data_folder: Some(rt.dirs.data_dir.join("EBWebView")),
         browser_args,
         user_agent: Some(WEBVIEW_USER_AGENT.to_string()),
-        init_script: Some(KEEP_LINKS_IN_WINDOW.to_string()),
+        init_script: Some(format!("{KEEP_LINKS_IN_WINDOW}\n{auto_fit_js}")),
+        on_message: Some(on_msg),
         ..Default::default()
     })
     .map_err(|e| ErrorDto {
