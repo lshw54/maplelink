@@ -1186,11 +1186,17 @@ impl Render for ClientManagerView {
             let cands = if lv.candidates.is_empty() {
                 lv.marker.to_string()
             } else {
-                lv.candidates
+                let shown: Vec<String> = lv
+                    .candidates
                     .iter()
+                    .take(3)
                     .map(|v| format!("V{v}"))
-                    .collect::<Vec<_>>()
-                    .join(" / ")
+                    .collect();
+                if lv.candidates.len() > 3 {
+                    format!("{} ...", shown.join(" / "))
+                } else {
+                    shown.join(" / ")
+                }
             };
             tf(lang, "client.local_candidates", &[("candidates", &cands)])
         } else if let Some(r) = &self.scan_report {
@@ -1233,7 +1239,19 @@ impl Render for ClientManagerView {
                     .sum()
             })
             .unwrap_or(0);
-        let disk_sub = if self.scan_report.as_ref().is_some_and(|r| r.issue_count > 0) {
+        let active_patch_bytes = self
+            .scan_report
+            .as_ref()
+            .filter(|r| r.issue_count > 0 && self.selected_paths.len() == r.issue_count)
+            .and_then(|r| r.patch_bytes)
+            .filter(|&b| b > 0);
+        let disk_sub = if let Some(pb) = active_patch_bytes {
+            tf(
+                lang,
+                "client.disk_need_repair",
+                &[("size", &format!("~{}", format_bytes(pb)))],
+            )
+        } else if self.scan_report.as_ref().is_some_and(|r| r.issue_count > 0) {
             tf(
                 lang,
                 "client.disk_need_repair",
@@ -3500,12 +3518,23 @@ impl ClientManagerView {
                                     ),
                             )
                             .when(has_work, |d| {
+                                let display_bytes = self
+                                    .scan_report
+                                    .as_ref()
+                                    .filter(|r| {
+                                        r.issue_count > 0
+                                            && self.selected_paths.len() == r.issue_count
+                                    })
+                                    .and_then(|r| r.patch_bytes)
+                                    .filter(|&b| b > 0)
+                                    .map(|pb| format!("~{}", format_bytes(pb)))
+                                    .unwrap_or_else(|| format_bytes(selected_bytes));
                                 let sel_txt = tf(
                                     lang,
                                     "client.selected",
                                     &[
                                         ("count", &self.selected_paths.len().to_string()),
-                                        ("size", &format_bytes(selected_bytes)),
+                                        ("size", &display_bytes),
                                     ],
                                 );
                                 let full_txt = if let Some(free) = self.free_space {
