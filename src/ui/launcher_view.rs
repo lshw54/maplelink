@@ -289,6 +289,79 @@ impl MapleLinkApp {
         cx.notify();
     }
 
+    /// Move dragged account smoothly to `to_idx` live during pointer drag.
+    pub fn drag_move_account(&mut self, to_idx: usize, cx: &mut Context<Self>) {
+        let Some(from_idx) = self.dragging_acct_idx else {
+            return;
+        };
+        if from_idx == to_idx {
+            return;
+        }
+        let Some(tab) = self.active_session_mut() else {
+            return;
+        };
+        if from_idx >= tab.game_accounts.len() || to_idx >= tab.game_accounts.len() {
+            return;
+        }
+        let item = tab.game_accounts.remove(from_idx);
+        tab.game_accounts.insert(to_idx, item);
+        self.dragging_acct_idx = Some(to_idx);
+        self.acct_drag_moved = true;
+        cx.notify();
+    }
+
+    /// Commit any active tab or account drag on global left mouse release.
+    pub fn finish_drag_reorder(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+
+        if let Some(from) = self.dragging_tab_idx.take() {
+            if let Some(to) = self.drag_over_tab_idx.take() {
+                if from != to && from < self.sessions.len() && to < self.sessions.len() {
+                    let moved = self.sessions.remove(from);
+                    self.sessions.insert(to, moved);
+                }
+            }
+            changed = true;
+        } else if self.drag_over_tab_idx.take().is_some() {
+            changed = true;
+        }
+
+        if self.dragging_acct_idx.take().is_some() {
+            if self.acct_drag_moved {
+                self.acct_drag_moved = false;
+                if let Some(tab) = self.active_session() {
+                    let order: Vec<String> =
+                        tab.game_accounts.iter().map(|a| a.sn.clone()).collect();
+                    let rt = self.rt.clone();
+                    let rt2 = rt.clone();
+                    rt.spawn(async move {
+                        let _ = acct_cmd::set_account_order(order, &rt2.state).await;
+                    });
+                }
+            }
+            changed = true;
+        }
+
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn flash_otp_copied(&mut self, cx: &mut Context<Self>) {
+        self.otp_copied = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.otp_copied = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     // -----------------------------------------------------------------------
     // Full MainPage (`MainPage.tsx` — 40% Focus Side / 60% Accounts + OTP)
     // -----------------------------------------------------------------------
@@ -818,49 +891,65 @@ impl MapleLinkApp {
                     .px(px(12.0))
                     .pt(px(6.0))
                     .pb(px(4.0))
+                    // Wrap beans button in a non-hovering flex-1 container so the hover pill
+                    // hugs ONLY the points text (`CompactMain.tsx`), not the empty gap.
                     .child(
                         div()
-                            .id("cmp-beans")
                             .flex()
                             .items_center()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(4.0))
-                            .px(px(4.0))
-                            .py(px(2.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(p.surface_hover))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.beans_menu_open = !this.beans_menu_open;
-                                this.more_menu_open = false;
-                                this.otp_menu_open = false;
-                                this.context_menu = None;
-                                if this.beans_menu_open {
-                                    this.popup_anim_gen = this.popup_anim_gen.wrapping_add(1);
-                                }
-                                cx.notify();
-                            }))
                             .child(
                                 div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_size(px(11.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(p.accent)
-                                    .child(if region == "HK" && remain_point > 0 {
-                                        format!(
-                                            "{} {remain_point} · {} {}",
-                                            t(lang, "launcher.beans"),
-                                            t(lang, "launcher.game_points"),
-                                            (remain_point as f64 / 2.5).floor() as i32
-                                        )
-                                    } else {
-                                        format!("{} {remain_point}", t(lang, "launcher.beans"))
-                                    }),
-                            )
-                            .child(icons::icon("chevron-down", 9.0).text_color(p.text_faint)),
+                                    .id("cmp-beans")
+                                    .flex()
+                                    .items_center()
+                                    .max_w_full()
+                                    .gap(px(4.0))
+                                    .px(px(5.0))
+                                    .py(px(2.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.surface_hover))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.beans_menu_open = !this.beans_menu_open;
+                                        this.more_menu_open = false;
+                                        this.otp_menu_open = false;
+                                        this.context_menu = None;
+                                        if this.beans_menu_open {
+                                            this.popup_anim_gen =
+                                                this.popup_anim_gen.wrapping_add(1);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_size(px(11.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(p.accent)
+                                            .child(if region == "HK" && remain_point > 0 {
+                                                format!(
+                                                    "{} {remain_point} · {} {}",
+                                                    t(lang, "launcher.beans"),
+                                                    t(lang, "launcher.game_points"),
+                                                    (remain_point as f64 / 2.5).floor() as i32
+                                                )
+                                            } else {
+                                                format!(
+                                                    "{} {remain_point}",
+                                                    t(lang, "launcher.beans")
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        icons::icon("chevron-down", 9.0).text_color(p.text_faint),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -1078,10 +1167,12 @@ impl MapleLinkApp {
     }
 
     // -----------------------------------------------------------------------
-    // Session Tabs (`SessionTabs.tsx`)
+    // Session Tabs (`SessionTabs.tsx` — drag-reorder + mouse-wheel/button scroll)
     // -----------------------------------------------------------------------
     fn render_session_tabs(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let compact = self.config.compact_ui;
+        let show_scroll_arrows = self.sessions.len() > if compact { 2 } else { 4 };
+
         div()
             .flex()
             .flex_shrink_0()
@@ -1092,49 +1183,113 @@ impl MapleLinkApp {
             .border_b_1()
             .border_color(p.border)
             .bg(p.bg)
-            .children(self.sessions.iter().enumerate().map(|(i, s)| {
-                let active = self.active_session_id.as_deref() == Some(s.session_id.as_str());
-                let sid_sel = s.session_id.clone();
-                let sid_cls = s.session_id.clone();
-                let dot = if s.session.region == "TW" {
-                    rgb(0x60a5fa)
-                } else {
-                    rgb(0x4ade80)
-                };
-                let label = if self.config.hide_account_names {
-                    "••••".to_string()
-                } else {
-                    s.session.account_name.clone()
-                };
+            // Left scroll arrow when many tabs are open
+            .when(show_scroll_arrows, |d| {
+                d.child(
+                    div()
+                        .id("stab-scroll-l")
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .w(px(20.0))
+                        .h(px(22.0))
+                        .rounded(px(4.0))
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.text_dim)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.surface_hover).text_color(p.accent))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let cur = this.session_tabs_scroll.offset();
+                            let cur_x: f32 = cur.x.into();
+                            let next_x = (cur_x + 96.0).min(0.0);
+                            this.session_tabs_scroll
+                                .set_offset(gpui::point(px(next_x), px(0.0)));
+                            cx.notify();
+                        }))
+                        .child("‹"),
+                )
+            })
+            // Horizontally scrollable tabs track (vertical mouse wheel scrolls sideways!)
+            .child(
                 div()
+                    .id("stab-scroll-track")
                     .flex()
-                    .flex_shrink_0()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
-                    .gap(px(5.0))
-                    .px(px(if compact { 6.0 } else { 8.0 }))
-                    .py(px(4.0))
-                    .rounded_t(px(6.0))
-                    .bg(if active {
-                        p.surface
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .hover(|s| s.bg(p.surface_hover))
-                    .child(div().w(px(6.0)).h(px(6.0)).flex_shrink_0().rounded(px(99.0)).bg(dot))
-                    .child(
+                    .gap(px(2.0))
+                    .overflow_x_scroll()
+                    .track_scroll(&self.session_tabs_scroll)
+                    .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                        let delta = ev.delta.pixel_delta(px(24.0));
+                        let dy: f32 = delta.y.into();
+                        let dx: f32 = delta.x.into();
+                        let step = if dx.abs() > 0.1 { dx } else { dy };
+                        if step.abs() > 0.1 {
+                            let cur = this.session_tabs_scroll.offset();
+                            let cur_x: f32 = cur.x.into();
+                            let max_x: f32 = this.session_tabs_scroll.max_offset().x.into();
+                            let next_x = (cur_x + step).clamp(-max_x.max(0.0), 0.0);
+                            this.session_tabs_scroll
+                                .set_offset(gpui::point(px(next_x), px(0.0)));
+                            cx.notify();
+                        }
+                    }))
+                    .children(self.sessions.iter().enumerate().map(|(i, s)| {
+                        let active =
+                            self.active_session_id.as_deref() == Some(s.session_id.as_str());
+                        let is_src = self.dragging_tab_idx == Some(i);
+                        let is_drop_target = self.dragging_tab_idx.is_some()
+                            && self.drag_over_tab_idx == Some(i)
+                            && !is_src;
+                        let sid_sel = s.session_id.clone();
+                        let sid_cls = s.session_id.clone();
+                        let dot = if s.session.region == "TW" {
+                            rgb(0x60a5fa)
+                        } else {
+                            rgb(0x4ade80)
+                        };
+                        let label = if self.config.hide_account_names {
+                            "••••".to_string()
+                        } else {
+                            s.session.account_name.clone()
+                        };
                         div()
-                            .id(SharedString::from(format!("stab-{i}")))
-                            .max_w(px(if compact { 64.0 } else { 104.0 }))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_size(px(11.0))
-                            .font_weight(if active {
-                                gpui::FontWeight::SEMIBOLD
+                            .id(SharedString::from(format!("stab-wrap-{i}")))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(5.0))
+                            .px(px(if compact { 6.0 } else { 8.0 }))
+                            .py(px(4.0))
+                            .rounded_t(px(6.0))
+                            .bg(if active {
+                                p.surface
                             } else {
-                                gpui::FontWeight::MEDIUM
+                                gpui::transparent_black()
                             })
-                            .text_color(if active { p.accent } else { p.text_dim })
+                            .when(is_src, |d| d.opacity(0.55))
+                            .when(is_drop_target, |d| d.border_l_2().border_color(p.accent))
+                            .hover(|s| s.bg(p.surface_hover))
                             .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.dragging_tab_idx = Some(i);
+                                    this.drag_over_tab_idx = Some(i);
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                if this.dragging_tab_idx.is_some()
+                                    && this.drag_over_tab_idx != Some(i)
+                                {
+                                    this.drag_over_tab_idx = Some(i);
+                                    cx.notify();
+                                }
+                            }))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.active_session_id = Some(sid_sel.clone());
                                 this.selected_account_id = this
@@ -1147,33 +1302,95 @@ impl MapleLinkApp {
                                 this.sync_window_size(window);
                                 cx.notify();
                             }))
-                            .child(label),
-                    )
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(9.0))
-                                .text_color(p.text_faint)
-                                .child(s.session.region.clone()),
-                        )
-                    })
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(99.0))
+                                    .bg(dot),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(if compact { 64.0 } else { 104.0 }))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(px(11.0))
+                                    .font_weight(if active {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::MEDIUM
+                                    })
+                                    .text_color(if active { p.accent } else { p.text_dim })
+                                    .child(label),
+                            )
+                            .when(!compact, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(9.0))
+                                        .text_color(p.text_faint)
+                                        .child(s.session.region.clone()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("stab-x-{i}")))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .p(px(2.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.danger_soft))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.remove_session_tab(&sid_cls, cx);
+                                        this.sync_window_size(window);
+                                    }))
+                                    .child(icons::icon("close", 9.0).text_color(p.text_faint)),
+                            )
+                    }))
+                    // Drag area on remaining empty space inside strip
                     .child(
                         div()
-                            .id(SharedString::from(format!("stab-x-{i}")))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .p(px(2.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(p.danger_soft))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove_session_tab(&sid_cls, cx);
-                                this.sync_window_size(window);
-                            }))
-                            .child(icons::icon("close", 9.0).text_color(p.text_faint)),
-                    )
-            }))
+                            .flex_1()
+                            .min_w(px(12.0))
+                            .h(px(24.0))
+                            .window_control_area(WindowControlArea::Drag),
+                    ),
+            )
+            // Right scroll arrow when many tabs are open
+            .when(show_scroll_arrows, |d| {
+                d.child(
+                    div()
+                        .id("stab-scroll-r")
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .w(px(20.0))
+                        .h(px(22.0))
+                        .rounded(px(4.0))
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.text_dim)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.surface_hover).text_color(p.accent))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let cur = this.session_tabs_scroll.offset();
+                            let cur_x: f32 = cur.x.into();
+                            let max_x: f32 = this.session_tabs_scroll.max_offset().x.into();
+                            let next_x = (cur_x - 96.0).max(-max_x.max(0.0));
+                            this.session_tabs_scroll
+                                .set_offset(gpui::point(px(next_x), px(0.0)));
+                            cx.notify();
+                        }))
+                        .child("›"),
+                )
+            })
+            // Pinned `+` button always visible even when tabs overflow
             .child(
                 div()
                     .id("stab-add")
@@ -1192,13 +1409,6 @@ impl MapleLinkApp {
                         this.navigate(Page::Login, window, cx);
                     }))
                     .child(icons::icon("plus", 12.0).text_color(p.text_faint)),
-            )
-            // Drag area on remaining empty space (`SessionTabs.tsx`)
-            .child(
-                div()
-                    .flex_1()
-                    .h(px(24.0))
-                    .window_control_area(WindowControlArea::Drag),
             )
     }
 
@@ -1356,6 +1566,8 @@ impl MapleLinkApp {
                             .to_uppercase()
                             .to_string();
 
+                        let is_dragging = self.dragging_acct_idx == Some(idx);
+
                         div()
                             .id(SharedString::from(format!("acct-card-{idx}")))
                             .relative()
@@ -1371,9 +1583,19 @@ impl MapleLinkApp {
                             .rounded(px(12.0))
                             .bg(if selected { p.accent_soft } else { p.surface })
                             .border_1()
-                            .border_color(if selected { p.accent } else { p.border })
+                            .border_color(if is_dragging || selected {
+                                p.accent
+                            } else {
+                                p.border
+                            })
+                            .when(is_dragging, |d| d.opacity(0.6))
                             .cursor_pointer()
                             .hover(|s| s.border_color(p.accent).bg(p.surface_hover))
+                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                if this.dragging_acct_idx.is_some() {
+                                    this.drag_move_account(idx, cx);
+                                }
+                            }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selected_account_id = Some(acct_id_sel.clone());
                                 this.context_menu = None;
@@ -1398,7 +1620,7 @@ impl MapleLinkApp {
                                     cx.notify();
                                 }),
                             )
-                            // Top-left subtle reorder grip
+                            // Top-left drag-to-reorder grip (smooth live pointer drag)
                             .child(
                                 div()
                                     .id(SharedString::from(format!("acct-card-up-{idx}")))
@@ -1407,15 +1629,18 @@ impl MapleLinkApp {
                                     .left(px(6.0))
                                     .p(px(3.0))
                                     .rounded(px(4.0))
-                                    .opacity(0.45)
+                                    .opacity(if is_dragging { 1.0 } else { 0.45 })
+                                    .cursor_grab()
                                     .hover(|s| s.opacity(1.0).bg(p.surface_hover))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let delta = if idx > 0 { -1 } else { 1 };
-                                        this.move_account_order(idx, delta, cx);
-                                    }))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.dragging_acct_idx = Some(idx);
+                                            this.acct_drag_moved = false;
+                                            cx.notify();
+                                        }),
+                                    )
                                     .child(icons::icon("grip", 10.0).text_color(p.text_faint)),
                             )
                             // Top-right copy SVG
@@ -1496,6 +1721,8 @@ impl MapleLinkApp {
                             .to_uppercase()
                             .to_string();
 
+                        let is_dragging = self.dragging_acct_idx == Some(idx);
+
                         div()
                             .id(SharedString::from(format!("acct-list-{idx}")))
                             .flex()
@@ -1513,15 +1740,21 @@ impl MapleLinkApp {
                                 p.surface
                             })
                             .border_1()
-                            .border_color(if selected {
+                            .border_color(if is_dragging || selected {
                                 p.accent
                             } else if compact {
                                 gpui::transparent_black()
                             } else {
                                 p.border
                             })
+                            .when(is_dragging, |d| d.opacity(0.6))
                             .cursor_pointer()
                             .hover(|s| s.bg(p.surface_hover))
+                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                if this.dragging_acct_idx.is_some() {
+                                    this.drag_move_account(idx, cx);
+                                }
+                            }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selected_account_id = Some(acct_id_sel.clone());
                                 this.context_menu = None;
@@ -1550,15 +1783,18 @@ impl MapleLinkApp {
                                 div()
                                     .id(SharedString::from(format!("acct-list-up-{idx}")))
                                     .p(px(2.0))
-                                    .opacity(0.4)
+                                    .opacity(if is_dragging { 1.0 } else { 0.4 })
+                                    .cursor_grab()
                                     .hover(|s| s.opacity(1.0))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let delta = if idx > 0 { -1 } else { 1 };
-                                        this.move_account_order(idx, delta, cx);
-                                    }))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.dragging_acct_idx = Some(idx);
+                                            this.acct_drag_moved = false;
+                                            cx.notify();
+                                        }),
+                                    )
                                     .child(icons::icon("grip", 9.0).text_color(p.text_faint)),
                             )
                             .child(
@@ -1886,11 +2122,18 @@ impl MapleLinkApp {
             .and_then(|id| self.otp_by_account.get(id))
             .map(|c| c.otp.clone());
         let has_otp = current_otp.is_some();
-        let otp_text = current_otp
+        let copied = self.otp_copied && has_otp;
+        // Match original `OtpPanel.tsx` monospace + wide letter spacing (`tracking-[4px]`)
+        let raw_otp = current_otp
             .clone()
             .unwrap_or_else(|| "••••••••••".to_string());
+        let otp_text: String = raw_otp
+            .chars()
+            .enumerate()
+            .flat_map(|(i, c)| (i > 0).then_some('\u{200a}').into_iter().chain(std::iter::once(c)))
+            .collect();
         let otp_inset_shadow = vec![gpui::BoxShadow {
-            color: gpui::rgba(0x00000044).into(),
+            color: gpui::rgba(0x00000030).into(),
             offset: gpui::point(px(0.0), px(2.0)),
             blur_radius: px(8.0),
             spread_radius: px(0.0),
@@ -1957,7 +2200,7 @@ impl MapleLinkApp {
                             ),
                     ),
             )
-            // Body: recessed glowing amber OTP readout + unified gradient split button
+            // Body: original `OtpPanel.tsx` monospace readout + unified gradient split button
             .child(
                 div()
                     .flex()
@@ -1971,13 +2214,21 @@ impl MapleLinkApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .h(px(44.0))
-                            .px(px(14.0))
+                            .h(px(42.0))
+                            .px(px(16.0))
                             .rounded(px(10.0))
-                            .bg(gpui::hsla(p.accent.h, p.accent.s, p.accent.l, 0.05))
+                            .bg(if copied {
+                                rgba(0x4ade800c).into()
+                            } else {
+                                gpui::hsla(p.accent.h, p.accent.s, p.accent.l, 0.04)
+                            })
                             .border_1()
-                            .border_color(gpui::hsla(p.accent.h, p.accent.s, p.accent.l, 0.16))
-                            .shadow(otp_inset_shadow)
+                            .border_color(if copied {
+                                rgba(0x4ade8066).into()
+                            } else {
+                                gpui::hsla(p.accent.h, p.accent.s, p.accent.l, 0.08)
+                            })
+                            .when(has_otp && !copied, |d| d.shadow(otp_inset_shadow))
                             .when(has_otp, |d| {
                                 d.cursor_pointer()
                                     .hover(|s| s.border_color(p.accent_border))
@@ -1985,22 +2236,37 @@ impl MapleLinkApp {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(code) = current_otp.clone() {
                                     acct_cmd::copy_to_clipboard(code);
+                                    this.flash_otp_copied(cx);
                                     let msg = t(&this.config.language, "launcher.context.copied");
                                     this.push_toast(msg, ToastKind::Success, cx);
                                 }
                             }))
                             .child(
                                 div()
-                                    .text_size(px(22.0))
+                                    .font_family("Consolas")
+                                    .text_size(px(18.0))
                                     .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(if has_otp { p.accent } else { p.text_faint })
+                                    .text_color(if copied {
+                                        rgb(0x4ade80).into()
+                                    } else if has_otp {
+                                        p.accent
+                                    } else {
+                                        p.text_faint
+                                    })
                                     .child(otp_text),
                             )
                             .child(
                                 div()
                                     .absolute()
                                     .right(px(10.0))
-                                    .child(icons::icon("copy", 14.0).text_color(p.text_faint)),
+                                    .child(
+                                        icons::icon(if copied { "check" } else { "copy" }, 14.0)
+                                            .text_color(if copied {
+                                                rgb(0x4ade80).into()
+                                            } else {
+                                                p.text_faint
+                                            }),
+                                    ),
                             ),
                     )
                     // Unified gradient split button (`OtpPanel.tsx`: ↻ | ▾)
@@ -2087,9 +2353,15 @@ impl MapleLinkApp {
             .and_then(|id| self.otp_by_account.get(id))
             .map(|c| c.otp.clone());
         let has_otp = current_otp.is_some();
-        let otp_text = current_otp
+        let copied = self.otp_copied && has_otp;
+        let raw_otp = current_otp
             .clone()
             .unwrap_or_else(|| "••••••••".to_string());
+        let otp_text: String = raw_otp
+            .chars()
+            .enumerate()
+            .flat_map(|(i, c)| (i > 0).then_some('\u{200a}').into_iter().chain(std::iter::once(c)))
+            .collect();
 
         div()
             .relative()
@@ -2110,14 +2382,21 @@ impl MapleLinkApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .px(px(10.0))
+                    .pl(px(8.0))
                     .pr(px(26.0))
                     .rounded(px(8.0))
-                    .bg(if has_otp { p.accent_soft } else { p.surface })
+                    .bg(if copied {
+                        rgba(0x4ade8014).into()
+                    } else if has_otp {
+                        gpui::hsla(p.accent.h, p.accent.s, p.accent.l, 0.08)
+                    } else {
+                        p.surface
+                    })
                     .when(has_otp, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(code) = current_otp.clone() {
                             acct_cmd::copy_to_clipboard(code);
+                            this.flash_otp_copied(cx);
                             let msg = t(&this.config.language, "launcher.context.copied");
                             this.push_toast(msg, ToastKind::Success, cx);
                         }
@@ -2126,16 +2405,30 @@ impl MapleLinkApp {
                         div()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_size(px(14.0))
+                            .font_family("Consolas")
+                            .text_size(px(13.5))
                             .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(if has_otp { p.accent } else { p.text_faint })
+                            .text_color(if copied {
+                                rgb(0x4ade80).into()
+                            } else if has_otp {
+                                p.accent
+                            } else {
+                                p.text_faint
+                            })
                             .child(otp_text),
                     )
                     .child(
                         div()
                             .absolute()
                             .right(px(8.0))
-                            .child(icons::icon("copy", 11.0).text_color(p.text_faint)),
+                            .child(
+                                icons::icon(if copied { "check" } else { "copy" }, 11.0)
+                                    .text_color(if copied {
+                                        rgb(0x4ade80).into()
+                                    } else {
+                                        p.text_faint
+                                    }),
+                            ),
                     ),
             )
             .child(
