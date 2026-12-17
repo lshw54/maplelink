@@ -11,12 +11,13 @@
 //! is solved by a person — nothing here auto-solves or bypasses it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-
-use tauri::Manager;
+use std::sync::Arc;
 
 use crate::models::error::ErrorDto;
+use crate::runtime::{AppEvent, AppRuntime};
 use crate::services::beanfun_service::{TW_ENTRY, TW_LOGIN};
-use crate::services::webview_util::{disable_tracking_prevention, WEBVIEW_USER_AGENT};
+use crate::services::native_webview::{self, WebviewOptions};
+use crate::services::webview_util::WEBVIEW_USER_AGENT;
 
 /// Window label for the external reCAPTCHA helper window.
 const RECAPTCHA_WINDOW_LABEL: &str = "recaptcha_window";
@@ -193,10 +194,8 @@ const RECAPTCHA_INIT_SCRIPT: &str = r#"
         try { window.location.hash = 'mltoken=' + step + '~' + val; } catch (e) {}
         // Best-effort IPC too, in case CSP allows it on some pages.
         try {
-          if (window.__TAURI_INTERNALS__) {
-            window.__TAURI_INTERNALS__
-              .invoke('submit_login_token', { token: val, step })
-              .catch(() => {});
+          if (window.__maplelinkInvoke) {
+            window.__maplelinkInvoke('submit_login_token', { token: val, step });
           }
         } catch (e) {}
         console.log('[reCAPTCHA] token captured, handed to backend via fragment');
@@ -223,30 +222,18 @@ const RECAPTCHA_INIT_SCRIPT: &str = r#"
 /// `CheckAccountType`, `"login"` for `AccountLogin`); it is echoed back in the
 /// `recaptcha-token` event so the frontend can route each token.
 pub async fn open_recaptcha_helper_window(
-    app: tauri::AppHandle,
+    rt: Arc<AppRuntime>,
     step: String,
 ) -> Result<(), ErrorDto> {
-    use tauri::WebviewWindowBuilder;
-
-    // Replace any existing helper window so we never stack two. Mark it as a
-    // backend close so its destroy doesn't emit a cancel that aborts this solve.
-    if let Some(existing) = app.get_webview_window(RECAPTCHA_WINDOW_LABEL) {
+    if native_webview::exists(RECAPTCHA_WINDOW_LABEL) {
         RECAPTCHA_DELIVERED.store(true, Ordering::SeqCst);
-        let _ = existing.destroy();
+        native_webview::close(RECAPTCHA_WINDOW_LABEL);
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
 
-    // Tag the window with its step (consumed by RECAPTCHA_INIT_SCRIPT). The
-    // body's braces are safe here: it's interpolated as a value, not reparsed
-    // as a format string.
     let script = RECAPTCHA_INIT_SCRIPT.replace("__TW_LOGIN__", TW_LOGIN);
     let init_script = format!("window.__RECAPTCHA_STEP__ = {step:?};\n{script}");
 
-    // Use a FRESH (incognito) profile every time. A persistent profile retains
-    // beanfun's login cookie, so loading Login/Index auto-completes the pSKey
-    // login and redirects to the portal — no reCAPTCHA is ever shown, no token
-    // is captured, and the frontend hangs on "登入中". A unique dir guarantees a
-    // clean login page with the reCAPTCHA every time.
     let data_dir = std::env::temp_dir()
         .join("MapleLink")
         .join("recaptcha-incognito")
@@ -254,35 +241,43 @@ pub async fn open_recaptcha_helper_window(
     let _ = std::fs::create_dir_all(&data_dir);
     let cleanup_dir = data_dir.clone();
 
-    // Navigate to bflogin/default.aspx — the server redirects to
-    // login.games.gamania.com/Login/Index?pSKey={skey} (a bare Login/Index with no
-    // pSKey renders blank). Same entry point as open_gamepass_login.
-    let url = TW_ENTRY;
+    let browser_args = crate::services::webview_util::browser_args(&rt.state).await;
 
-    let window = WebviewWindowBuilder::new(
-        &app,
-        RECAPTCHA_WINDOW_LABEL,
-        tauri::WebviewUrl::External(url.parse().expect("static reCAPTCHA URL is valid")),
-    )
-    .title("Beanfun 驗證")
-    // Roomy enough that reCAPTCHA's image-challenge popup (~400px wide, opens
-    // beside the centred checkbox) isn't clipped on the right/bottom. Resizable
-    // so the user can enlarge further if a taller challenge appears.
-    .inner_size(500.0, 680.0)
-    .min_inner_size(440.0, 560.0)
-    .resizable(true)
-    // Keep the native title bar so the user can always close the window — a
-    // frameless window that fails to render leaves no way out and hangs the
-    // login. Closing fires `recaptcha-cancelled`, which unblocks the frontend.
-    .decorations(true)
-    .always_on_top(true)
-    .center()
-    .visible(true)
-    .user_agent(WEBVIEW_USER_AGENT)
-    .additional_browser_args(&crate::services::webview_util::browser_args(&app).await)
-    .data_directory(data_dir)
-    .initialization_script(&init_script)
-    .build()
+    let rt_msg = rt.clone();
+    let on_msg: native_webview::MessageHandler = Arc::new(move |cmd, args| {
+        if cmd == "submit_login_token" {
+            let token = args.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let s = args.get("step").and_then(|v| v.as_str()).unwrap_or("login").to_string();
+            if token.len() > 50 {
+                deliver_recaptcha_token(&rt_msg, token, s);
+            }
+        }
+    });
+
+    let rt_close = rt.clone();
+    let on_close: native_webview::CloseHandler = Arc::new(move || {
+        if !recaptcha_take_delivered() {
+            rt_close.emit(AppEvent::RecaptchaCancelled);
+        }
+    });
+
+    native_webview::open_window(WebviewOptions {
+        label: RECAPTCHA_WINDOW_LABEL.to_string(),
+        title: "Beanfun 驗證".to_string(),
+        url: TW_ENTRY.to_string(),
+        width: 500,
+        height: 680,
+        resizable: true,
+        visible: true,
+        incognito: true,
+        user_data_folder: Some(data_dir),
+        browser_args,
+        user_agent: Some(WEBVIEW_USER_AGENT.to_string()),
+        init_script: Some(init_script),
+        on_message: Some(on_msg),
+        on_close: Some(on_close),
+        ..Default::default()
+    })
     .map_err(|e| ErrorDto {
         code: "AUTH_RECAPTCHA_WINDOW_FAILED".to_string(),
         message: format!("Failed to open reCAPTCHA window: {e}"),
@@ -290,46 +285,40 @@ pub async fn open_recaptcha_helper_window(
         details: None,
     })?;
 
-    // WebView2 Tracking Prevention blocks google.com/gstatic third-party
-    // storage, which breaks reCAPTCHA's interaction (widget renders but clicks
-    // don't verify). Turn it off for this window's profile.
-    disable_tracking_prevention(&window);
-
-    // beanfun's page CSP blocks Tauri IPC (ipc.localhost), so the injected
-    // script hands the token back via the URL fragment (#mltoken=<step>~<token>).
-    // Poll the window URL for it.
-    let poll_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        // ~3 minutes at 500ms; the window-gone check ends it early on close.
+    let rt_poll = rt.clone();
+    rt.spawn(async move {
         for _ in 0..360 {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let Some(win) = poll_app.get_webview_window(RECAPTCHA_WINDOW_LABEL) else {
-                return; // window closed or token already delivered
+            if !native_webview::exists(RECAPTCHA_WINDOW_LABEL) {
+                return;
+            }
+            let Ok(nav) = tokio::task::spawn_blocking(|| {
+                crate::services::webview_nav::nav_state(RECAPTCHA_WINDOW_LABEL)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string())) else {
+                continue;
             };
-            let Ok(u) = win.url() else { continue };
+            let Ok(u) = nav.url.parse::<url::Url>() else {
+                continue;
+            };
             let Some(frag) = u.fragment() else { continue };
             let Some(rest) = frag.strip_prefix("mltoken=") else {
                 continue;
             };
             if let Some((step, token)) = rest.split_once('~') {
                 if token.len() > 50 {
-                    deliver_recaptcha_token(&poll_app, token.to_string(), step.to_string());
+                    deliver_recaptcha_token(&rt_poll, token.to_string(), step.to_string());
                     return;
                 }
             }
         }
     });
 
-    // Remove the incognito profile once the window closes (best effort).
-    let cleanup_app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    rt.spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            if cleanup_app
-                .get_webview_window(RECAPTCHA_WINDOW_LABEL)
-                .is_none()
-            {
-                // Let WebView2 release its file locks before deleting.
+            if !native_webview::exists(RECAPTCHA_WINDOW_LABEL) {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 let _ = std::fs::remove_dir_all(&cleanup_dir);
                 break;
@@ -341,41 +330,16 @@ pub async fn open_recaptcha_helper_window(
     Ok(())
 }
 
-/// Close the reCAPTCHA helper window. Destroying it fires
-/// `recaptcha-cancelled`, which unblocks any pending login.
-pub fn close_recaptcha_helper_window(app: &tauri::AppHandle) {
-    if let Some(win) = app.get_webview_window(RECAPTCHA_WINDOW_LABEL) {
-        let _ = win.destroy();
-    }
+pub fn close_recaptcha_helper_window() {
+    native_webview::close(RECAPTCHA_WINDOW_LABEL);
 }
 
-/// Payload re-emitted to the frontend when a reCAPTCHA token is captured.
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RecaptchaTokenEvent {
-    pub token: String,
-    /// `"check"` or `"login"` — which login step this token is for.
-    pub step: String,
-}
-
-/// Emit the captured reCAPTCHA token to the frontend and close the helper
-/// window. Shared by the fragment-poll path (primary) and the
-/// `submit_login_token` IPC command (fallback). Guards against double
-/// delivery by keying off the helper window still existing.
-pub fn deliver_recaptcha_token(app: &tauri::AppHandle, token: String, step: String) {
-    use tauri::Emitter;
-
-    // If the helper window is already gone, the token was already delivered.
-    let Some(win) = app.get_webview_window(RECAPTCHA_WINDOW_LABEL) else {
+pub fn deliver_recaptcha_token(rt: &AppRuntime, token: String, step: String) {
+    if !native_webview::exists(RECAPTCHA_WINDOW_LABEL) {
         return;
-    };
-
-    tracing::info!(token_len = token.len(), step = %step, "reCAPTCHA token delivered");
-    if let Err(e) = app.emit("recaptcha-token", RecaptchaTokenEvent { token, step }) {
-        tracing::warn!("failed to emit recaptcha-token event: {e}");
     }
-    // Mark this close as a successful delivery so on_window_event does NOT emit
-    // recaptcha-cancelled (which would abort the next phase).
+    tracing::info!(token_len = token.len(), step = %step, "reCAPTCHA token delivered");
     RECAPTCHA_DELIVERED.store(true, Ordering::SeqCst);
-    let _ = win.destroy();
+    rt.emit(AppEvent::RecaptchaToken { token, step });
+    native_webview::close(RECAPTCHA_WINDOW_LABEL);
 }
