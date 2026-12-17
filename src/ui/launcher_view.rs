@@ -61,7 +61,8 @@ impl MapleLinkApp {
                         app.push_toast(msg, ToastKind::Success, cx);
                     }
                     Err(e) => {
-                        app.push_toast(e.message, ToastKind::Error, cx);
+                        let msg = app.err_msg(&e);
+                        app.push_toast(msg, ToastKind::Error, cx);
                     }
                 }
                 cx.notify();
@@ -118,10 +119,12 @@ impl MapleLinkApp {
                         ) {
                             app.remove_session_tab(&sid, cx);
                         }
-                        app.push_toast(e.message, ToastKind::Error, cx);
+                        let msg = app.err_msg(&e);
+                        app.push_toast(msg, ToastKind::Error, cx);
                     }
                     Err(e) => {
-                        app.push_toast(e.to_string(), ToastKind::Error, cx);
+                        let msg = app.err_text(&e.to_string());
+                        app.push_toast(msg, ToastKind::Error, cx);
                     }
                 }
                 cx.notify();
@@ -161,10 +164,12 @@ impl MapleLinkApp {
                         app.push_toast(msg, ToastKind::Success, cx);
                     }
                     Ok(Err(e)) => {
-                        app.push_toast(e.message, ToastKind::Error, cx);
+                        let msg = app.err_msg(&e);
+                        app.push_toast(msg, ToastKind::Error, cx);
                     }
                     Err(e) => {
-                        app.push_toast(e.to_string(), ToastKind::Error, cx);
+                        let msg = app.err_text(&e.to_string());
+                        app.push_toast(msg, ToastKind::Error, cx);
                     }
                 }
                 cx.notify();
@@ -242,10 +247,12 @@ impl MapleLinkApp {
                         app.game_running = true;
                     }
                     Ok(Err(e)) => {
-                        app.push_toast(e.message, ToastKind::Error, cx);
+                        let msg = app.err_msg(&e);
+                        app.push_toast(msg, ToastKind::Error, cx);
                     }
                     Err(e) => {
-                        app.push_toast(e.to_string(), ToastKind::Error, cx);
+                        let msg = app.err_text(&e.to_string());
+                        app.push_toast(msg, ToastKind::Error, cx);
                     }
                     _ => {}
                 }
@@ -2145,7 +2152,8 @@ impl MapleLinkApp {
                             let _ = this.update(cx, |app, cx| {
                                 app.dismiss_toast(tid, cx);
                                 if let Ok(Err(e)) = res {
-                                    app.push_toast(e.message, ToastKind::Error, cx);
+                                    let msg = app.err_msg(&e);
+                                    app.push_toast(msg, ToastKind::Error, cx);
                                 }
                             });
                         })
@@ -2177,7 +2185,8 @@ impl MapleLinkApp {
                             let _ = this.update(cx, |app, cx| {
                                 app.dismiss_toast(tid, cx);
                                 if let Ok(Err(e)) = res {
-                                    app.push_toast(e.message, ToastKind::Error, cx);
+                                    let msg = app.err_msg(&e);
+                                    app.push_toast(msg, ToastKind::Error, cx);
                                 }
                             });
                         })
@@ -2208,10 +2217,12 @@ impl MapleLinkApp {
                                 match em {
                                     Ok(Ok(email)) => app.auth_email_modal = Some(email),
                                     Ok(Err(e)) => {
-                                        app.push_toast(e.message, ToastKind::Error, cx);
+                                        let msg = app.err_msg(&e);
+                                        app.push_toast(msg, ToastKind::Error, cx);
                                     }
                                     Err(e) => {
-                                        app.push_toast(e.to_string(), ToastKind::Error, cx);
+                                        let msg = app.err_text(&e.to_string());
+                                        app.push_toast(msg, ToastKind::Error, cx);
                                     }
                                 }
                                 cx.notify();
@@ -2754,7 +2765,8 @@ impl MapleLinkApp {
                             let _ = this.update(cx, |app, cx| {
                                 app.dismiss_toast(tid, cx);
                                 if let Ok(Err(e)) = res {
-                                    app.push_toast(e.message, ToastKind::Error, cx);
+                                    let msg = app.err_msg(&e);
+                                    app.push_toast(msg, ToastKind::Error, cx);
                                 }
                             });
                         })
@@ -2796,7 +2808,8 @@ impl MapleLinkApp {
                                 let _ = this.update(cx, |app, cx| {
                                     app.dismiss_toast(tid, cx);
                                     if let Ok(Err(e)) = res {
-                                        app.push_toast(e.message, ToastKind::Error, cx);
+                                        let msg = app.err_msg(&e);
+                                        app.push_toast(msg, ToastKind::Error, cx);
                                     }
                                 });
                             })
@@ -2843,7 +2856,8 @@ impl MapleLinkApp {
                             let _ = this.update(cx, |app, cx| {
                                 app.dismiss_toast(tid, cx);
                                 if let Ok(Err(e)) = res {
-                                    app.push_toast(e.message, ToastKind::Error, cx);
+                                    let msg = app.err_msg(&e);
+                                    app.push_toast(msg, ToastKind::Error, cx);
                                 }
                             });
                         })
@@ -2875,7 +2889,8 @@ impl MapleLinkApp {
                             let _ = this.update(cx, |app, cx| {
                                 app.dismiss_toast(tid, cx);
                                 if let Ok(Err(e)) = res {
-                                    app.push_toast(e.message, ToastKind::Error, cx);
+                                    let msg = app.err_msg(&e);
+                                    app.push_toast(msg, ToastKind::Error, cx);
                                 }
                             });
                         })
