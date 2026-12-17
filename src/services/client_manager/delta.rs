@@ -24,21 +24,47 @@ fn name(r: &mut impl Read) -> io::Result<String> {
 }
 
 // On a tight disk, read the same patch twice. The first pass never opens
-// an output. It records the last record that reads each original WZ.
+// an output. It records the last record that reads each original WZ, plus
+// the exact count and byte total of wanted files covered by this patch.
+#[derive(Default)]
+struct IndexPlan {
+    last: HashMap<String, usize>,
+    files: usize,
+    bytes: u64,
+}
+
 enum Pass<'a> {
-    Index(&'a mut HashMap<String, usize>),
+    Index(&'a mut IndexPlan),
     Apply(Option<&'a HashMap<String, usize>>),
+}
+
+struct CountingReader<'a, R> {
+    inner: &'a mut R,
+    tracker: Option<&'a PatchApplyTracker>,
+}
+
+impl<R: Read> Read for CountingReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let k = self.inner.read(buf)?;
+        if k > 0 {
+            if let Some(t) = self.tracker {
+                t.add_bytes(k as u64);
+            }
+        }
+        Ok(k)
+    }
 }
 
 // A rebuild can stream gigabytes into one output. Recheck the actual
 // volume periodically, including inside a single large literal or copy.
-struct Output {
+struct Output<'a> {
     file: BufWriter<NamedTempFile>,
     remaining: u64,
     until_check: u64,
+    tracker: Option<&'a PatchApplyTracker>,
 }
 
-impl Output {
+impl Output<'_> {
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
         if self.until_check < bytes.len() as u64 {
             if space::available(self.file.get_ref().path().parent().unwrap()) < self.remaining {
@@ -47,8 +73,12 @@ impl Output {
             self.until_check = space::RECHECK;
         }
         self.file.write_all(bytes)?;
-        self.until_check -= bytes.len() as u64;
-        self.remaining -= bytes.len() as u64;
+        let n = bytes.len() as u64;
+        self.until_check -= n;
+        self.remaining -= n;
+        if let Some(t) = self.tracker {
+            t.add_bytes(n);
+        }
         Ok(())
     }
 }
@@ -56,7 +86,7 @@ impl Output {
 fn transfer(
     mut input: impl Read,
     mut n: u64,
-    mut out: Option<&mut Output>,
+    mut out: Option<&mut Output<'_>>,
     cancel: &Control,
     buf: &mut [u8],
 ) -> io::Result<()> {
@@ -81,6 +111,7 @@ fn rebuild(
     mut r: impl Read,
     cancel: &Control,
     mut pass: Pass<'_>,
+    tracker: Option<&PatchApplyTracker>,
 ) -> io::Result<HashSet<String>> {
     let root = dir.canonicalize()?;
     let wanted: HashMap<_, _> = files
@@ -139,6 +170,13 @@ fn rebuild(
         let create = if kind == 0 { Some(word(&mut r)?) } else { None };
         word(&mut r)?; // Nexon CRC. Require the manifest SHA-256 instead.
         let file = wanted.get(&key).copied();
+        if let (Some(f), Pass::Index(plan)) = (file, &mut pass) {
+            plan.files += 1;
+            plan.bytes = plan.bytes.saturating_add(f.size);
+        }
+        if let (Some(f), Pass::Apply(_), Some(t)) = (file, &pass, tracker) {
+            t.set_current(&f.path);
+        }
         let mut out = file
             .filter(|f| {
                 matches!(pass, Pass::Apply(_))
@@ -149,6 +187,7 @@ fn rebuild(
                     file: BufWriter::new(file),
                     remaining: f.size,
                     until_check: space::RECHECK,
+                    tracker,
                 })
             })
             .transpose()?;
@@ -182,9 +221,9 @@ fn rebuild(
                 _ => {
                     let offset = word(&mut r)?;
                     let src = name(&mut r)?;
-                    if let Pass::Index(last) = &mut pass {
+                    if let Pass::Index(plan) = &mut pass {
                         if file.is_some() && wanted.contains_key(&src) {
-                            last.insert(src, index);
+                            plan.last.insert(src, index);
                         }
                         continue;
                     }
@@ -226,6 +265,9 @@ fn rebuild(
                 };
                 staged.entry(release).or_default().push((&f.path, temp));
             }
+        }
+        if let (Some(_), Pass::Apply(_), Some(t)) = (file, &pass, tracker) {
+            t.inc_files();
         }
         if let Some(ready) = staged.remove(&index) {
             commit(&root, ready, &mut done, cancel);
@@ -541,16 +583,51 @@ pub(super) async fn attempt(
         };
         let available = m.files.clone();
         let requested_count = files.len();
+        let eligible_count = files.iter().filter(|f| eligible(f)).count();
+        let use_two_pass =
+            files.len() > 16 || budget > (1 << 30) || space::available(dir) < budget;
+        let tracker = p.begin_patch_apply(
+            use_two_pass,
+            eligible_count,
+            if use_two_pass { n } else { budget },
+            &label,
+        );
         let (dir, files, cancel) = (dir.to_owned(), files.to_vec(), cancel.clone());
         let label_log = label.clone();
-        tokio::task::spawn_blocking(move || {
+        let tracker_worker = tracker.clone();
+        let apply_res = tokio::task::spawn_blocking(move || {
             tmp.rewind()?;
             let mut header = [0; 16];
             tmp.read_exact(&mut header)?;
             if &header[..8] != b"WzPatch\x1a" {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            let mut run = |pass: Pass<'_>| {
+            let done = if use_two_pass {
+                let mut plan = IndexPlan::default();
+                {
+                    tmp.seek(SeekFrom::Start(16))?;
+                    let reader = CountingReader {
+                        inner: &mut tmp,
+                        tracker: Some(tracker_worker.as_ref()),
+                    };
+                    let decoder = flate2::read::ZlibDecoder::new(reader);
+                    rebuild(
+                        &dir,
+                        &files,
+                        &available,
+                        BufReader::new(decoder.take(128 << 30)),
+                        &cancel,
+                        Pass::Index(&mut plan),
+                        None,
+                    )?;
+                }
+                let apply_files = if plan.files > 0 {
+                    plan.files
+                } else {
+                    eligible_count
+                };
+                let apply_bytes = if plan.bytes > 0 { plan.bytes } else { budget };
+                tracker_worker.set_phase(false, apply_files, apply_bytes, &label_log);
                 tmp.seek(SeekFrom::Start(16))?;
                 let decoder = flate2::read::ZlibDecoder::new(&mut tmp);
                 rebuild(
@@ -559,20 +636,21 @@ pub(super) async fn attempt(
                     &available,
                     BufReader::new(decoder.take(128 << 30)),
                     &cancel,
-                    pass,
-                )
-            };
-            // Always use two-pass index+commit for multi-file / >1 GiB patches so
-            // verified files are swapped in-place immediately instead of staging
-            // 70+ GB of temp files simultaneously and exhausting C: free space.
-            let use_two_pass =
-                files.len() > 16 || budget > (1 << 30) || space::available(&dir) < budget;
-            let done = if use_two_pass {
-                let mut last = HashMap::new();
-                run(Pass::Index(&mut last))?;
-                run(Pass::Apply(Some(&last)))?
+                    Pass::Apply(Some(&plan.last)),
+                    Some(tracker_worker.as_ref()),
+                )?
             } else {
-                run(Pass::Apply(None))?
+                tmp.seek(SeekFrom::Start(16))?;
+                let decoder = flate2::read::ZlibDecoder::new(&mut tmp);
+                rebuild(
+                    &dir,
+                    &files,
+                    &available,
+                    BufReader::new(decoder.take(128 << 30)),
+                    &cancel,
+                    Pass::Apply(None),
+                    Some(tracker_worker.as_ref()),
+                )?
             };
             tracing::info!(
                 "TMS patch: {label_log} rebuilt {} / {requested_count} files",
@@ -580,12 +658,15 @@ pub(super) async fn attempt(
             );
             Ok(done)
         })
-        .await
-        .ok()?
-        .map_err(|e: io::Error| tracing::warn!("TMS patch: {e}"))
-        .ok()
+        .await;
+        p.end_patch_apply();
+        apply_res
+            .ok()?
+            .map_err(|e: io::Error| tracing::warn!("TMS patch: {e}"))
+            .ok()
     }
     .await;
+    p.end_patch_apply();
     p.finish(&label);
     result
 }
@@ -618,6 +699,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("b.wz"), b"ABC").unwrap();
         let files = [entry("a.wz", b"BC!.."), entry("b.wz", b"ABC")];
+        let tracker = PatchApplyTracker::new(false, 1, 5, "patch");
         let done = rebuild(
             dir.path(),
             &files,
@@ -625,10 +707,16 @@ mod tests {
             &fixture()[..],
             &Control::default(),
             Pass::Apply(None),
+            Some(&tracker),
         )
         .unwrap();
         assert_eq!(done.len(), 1);
         assert_eq!(std::fs::read(dir.path().join("a.wz")).unwrap(), b"BC!..");
+        let snap = tracker.snapshot();
+        assert!(!snap.indexing);
+        assert_eq!(snap.files_done, 1);
+        assert_eq!(snap.bytes_done, 5);
+        assert_eq!(snap.current, "a.wz");
     }
     #[test]
     fn tight_disk_keeps_original_until_last_cross_file_read() {
@@ -644,30 +732,38 @@ mod tests {
         data.extend(b"XYZ");
         data.extend(&fixture()[4..]);
         let cancel = Control::default();
-        let mut last = HashMap::new();
+        let mut plan = IndexPlan::default();
         rebuild(
             dir.path(),
             &files,
             &files,
             &data[..],
             &cancel,
-            Pass::Index(&mut last),
+            Pass::Index(&mut plan),
+            None,
         )
         .unwrap();
-        assert_eq!(last["b.wz"], 1);
+        assert_eq!(plan.last["b.wz"], 1);
+        assert_eq!(plan.files, 2);
+        assert_eq!(plan.bytes, 8);
         assert_eq!(std::fs::read(&b).unwrap(), b"ABC");
+        let tracker = PatchApplyTracker::new(false, plan.files, plan.bytes, "patch");
         let done = rebuild(
             dir.path(),
             &files,
             &files,
             &data[..],
             &cancel,
-            Pass::Apply(Some(&last)),
+            Pass::Apply(Some(&plan.last)),
+            Some(&tracker),
         )
         .unwrap();
         assert_eq!(done.len(), 2);
         assert_eq!(std::fs::read(b).unwrap(), b"XYZ");
         assert_eq!(std::fs::read(dir.path().join("a.wz")).unwrap(), b"BC!..");
+        let snap = tracker.snapshot();
+        assert_eq!(snap.files_done, 2);
+        assert_eq!(snap.bytes_done, 8);
     }
 
     #[test]
@@ -684,7 +780,8 @@ mod tests {
             &files,
             &fixture()[..],
             &c,
-            Pass::Apply(None)
+            Pass::Apply(None),
+            None,
         )
         .unwrap()
         .is_empty());
@@ -694,7 +791,8 @@ mod tests {
             &files,
             &fixture()[..15],
             &c,
-            Pass::Apply(None)
+            Pass::Apply(None),
+            None,
         )
         .is_err());
         c.cancel();
@@ -704,7 +802,8 @@ mod tests {
             &files,
             &fixture()[..],
             &c,
-            Pass::Apply(None)
+            Pass::Apply(None),
+            None,
         )
         .unwrap()
         .is_empty());
