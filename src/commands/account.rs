@@ -2,8 +2,6 @@
 //!
 //! Thin wrappers: validate inputs, delegate to service, map errors to [`ErrorDto`].
 
-use tauri::State;
-
 use crate::core::auth;
 use crate::core::error::to_dto;
 use crate::models::app_state::AppState;
@@ -80,15 +78,13 @@ impl From<&GameCredentials> for GameCredentialsDto {
 /// The webview's own clipboard API requires the document to have focus, which
 /// it does not right after auto-input brings the game window forward — the very
 /// moment the code most needs copying.
-#[tauri::command]
 pub fn copy_to_clipboard(text: String) -> bool {
     crate::utils::clipboard::set_text(&text)
 }
 
-#[tauri::command]
 pub async fn get_game_accounts(
     session_id: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<Vec<GameAccountDto>, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
 
@@ -128,11 +124,10 @@ pub async fn get_game_accounts(
 /// The account list no longer eagerly fetches create time (one request per
 /// account per refresh trips beanfun rate limits), so this resolves it lazily
 /// for just the account whose details are being viewed. Returns "" if unknown.
-#[tauri::command]
 pub async fn get_account_create_time(
     session_id: String,
     account_id: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<String, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
     let region = {
@@ -163,11 +158,10 @@ pub async fn get_account_create_time(
 /// Fetches fresh credentials from the Beanfun platform. On failure the
 /// error message is specific enough for the user to understand what went
 /// wrong and know they can retry.
-#[tauri::command]
 pub async fn get_game_credentials(
     session_id: String,
     account_id: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<GameCredentialsDto, ErrorDto> {
     auth::validate_input("account_id", &account_id).map_err(to_dto)?;
 
@@ -202,10 +196,9 @@ pub async fn get_game_credentials(
 /// Re-fetch the game account list from the Beanfun platform (Req 2.4).
 ///
 /// Replaces the cached list in the session's `game_accounts`.
-#[tauri::command]
 pub async fn refresh_accounts(
     session_id: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<Vec<GameAccountDto>, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
 
@@ -251,10 +244,9 @@ pub async fn refresh_accounts(
 ///
 /// Requires an active session. Non-blocking: skips if another operation
 /// is in progress.
-#[tauri::command]
 pub async fn ping_session(
     session_id: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<bool, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
 
@@ -280,10 +272,9 @@ pub async fn ping_session(
 ///
 /// Requires an active session. Delegates to
 /// [`beanfun_service::get_remain_point`].
-#[tauri::command]
 pub async fn get_remain_point(
     session_id: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<i32, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
 
@@ -309,11 +300,10 @@ pub async fn get_remain_point(
 /// 2. Attempts to find the MapleStory window and auto-input the credentials.
 /// 3. Returns `true` if auto-paste succeeded, `false` if the window was not
 ///    found (the OTP is copied to the clipboard by the frontend in that case).
-#[tauri::command]
 pub async fn auto_paste_otp(
     session_id: String,
     account_id: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<bool, ErrorDto> {
     auth::validate_input("account_id", &account_id).map_err(to_dto)?;
 
@@ -365,12 +355,11 @@ pub async fn auto_paste_otp(
 ///
 /// Delegates to [`beanfun_service::change_display_name`] which POSTs to
 /// `gamezone.ashx` with `ChangeServiceAccountDisplayName`.
-#[tauri::command]
 pub async fn change_account_display_name(
     session_id: String,
     account_id: String,
     new_name: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<bool, ErrorDto> {
     auth::validate_input("account_id", &account_id).map_err(to_dto)?;
     auth::validate_input("new_name", &new_name).map_err(to_dto)?;
@@ -419,11 +408,10 @@ pub struct AddServiceAccountDto {
 /// Delegates to [`beanfun_service::add_service_account`]. On success the
 /// session's account list is re-fetched so the new account shows up without a
 /// second round trip from the UI.
-#[tauri::command]
 pub async fn add_service_account(
     session_id: String,
     display_name: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<AddServiceAccountDto, ErrorDto> {
     auth::validate_input("display_name", &display_name).map_err(to_dto)?;
 
@@ -483,10 +471,9 @@ pub struct AccountLimitDto {
 ///
 /// No network call — the notice comes from the same page as the list, so
 /// it is exactly as fresh as the accounts the UI is showing.
-#[tauri::command]
 pub async fn get_account_limit(
     session_id: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<AccountLimitDto, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
     {
@@ -503,10 +490,9 @@ pub async fn get_account_limit(
 }
 
 /// Fetch the terms of service shown in the "add account" dialog (plain text).
-#[tauri::command]
 pub async fn get_service_contract(
     session_id: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<String, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
     let _bf_lock = ss.bf_client_lock.lock().await;
@@ -528,11 +514,10 @@ pub async fn get_service_contract(
 /// Save a local display name override (persisted to display_overrides.json).
 ///
 /// Used when the user renames an account locally (HK region, or TW without sync).
-#[tauri::command]
 pub async fn set_display_override(
     account_id: String,
     display_name: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(), ErrorDto> {
     let mut overrides = state.display_overrides.write().await;
     if display_name.is_empty() {
@@ -553,10 +538,9 @@ pub async fn set_display_override(
 }
 
 /// Save custom account sort order (persisted to display_overrides).
-#[tauri::command]
 pub async fn set_account_order(
     order: Vec<String>,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<(), ErrorDto> {
     let mut overrides = state.display_overrides.write().await;
     overrides.order = order;
@@ -574,10 +558,9 @@ pub async fn set_account_order(
 ///
 /// Delegates to [`beanfun_service::get_email`]. Returns an empty string
 /// for HK region (not supported by the platform).
-#[tauri::command]
 pub async fn get_auth_email(
     session_id: String,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<String, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
 
