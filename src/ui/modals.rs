@@ -184,12 +184,15 @@ impl MapleLinkApp {
     }
 
     // -----------------------------------------------------------------------
-    // 1. Announcement Modal
+    // 1. Announcement Modal (`AnnouncementModal.tsx` + `AnnouncementBody.tsx`)
     // -----------------------------------------------------------------------
     fn render_announcement_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
-        let locked = self.announcement_forced && self.announcement_countdown > 0;
-        let btn_label = if locked {
+        let forced = self.announcement_forced;
+        let locked = forced && self.announcement_countdown > 0;
+        let btn_label = if !forced {
+            t(lang, "announcement.close")
+        } else if locked {
             tf(
                 lang,
                 "announcement.reading",
@@ -199,87 +202,202 @@ impl MapleLinkApp {
             t(lang, "announcement.dismiss")
         };
 
-        modal_backdrop("modal-announcement").child(
-            Self::modal_card(p, 480.0)
+        let release_link = |id: &'static str, name: &'static str, url: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.82))
+                .on_click(move |_, _, _| {
+                    let _ = sys_cmd::open_external(url);
+                })
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(p.accent)
-                                .child(t(lang, "announcement.download_source.title")),
-                        )
-                        .when(!locked, |d| {
-                            d.child(
-                                div()
-                                    .id("ann-x")
-                                    .cursor_pointer()
-                                    .text_color(p.text_dim)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_announcement_modal(window, cx);
-                                    }))
-                                    .child("✕"),
-                            )
-                        }),
+                        .text_size(px(11.0))
+                        .text_color(p.text_faint)
+                        .child(name),
                 )
                 .child(
                     div()
-                        .id("ann-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
                         .text_size(px(12.0))
-                        .text_color(p.text)
-                        .child(t(lang, "announcement.download_source.intro"))
-                        .child(t(lang, "announcement.download_source.rule"))
-                        .child(t(lang, "announcement.download_source.tell"))
-                        .child(t(lang, "announcement.download_source.act"))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .mt(px(4.0))
-                                .child(
-                                    secondary_btn("ann-site", "maplelink.app", p).on_click(
-                                        cx.listener(|_, _, _, _| {
-                                            let _ = sys_cmd::open_external("https://maplelink.app");
-                                        }),
-                                    ),
-                                )
-                                .child(
-                                    secondary_btn("ann-gh", "GitHub", p).on_click(cx.listener(
-                                        |_, _, _, _| {
-                                            let _ = sys_cmd::open_external(
-                                                "https://github.com/st40404/maplelink",
-                                            );
-                                        },
-                                    )),
-                                ),
-                        ),
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.accent)
+                        .child(url),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .child(
-                            primary_btn("ann-confirm", btn_label, p, locked).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    if !locked {
-                                        this.close_announcement_modal(window, cx);
-                                    }
-                                }),
+        };
+
+        modal_backdrop("modal-announcement")
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    if !locked {
+                        if forced {
+                            this.close_announcement_modal(window, cx);
+                        } else {
+                            this.announcement_open = false;
+                            this.sync_window_size(window);
+                            cx.notify();
+                        }
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(540.0))
+                    .max_h(px(560.0))
+                    .rounded(px(16.0))
+                    .bg(p.tb_card)
+                    .border_1()
+                    .border_color(p.tb_border)
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Header
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(10.0))
+                            .px(px(24.0))
+                            .py(px(16.0))
+                            .border_b_1()
+                            .border_color(p.tb_border)
+                            .child(
+                                crate::ui::icons::icon("megaphone", 16.0).text_color(p.accent),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(15.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(p.text)
+                                    .child(t(lang, "announcement.download_source.title")),
+                            )
+                            .when(!locked, |d| {
+                                d.child(
+                                    div()
+                                        .id("ann-x")
+                                        .p(px(4.0))
+                                        .rounded(px(4.0))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.surface_hover))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if forced {
+                                                this.close_announcement_modal(window, cx);
+                                            } else {
+                                                this.announcement_open = false;
+                                                this.sync_window_size(window);
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(
+                                            crate::ui::icons::icon("close", 12.0)
+                                                .text_color(p.text_faint),
+                                        ),
+                                )
+                            }),
+                    )
+                    // Scrollable body (`AnnouncementBody.tsx`)
+                    .child(
+                        div()
+                            .id("ann-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.0))
+                            .px(px(24.0))
+                            .py(px(18.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(p.text)
+                                    .child(t(lang, "announcement.download_source.intro")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.0))
+                                    .px(px(16.0))
+                                    .py(px(12.0))
+                                    .rounded(px(12.0))
+                                    .bg(p.surface)
+                                    .border_1()
+                                    .border_color(p.tb_border)
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(p.text)
+                                            .child(t(lang, "announcement.download_source.rule")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(8.0))
+                                            .child(release_link(
+                                                "ann-rel-ml",
+                                                "MapleLink",
+                                                "https://github.com/lshw54/maplelink/releases",
+                                            ))
+                                            .child(release_link(
+                                                "ann-rel-bf",
+                                                "Beanfun",
+                                                "https://github.com/pungin/Beanfun/releases",
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(p.text_dim)
+                                    .child(t(lang, "announcement.download_source.tell")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child(t(lang, "announcement.download_source.act")),
                             ),
-                        ),
-                ),
-        )
+                    )
+                    // Full-width Action Footer (`AnnouncementModal.tsx`)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(24.0))
+                            .py(px(14.0))
+                            .border_t_1()
+                            .border_color(p.tb_border)
+                            .child(
+                                primary_btn("ann-confirm", btn_label, p, locked)
+                                    .w_full()
+                                    .h(px(38.0))
+                                    .text_size(px(13.0))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if !locked {
+                                            if forced {
+                                                this.close_announcement_modal(window, cx);
+                                            } else {
+                                                this.announcement_open = false;
+                                                this.sync_window_size(window);
+                                                cx.notify();
+                                            }
+                                        }
+                                    })),
+                            ),
+                    ),
+            )
     }
 
     fn close_announcement_modal(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
@@ -1471,43 +1589,249 @@ impl MapleLinkApp {
         let lang = &self.config.language;
         let detail = self.account_detail_modal.as_ref().unwrap();
         let acc = &detail.account;
+        let is_normal = acc.status == "normal";
+        let status_text = if is_normal {
+            t(lang, "launcher.context.detail_normal")
+        } else {
+            t(lang, "launcher.context.detail_banned")
+        };
+        let initial = acc
+            .display_name
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string();
 
-        modal_backdrop("modal-acct-detail").child(
-            Self::modal_card(p, 330.0)
+        // Parse creation date (prefer fetched create_time, fallback to account.created_at)
+        let raw_date = detail
+            .create_time
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(acc.created_at.as_str())
+            .trim();
+        let parsed_date = parse_account_date(raw_date);
+        let fmt_date = parsed_date
+            .map(|d| d.format("%Y-%m-%d").to_string())
+            .unwrap_or_else(|| "—".to_string());
+        let days_opt: Option<i64> = parsed_date.map(|d| {
+            let today = chrono::Local::now().date_naive();
+            (today - d).num_days().max(0)
+        });
+        let loading_date = detail.create_time.is_none() && acc.created_at.is_empty();
+
+        let stat_cell = |label: String, value: String, loading: bool, border_r: bool| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .px(px(10.0))
+                .py(px(10.0))
+                .when(border_r, |d| d.border_r_1().border_color(p.tb_border))
                 .child(
                     div()
-                        .text_size(px(14.0))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(p.accent)
-                        .child(acc.display_name.clone()),
+                        .text_size(px(10.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.text_faint)
+                        .child(label),
                 )
-                .child(
+                .child(if loading {
+                    crate::ui::anim::spinner("adet-date-spin", 12.0, p.accent)
+                } else {
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .font_family("Consolas")
                         .text_size(px(12.0))
-                        .child(format!("ID: {}", acc.id))
-                        .child(format!("{}: {}", t(lang, "launcher.context.detail_sn"), acc.sn))
-                        .child(format!("{}: {}", t(lang, "launcher.context.detail_tag"), acc.status))
-                        .when_some(detail.create_time.clone(), |d, ct| {
-                            d.child(format!("{}: {ct}", t(lang, "launcher.context.detail_created")))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .child(
-                            primary_btn("adet-ok", t(lang, "common.close"), p, false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.account_detail_modal = None;
-                                    cx.notify();
-                                }),
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.text)
+                        .child(if value.is_empty() {
+                            "—".to_string()
+                        } else {
+                            value
+                        })
+                        .into_any_element()
+                })
+        };
+
+        // Match original `AccountDetailView` in `AccountContextMenu.tsx`
+        modal_backdrop("modal-acct-detail")
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.account_detail_modal = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                Self::modal_card(p, 380.0)
+                    .gap(px(14.0))
+                    // Modal title + close X
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(p.text)
+                                    .child(t(lang, "launcher.context.detail")),
+                            )
+                            .child(
+                                div()
+                                    .id("adet-x")
+                                    .p(px(4.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.surface_hover))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.account_detail_modal = None;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        crate::ui::icons::icon("close", 12.0)
+                                            .text_color(p.text_faint),
+                                    ),
                             ),
-                        ),
-                ),
-        )
+                    )
+                    // Hero row: 44x44 gradient avatar + display name + id + status pill
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(44.0))
+                                    .h(px(44.0))
+                                    .rounded(px(12.0))
+                                    .bg(p.accent_gradient())
+                                    .shadow(p.accent_shadow(12.0, 3.0))
+                                    .text_size(px(18.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(p.on_accent)
+                                    .child(initial),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_size(px(15.0))
+                                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                            .text_color(p.text)
+                                            .child(if acc.display_name.is_empty() {
+                                                "--".to_string()
+                                            } else {
+                                                acc.display_name.clone()
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .font_family("Consolas")
+                                            .text_size(px(11.5))
+                                            .text_color(p.text_faint)
+                                            .child(acc.id.clone()),
+                                    ),
+                            )
+                            .child(crate::ui::widgets::pill_badge(
+                                status_text,
+                                if is_normal {
+                                    gpui::rgba(0x4ade801a).into()
+                                } else {
+                                    gpui::rgba(0xef44441a).into()
+                                },
+                                if is_normal {
+                                    gpui::rgb(0x4ade80).into()
+                                } else {
+                                    gpui::rgb(0xf87171).into()
+                                },
+                            )),
+                    )
+                    // 3-column hairline stats grid (SN, Tag, Created)
+                    .child(
+                        div()
+                            .flex()
+                            .w_full()
+                            .rounded(px(10.0))
+                            .bg(p.bg)
+                            .border_1()
+                            .border_color(p.tb_border)
+                            .overflow_hidden()
+                            .child(stat_cell(
+                                t(lang, "launcher.context.detail_sn"),
+                                acc.sn.clone(),
+                                false,
+                                true,
+                            ))
+                            .child(stat_cell(
+                                t(lang, "launcher.context.detail_tag"),
+                                format!("#{}", acc.sn),
+                                false,
+                                true,
+                            ))
+                            .child(stat_cell(
+                                t(lang, "launcher.context.detail_created"),
+                                fmt_date.clone(),
+                                loading_date,
+                                false,
+                            )),
+                    )
+                    // Days counter hero (matching `AccountDetailView` big 52px accent counter)
+                    .when_some(days_opt, |d, days| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(2.0))
+                                .py(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(48.0))
+                                        .line_height(px(52.0))
+                                        .font_weight(gpui::FontWeight::BLACK)
+                                        .text_color(p.accent)
+                                        .child(days.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(p.text_dim)
+                                        .child(t(lang, "launcher.context.detail_days")),
+                                )
+                                .child(
+                                    div()
+                                        .mt(px(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .font_family("Consolas")
+                                        .text_size(px(11.5))
+                                        .text_color(p.text_faint)
+                                        .child("since")
+                                        .child(div().text_color(p.accent).child(fmt_date)),
+                                ),
+                        )
+                    }),
+            )
     }
 
     fn render_auth_email_modal(
@@ -1959,4 +2283,19 @@ impl MapleLinkApp {
                 ),
         )
     }
+}
+
+/// Parse creation date strings returned by Beanfun (`YYYY-MM-DD HH:MM:SS`,
+/// `YYYY/MM/DD ...`, or ISO-8601) into a calendar `NaiveDate`.
+fn parse_account_date(raw: &str) -> Option<chrono::NaiveDate> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let date_part = trimmed
+        .split(['T', ' '])
+        .next()
+        .unwrap_or(trimmed)
+        .replace('/', "-");
+    chrono::NaiveDate::parse_from_str(&date_part, "%Y-%m-%d").ok()
 }
