@@ -106,11 +106,17 @@ mod win {
         WebMessageReceivedEventHandler,
     };
     use windows_core::{Interface, HSTRING, PCWSTR, PWSTR};
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::GetStockObject;
-    use windows_sys::Win32::Graphics::Gdi::BLACK_BRUSH;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, GetStockObject, MonitorFromPoint, MonitorFromWindow, BLACK_BRUSH,
+        MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    };
     use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::{
+        AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow,
+        MDT_EFFECTIVE_DPI,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WM_APP_DISPATCH: u32 = WM_APP + 1;
@@ -142,6 +148,83 @@ mod win {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect()
+    }
+
+    /// Convert logical CSS inner `(logical_w, logical_h)` into a DPI-scaled,
+    /// chrome-adjusted, work-area-clamped & centered physical Win32 window rect
+    /// `(x, y, outer_w, outer_h)` on the target monitor.
+    unsafe fn compute_window_rect(
+        hwnd: HWND,
+        style: WINDOW_STYLE,
+        logical_w: i32,
+        logical_h: i32,
+    ) -> (i32, i32, i32, i32) {
+        let hmon = if !hwnd.is_null() {
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY)
+        } else {
+            let mut pt = POINT { x: 0, y: 0 };
+            let _ = GetCursorPos(&mut pt);
+            MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY)
+        };
+
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let (work_left, work_top, work_w, work_h) = if GetMonitorInfoW(hmon, &mut mi) != 0 {
+            (
+                mi.rcWork.left,
+                mi.rcWork.top,
+                (mi.rcWork.right - mi.rcWork.left).max(640),
+                (mi.rcWork.bottom - mi.rcWork.top).max(480),
+            )
+        } else {
+            (
+                0,
+                0,
+                GetSystemMetrics(SM_CXSCREEN).max(640),
+                GetSystemMetrics(SM_CYSCREEN).max(480),
+            )
+        };
+
+        let mut dpi: u32 = 0;
+        if !hwnd.is_null() {
+            dpi = GetDpiForWindow(hwnd);
+        }
+        if dpi == 0 {
+            let mut dpi_x: u32 = 0;
+            let mut dpi_y: u32 = 0;
+            if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0 && dpi_x >= 96
+            {
+                dpi = dpi_x;
+            }
+        }
+        if dpi == 0 {
+            dpi = GetDpiForSystem();
+        }
+        if dpi < 96 {
+            dpi = 96;
+        }
+
+        let scale = dpi as f64 / 96.0;
+        let client_w = ((logical_w.max(320) as f64) * scale).round() as i32;
+        let client_h = ((logical_h.max(240) as f64) * scale).round() as i32;
+
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: client_w,
+            bottom: client_h,
+        };
+        if AdjustWindowRectExForDpi(&mut rc, style, 0, 0, dpi) == 0 {
+            AdjustWindowRectEx(&mut rc, style, 0, 0);
+        }
+        let max_w = (work_w as f64 * 0.94).round() as i32;
+        let max_h = (work_h as f64 * 0.94).round() as i32;
+        let outer_w = (rc.right - rc.left).min(max_w).max(360);
+        let outer_h = (rc.bottom - rc.top).min(max_h).max(280);
+
+        let x = work_left + ((work_w - outer_w) / 2).max(0);
+        let y = work_top + ((work_h - outer_h) / 2).max(0);
+        (x, y, outer_w, outer_h)
     }
 
     unsafe fn take_pwstr(raw: PWSTR) -> String {
@@ -285,6 +368,21 @@ mod win {
                 }
                 return 0;
             }
+            WM_DPICHANGED => {
+                if lparam != 0 {
+                    let suggested = &*(lparam as *const RECT);
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                return 0;
+            }
             WM_DESTROY => {
                 let key = hwnd as usize;
                 let label = HWND_TO_LABEL.with(|m| m.borrow_mut().remove(&key));
@@ -329,10 +427,8 @@ mod win {
                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
             };
 
-            let screen_w = GetSystemMetrics(SM_CXSCREEN);
-            let screen_h = GetSystemMetrics(SM_CYSCREEN);
-            let x = ((screen_w - opts.width) / 2).max(0);
-            let y = ((screen_h - opts.height) / 2).max(0);
+            let (x, y, outer_w, outer_h) =
+                compute_window_rect(std::ptr::null_mut(), style, opts.width, opts.height);
 
             let hwnd = CreateWindowExW(
                 0,
@@ -341,8 +437,8 @@ mod win {
                 style,
                 x,
                 y,
-                opts.width,
-                opts.height,
+                outer_w,
+                outer_h,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 hinstance,
@@ -748,15 +844,21 @@ mod win {
         post_to_sta(move || unsafe {
             WINDOWS.with(|w| {
                 if let Some(entry) = w.borrow().get(&label_owned) {
+                    let style = GetWindowLongW(entry.hwnd, GWL_STYLE) as WINDOW_STYLE;
+                    let (x, y, outer_w, outer_h) =
+                        compute_window_rect(entry.hwnd, style, width, height);
                     SetWindowPos(
                         entry.hwnd,
                         std::ptr::null_mut(),
-                        0,
-                        0,
-                        width,
-                        height,
-                        SWP_NOMOVE | SWP_NOZORDER,
+                        x,
+                        y,
+                        outer_w,
+                        outer_h,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
                     );
+                    let mut rect: RECT = std::mem::zeroed();
+                    GetClientRect(entry.hwnd, &mut rect);
+                    let _ = entry.controller.SetBounds(std::mem::transmute(rect));
                 }
             });
         });
