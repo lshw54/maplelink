@@ -104,7 +104,7 @@ pub(crate) fn worker() {
 }
 
 pub(super) async fn download(
-    app: tauri::AppHandle,
+    rt: Arc<crate::runtime::AppRuntime>,
     dir: String,
     m: Arc<ClientManifest>,
     paths: Vec<String>,
@@ -119,11 +119,11 @@ pub(super) async fn download(
         preload,
         data: WireManifest::pack(&m),
     };
-    run(app, job, cancel).await.map_err(|e| e.to_string())?
+    run(rt, job, cancel).await.map_err(|e| e.to_string())?
 }
 
 async fn run(
-    app: tauri::AppHandle,
+    rt: Arc<crate::runtime::AppRuntime>,
     job: Job,
     cancel: Cancel,
 ) -> io::Result<Result<DownloadReport, String>> {
@@ -141,8 +141,8 @@ async fn run(
         line=lines.next_line()=>{
         let Some(line)=line? else{break};
         match serde_json::from_str::<Event>(&line)?{
-        Event::File(e)=>{let _=app.emit(DOWNLOAD_FILE_EVENT,e);},
-        Event::Progress(p)=>{let _=app.emit(DOWNLOAD_PROGRESS_EVENT,p);},
+        Event::File(e)=>{rt.emit(crate::runtime::AppEvent::ClientDownloadFile(e));},
+        Event::Progress(p)=>{rt.emit(crate::runtime::AppEvent::ClientDownloadProgress(p));},
         Event::Finished(r)=>{result=Some(r);break},
         }
         },
@@ -211,16 +211,16 @@ enum ManifestEvent {
 }
 
 pub(super) async fn manifest(
-    app: &tauri::AppHandle,
+    rt: &crate::runtime::AppRuntime,
     dir: PathBuf,
 ) -> Result<ClientManifest, String> {
-    fetch(app, dir)
+    fetch(rt, dir)
         .await
         .map_err(|e| format!("VPN manifest: {e}"))?
         .unpack()
 }
 
-async fn fetch(app: &tauri::AppHandle, dir: PathBuf) -> io::Result<WireManifest> {
+async fn fetch(rt: &crate::runtime::AppRuntime, dir: PathBuf) -> io::Result<WireManifest> {
     let (_work, mut child) = spawn().await?;
     let mut input = child.stdin.take().unwrap();
     let mut data = serde_json::to_vec(&dir)?;
@@ -231,7 +231,7 @@ async fn fetch(app: &tauri::AppHandle, dir: PathBuf) -> io::Result<WireManifest>
     while let Some(line) = lines.next_line().await? {
         match serde_json::from_str::<ManifestEvent>(&line)? {
             ManifestEvent::Attempt(attempt) => {
-                let _ = app.emit(MANIFEST_ATTEMPT_EVENT, attempt);
+                rt.emit(crate::runtime::AppEvent::ClientManifestAttempt(attempt));
             }
             ManifestEvent::Result(result) => {
                 child.wait().await?;
