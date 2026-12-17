@@ -28,6 +28,22 @@ pub async fn set_config(key: String, value: String, rt: &AppRuntime) -> Result<(
             .map_err(to_dto)?;
     }
 
+    // Keep the unified MapleStory.exe VPN/accelerator mode synced between
+    // Settings ("webviewViaProxy") and Client Manager ("client.gaming_vpn").
+    if matches!(key.as_str(), "webviewViaProxy" | "webview_via_proxy") {
+        let enabled = rt.state.config.read().await.webview_via_proxy;
+        let _ = crate::services::prefs::set(
+            &rt.dirs.data_dir,
+            "client.gaming_vpn",
+            if enabled { "1" } else { "0" },
+        );
+        if enabled {
+            let _ = crate::services::local_proxy::start().await;
+        } else {
+            crate::services::local_proxy::stop().await;
+        }
+    }
+
     rt.emit(AppEvent::ConfigChanged(key.clone()));
     tracing::info!("config updated: {key} = {value}");
     Ok(())
