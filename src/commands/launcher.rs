@@ -87,7 +87,11 @@ pub async fn launch_game(
 
     let use_lr = !system_is_zhtw;
 
-    let pid = if use_lr {
+    // Never leave a second unsigned `MapleStory.exe --vpn-proxy` helper running
+    // while launching the real game client + Nexon Game Security (BlackCipher).
+    crate::services::local_proxy::suspend_helper_for_game().await;
+
+    let spawn_result = if use_lr {
         game_launch_service::launch_with_lr(
             rt.dirs.data_dir.clone(),
             config.lr_fallback_dir.clone(),
@@ -97,7 +101,7 @@ pub async fn launch_game(
             &credentials,
         )
         .await
-        .map_err(to_dto)?
+        .map_err(to_dto)
     } else {
         tracing::info!("system locale is Traditional Chinese, launching directly");
         // When not in traditional mode and credentials are available,
@@ -122,7 +126,14 @@ pub async fn launch_game(
         };
         process_service::spawn_process(&launch_cmd.executable, &launch_cmd.working_dir, &args)
             .await
-            .map_err(to_dto)?
+            .map_err(to_dto)
+    };
+    let pid = match spawn_result {
+        Ok(pid) => pid,
+        Err(e) => {
+            crate::services::local_proxy::resume_helper_after_game().await;
+            return Err(e);
+        }
     };
 
     // 8. Record initial PID in active processes.
@@ -194,6 +205,7 @@ pub async fn launch_game(
                             // 10 seconds of no MapleStory — it's really gone
                             ss_clone.active_processes.write().await.remove(&old_pid);
                             tracing::info!(pid = old_pid, "MapleStory.exe exited");
+                            crate::services::local_proxy::resume_helper_after_game().await;
                             return;
                         }
                     }
@@ -203,6 +215,7 @@ pub async fn launch_game(
                         if consecutive_missing >= 30 {
                             // 60 seconds and never found — give up
                             tracing::warn!("MapleStory.exe never appeared after launch");
+                            crate::services::local_proxy::resume_helper_after_game().await;
                             return;
                         }
                     }
@@ -279,7 +292,11 @@ pub async fn launch_game_direct(
     let system_is_zhtw = lr_service::is_system_locale_chinese_traditional();
     let use_lr = !system_is_zhtw;
 
-    let pid = if use_lr {
+    // Never leave a second unsigned `MapleStory.exe --vpn-proxy` helper running
+    // while launching the real game client + Nexon Game Security (BlackCipher).
+    crate::services::local_proxy::suspend_helper_for_game().await;
+
+    let spawn_result = if use_lr {
         game_launch_service::launch_with_lr(
             rt.dirs.data_dir.clone(),
             config.lr_fallback_dir.clone(),
@@ -289,11 +306,18 @@ pub async fn launch_game_direct(
             &dummy_creds,
         )
         .await
-        .map_err(to_dto)?
+        .map_err(to_dto)
     } else {
         process_service::spawn_process(&launch_cmd.executable, &launch_cmd.working_dir, &[])
             .await
-            .map_err(to_dto)?
+            .map_err(to_dto)
+    };
+    let pid = match spawn_result {
+        Ok(pid) => pid,
+        Err(e) => {
+            crate::services::local_proxy::resume_helper_after_game().await;
+            return Err(e);
+        }
     };
 
     // Create a temporary session for PID tracking
@@ -305,22 +329,13 @@ pub async fn launch_game_direct(
             .insert(pid, "__direct__".to_string());
     }
 
-    // Background monitor: track the real MapleStory.exe PID
+    // Background monitor: track the real MapleStory.exe PID immediately
+    // (rslocalehook injects directly into MapleStory.exe without LRProc.exe).
     {
         let ss_clone = ss.clone();
-        let lr_pid = if use_lr { pid } else { 0 };
+        let initial_pid = (pid > 0).then_some(pid);
         rt.spawn(async move {
-            if lr_pid > 0 {
-                for _ in 0..100 {
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    if !process_service::is_process_running(lr_pid) {
-                        break;
-                    }
-                }
-                ss_clone.active_processes.write().await.remove(&lr_pid);
-            }
-
-            let mut current_pid: Option<u32> = None;
+            let mut current_pid: Option<u32> = initial_pid;
             let mut consecutive_missing = 0u32;
 
             for _ in 0..300 {
@@ -357,6 +372,7 @@ pub async fn launch_game_direct(
                         if consecutive_missing >= 5 {
                             ss_clone.active_processes.write().await.remove(&old_pid);
                             tracing::info!(pid = old_pid, "MapleStory.exe exited (direct)");
+                            crate::services::local_proxy::resume_helper_after_game().await;
                             return;
                         }
                     }
@@ -364,6 +380,7 @@ pub async fn launch_game_direct(
                         consecutive_missing += 1;
                         if consecutive_missing >= 30 {
                             tracing::warn!("MapleStory.exe never appeared after direct launch");
+                            crate::services::local_proxy::resume_helper_after_game().await;
                             return;
                         }
                     }
