@@ -592,15 +592,20 @@ impl MapleLinkApp {
     }
 
     // -----------------------------------------------------------------------
-    // 4. Update Dialog
+    // 4. Update Dialog (`UpdateDialog.tsx`)
     // -----------------------------------------------------------------------
     fn render_update_dialog(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
         let info = self.update.available.as_ref().unwrap();
         let ver = info.version.clone();
+        let is_prerelease = info.is_prerelease;
         let notes = info.changelog.clone();
         let url = info.download_url.clone();
-        let downloading = self.update.status == UpdateStatus::Downloading;
+        let probing = self.update.status == UpdateStatus::Probing;
+        let in_progress = matches!(
+            self.update.status,
+            UpdateStatus::Probing | UpdateStatus::Downloading
+        );
         let done = self.update.status == UpdateStatus::Done;
         let pct = if self.update.total > 0 {
             ((self.update.downloaded as f64 / self.update.total as f64) * 100.0).min(100.0)
@@ -608,191 +613,359 @@ impl MapleLinkApp {
             0.0
         };
 
-        modal_backdrop("modal-update").child(
-            Self::modal_card(p, 400.0)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(p.accent)
-                                .child(format!("{} v{ver}", t(lang, "update.title"))),
-                        )
-                        .child(
-                            div()
-                                .id("upd-x")
-                                .cursor_pointer()
-                                .text_color(p.text_dim)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.update.dialog_open = false;
-                                    this.sync_window_size(window);
-                                    cx.notify();
-                                }))
-                                .child("×"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("upd-notes")
-                        .max_h(px(200.0))
-                        .overflow_y_scroll()
-                        .p(px(8.0))
-                        .rounded(px(6.0))
-                        .bg(p.bg)
-                        .border_1()
-                        .border_color(p.border)
-                        .text_size(px(11.5))
-                        .text_color(p.text_dim)
-                        .child(if notes.is_empty() {
-                            t(lang, "update.new_version_available")
-                        } else {
-                            notes
-                        }),
-                )
-                .child(
-                    checkbox(
-                        "upd-proxy",
-                        t(lang, "update.use_mirror"),
-                        self.update.use_proxy,
-                        p,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.update.use_proxy = !this.update.use_proxy;
-                        cx.notify();
-                    })),
-                )
-                .when(downloading, |d| {
-                    d.child(
+        let fmt_bytes = |b: u64| -> String {
+            if b < 1024 {
+                format!("{b} B")
+            } else if b < 1024 * 1024 {
+                format!("{:.1} KB", b as f64 / 1024.0)
+            } else {
+                format!("{:.1} MB", b as f64 / (1024.0 * 1024.0))
+            }
+        };
+        let fmt_speed = |bps: u64| -> String {
+            if bps < 1024 {
+                format!("{bps} B/s")
+            } else if bps < 1024 * 1024 {
+                format!("{:.1} KB/s", bps as f64 / 1024.0)
+            } else {
+                format!("{:.1} MB/s", bps as f64 / (1024.0 * 1024.0))
+            }
+        };
+
+        modal_backdrop("modal-update")
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.update.dialog_open = false;
+                    this.sync_window_size(window);
+                    cx.notify();
+                }),
+            )
+            .child(
+                Self::modal_card(p, 400.0)
+                    .gap(px(14.0))
+                    // Modal title + close X
+                    .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(px(4.0))
+                            .items_center()
+                            .justify_between()
                             .child(
                                 div()
-                                    .w_full()
-                                    .h(px(6.0))
-                                    .rounded(px(99.0))
-                                    .bg(p.bg)
+                                    .text_size(px(14.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(p.text)
+                                    .child(t(lang, "update.title")),
+                            )
+                            .child(
+                                div()
+                                    .id("upd-x")
+                                    .p(px(4.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.surface_hover))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.update.dialog_open = false;
+                                        this.sync_window_size(window);
+                                        cx.notify();
+                                    }))
                                     .child(
-                                        div()
-                                            .h_full()
-                                            .w(gpui::relative((pct / 100.0) as f32))
-                                            .bg(p.accent),
+                                        crate::ui::icons::icon("close", 12.0)
+                                            .text_color(p.text_faint),
                                     ),
+                            ),
+                    )
+                    // Version Hero (`UpdateDialog.tsx`)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(40.0))
+                                    .h(px(40.0))
+                                    .rounded(px(10.0))
+                                    .bg(p.accent_gradient())
+                                    .shadow(p.accent_shadow(12.0, 2.0))
+                                    .text_size(px(18.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(p.on_accent)
+                                    .child("↑"),
                             )
                             .child(
                                 div()
                                     .flex()
-                                    .justify_between()
-                                    .text_size(px(10.5))
-                                    .text_color(p.text_dim)
-                                    .child(format!("{pct:.1}%"))
-                                    .child(format!("{} KB/s", self.update.speed / 1024)),
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .text_size(px(14.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child(format!("v{ver}"))
+                                            .when(is_prerelease, |d| {
+                                                d.child(crate::ui::widgets::pill_badge(
+                                                    "PRE".to_string(),
+                                                    p.accent_soft,
+                                                    p.accent,
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(p.text_dim)
+                                            .child(if done {
+                                                t(lang, "update.restart_required")
+                                            } else {
+                                                t(lang, "update.new_version_available")
+                                            }),
+                                    ),
                             ),
                     )
-                })
-                .when_some(self.update.error.clone(), |d, err| {
-                    d.child(
-                        div()
-                            .p(px(6.0))
-                            .rounded(px(6.0))
-                            .bg(p.danger_soft)
-                            .text_size(px(11.0))
-                            .text_color(p.danger)
-                            .child(err),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(6.0))
-                        .child(
-                            secondary_btn(
-                                "upd-later",
-                                if downloading {
-                                    t(lang, "update.background")
+                    // Changelog (hidden during download / done, matching `UpdateDialog.tsx`)
+                    .when(!done && !in_progress && !notes.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("upd-notes")
+                                .max_h(px(140.0))
+                                .overflow_y_scroll()
+                                .p(px(10.0))
+                                .rounded(px(8.0))
+                                .bg(p.surface)
+                                .border_1()
+                                .border_color(p.tb_border)
+                                .text_size(px(11.0))
+                                .text_color(p.text_dim)
+                                .child(notes),
+                        )
+                    })
+                    // Probing & Download progress (immediate visual feedback on click!)
+                    .when(in_progress, |d| {
+                        let waiting_first_byte = probing || self.update.downloaded == 0;
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.0))
+                                .child(if waiting_first_byte {
+                                    div()
+                                        .w_full()
+                                        .h(px(8.0))
+                                        .rounded(px(99.0))
+                                        .bg(p.surface)
+                                        .overflow_hidden()
+                                        .child(crate::ui::anim::shimmer_bar(
+                                            "upd-probe-shimmer",
+                                            368.0,
+                                            8.0,
+                                            p.surface,
+                                            p.accent,
+                                        ))
+                                        .into_any_element()
                                 } else {
-                                    t(lang, "update.skip")
-                                },
+                                    div()
+                                        .w_full()
+                                        .h(px(8.0))
+                                        .rounded(px(99.0))
+                                        .bg(p.surface)
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(gpui::relative((pct / 100.0) as f32))
+                                                .rounded(px(99.0))
+                                                .bg(p.accent_gradient()),
+                                        )
+                                        .into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .text_size(px(11.0))
+                                        .text_color(p.text_dim)
+                                        .child(if waiting_first_byte {
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .child(crate::ui::anim::spinner(
+                                                    "upd-probe-spin",
+                                                    12.0,
+                                                    p.accent,
+                                                ))
+                                                .child(t(lang, "update.probing_mirrors"))
+                                                .into_any_element()
+                                        } else {
+                                            let size_txt = if self.update.total > 0 {
+                                                format!(
+                                                    "{} / {} · {:.0}%",
+                                                    fmt_bytes(self.update.downloaded),
+                                                    fmt_bytes(self.update.total),
+                                                    pct
+                                                )
+                                            } else {
+                                                fmt_bytes(self.update.downloaded)
+                                            };
+                                            div()
+                                                .font_family("Consolas")
+                                                .child(size_txt)
+                                                .into_any_element()
+                                        })
+                                        .when(!waiting_first_byte, |row| {
+                                            row.child(
+                                                div()
+                                                    .font_family("Consolas")
+                                                    .child(fmt_speed(self.update.speed)),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(p.text_faint)
+                                        .child(format!(
+                                            "{}: {}",
+                                            t(lang, "update.method"),
+                                            if self.update.use_proxy {
+                                                t(lang, "update.method_proxy")
+                                            } else {
+                                                t(lang, "update.method_direct")
+                                            }
+                                        )),
+                                ),
+                        )
+                    })
+                    // Error banner
+                    .when_some(self.update.error.clone(), |d, err| {
+                        d.child(
+                            div()
+                                .p(px(8.0))
+                                .rounded(px(6.0))
+                                .bg(p.danger_soft)
+                                .text_size(px(11.0))
+                                .text_color(p.danger)
+                                .child(err),
+                        )
+                    })
+                    // Mirror checkbox (before download starts)
+                    .when(!in_progress && !done, |d| {
+                        d.child(
+                            checkbox(
+                                "upd-proxy",
+                                t(lang, "update.use_mirror"),
+                                self.update.use_proxy,
                                 p,
                             )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.update.dialog_open = false;
-                                this.sync_window_size(window);
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.update.use_proxy = !this.update.use_proxy;
                                 cx.notify();
                             })),
                         )
-                        .when(done, |d| {
-                            d.child(
-                                primary_btn("upd-restart", t(lang, "update.restart"), p, false)
-                                    .on_click(cx.listener(|this, _, _, _| {
-                                        let rt = this.rt.clone();
-                                        rt.spawn(async move {
-                                            let _ = upd_cmd::restart_app().await;
-                                        });
-                                    })),
-                            )
-                        })
-                        .when(!done, |d| {
-                            d.child(
-                                primary_btn(
-                                    "upd-download",
-                                    if downloading {
-                                        t(lang, "client.downloading")
+                    })
+                    // Actions (`UpdateDialog.tsx`)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                secondary_btn(
+                                    "upd-later",
+                                    if done {
+                                        t(lang, "update.restart_later")
+                                    } else if in_progress {
+                                        t(lang, "update.background")
                                     } else {
-                                        t(lang, "update.download")
+                                        t(lang, "update.skip")
                                     },
                                     p,
-                                    downloading,
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.update.status == UpdateStatus::Downloading {
-                                        return;
-                                    }
-                                    this.update.status = UpdateStatus::Downloading;
-                                    this.update.downloaded = 0;
-                                    this.update.total = 0;
-                                    this.update.error = None;
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.update.dialog_open = false;
+                                    this.sync_window_size(window);
                                     cx.notify();
-
-                                    let rt = this.rt.clone();
-                                    let u = url.clone();
-                                    let proxy = this.update.use_proxy;
-                                    cx.spawn(async move |this, cx| {
-                                        let rt2 = rt.clone();
-                                        let res = rt
-                                            .spawn(async move {
-                                                upd_cmd::apply_update(rt2, u, Some(proxy)).await
-                                            })
-                                            .await;
-                                        let _ = this.update(cx, |app, cx| match res {
-                                            Ok(Ok(_)) => {
-                                                app.update.status = UpdateStatus::Done;
-                                                cx.notify();
-                                            }
-                                            Ok(Err(e)) => {
-                                                app.update.status = UpdateStatus::Error;
-                                                app.update.error = Some(e.message);
-                                                cx.notify();
-                                            }
-                                            Err(_) => {
-                                                app.update.status = UpdateStatus::Error;
-                                                app.update.error = Some("Task panicked".into());
-                                                cx.notify();
-                                            }
-                                        });
-                                    })
-                                    .detach();
                                 })),
                             )
-                        }),
-                ),
-        )
+                            .when(done, |d| {
+                                d.child(
+                                    primary_btn("upd-restart", t(lang, "update.restart"), p, false)
+                                        .on_click(cx.listener(|this, _, _, _| {
+                                            let rt = this.rt.clone();
+                                            rt.spawn(async move {
+                                                let _ = upd_cmd::restart_app().await;
+                                            });
+                                        })),
+                                )
+                            })
+                            .when(!done && !in_progress, |d| {
+                                let disabled = url.is_empty();
+                                d.child(
+                                    primary_btn(
+                                        "upd-download",
+                                        t(lang, "update.download"),
+                                        p,
+                                        disabled,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if url.is_empty()
+                                            || matches!(
+                                                this.update.status,
+                                                UpdateStatus::Probing | UpdateStatus::Downloading
+                                            )
+                                        {
+                                            return;
+                                        }
+                                        this.update.status = UpdateStatus::Probing;
+                                        this.update.downloaded = 0;
+                                        this.update.total = 0;
+                                        this.update.speed = 0;
+                                        this.update.error = None;
+                                        cx.notify();
+
+                                        let rt = this.rt.clone();
+                                        let u = url.clone();
+                                        let proxy = this.update.use_proxy;
+                                        cx.spawn(async move |this, cx| {
+                                            let rt2 = rt.clone();
+                                            let res = rt
+                                                .spawn(async move {
+                                                    upd_cmd::apply_update(rt2, u, Some(proxy)).await
+                                                })
+                                                .await;
+                                            let _ = this.update(cx, |app, cx| match res {
+                                                Ok(Ok(_)) => {
+                                                    app.update.status = UpdateStatus::Done;
+                                                    cx.notify();
+                                                }
+                                                Ok(Err(e)) => {
+                                                    app.update.status = UpdateStatus::Error;
+                                                    app.update.error = Some(e.message);
+                                                    cx.notify();
+                                                }
+                                                Err(_) => {
+                                                    app.update.status = UpdateStatus::Error;
+                                                    app.update.error = Some("Task panicked".into());
+                                                    cx.notify();
+                                                }
+                                            });
+                                        })
+                                        .detach();
+                                    })),
+                                )
+                            }),
+                    ),
+            )
     }
 
     // -----------------------------------------------------------------------
