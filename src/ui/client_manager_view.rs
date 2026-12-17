@@ -169,6 +169,7 @@ pub struct ClientManagerView {
     dir: String,
     manifest: Option<ClientManifest>,
     manifest_mode: String,
+    manifest_menu_open: bool,
     manifest_loading: bool,
     manifest_error: Option<String>,
     manifest_attempt: Option<String>,
@@ -297,6 +298,7 @@ impl ClientManagerView {
             dir: String::new(),
             manifest: None,
             manifest_mode,
+            manifest_menu_open: false,
             manifest_loading: true,
             manifest_error: None,
             manifest_attempt: None,
@@ -1273,6 +1275,12 @@ impl Render for ClientManagerView {
             .font_family(crate::ui::theme::ui_font_family(lang))
             .bg(p.bg)
             .text_color(p.text)
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.manifest_menu_open {
+                    this.manifest_menu_open = false;
+                    cx.notify();
+                }
+            }))
             // Custom draggable titlebar
             .child(
                 div()
@@ -1432,48 +1440,79 @@ impl Render for ClientManagerView {
                                     ),
                             ),
                     )
-                    // Tab strip + VPN + Reset network
+                    // Underline Tab strip + VPN & Reset network checkboxes (exact `ClientManagerApp.tsx`)
                     .child(
                         div()
                             .flex()
+                            .flex_shrink_0()
                             .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
-                            .child(widgets::segmented_box(
-                                &p,
-                                vec![
-                                    widgets::segmented_item(
-                                        "cm-tab-verify",
-                                        t(lang, "client.tab_verify"),
-                                        self.tab == ManagerTab::Verify,
-                                        true,
-                                        &p,
-                                    )
+                            .gap(px(4.0))
+                            .border_b_1()
+                            .border_color(p.tb_border)
+                            .child(
+                                div()
+                                    .id("cm-tab-verify")
+                                    .px(px(12.0))
+                                    .py(px(7.0))
+                                    .border_b_2()
+                                    .border_color(if self.tab == ManagerTab::Verify {
+                                        p.accent
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .text_size(px(12.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(if self.tab == ManagerTab::Verify {
+                                        p.text
+                                    } else {
+                                        p.text_dim
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(p.text))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.tab = ManagerTab::Verify;
-                                        cx.notify();
+                                        if !this.preloading {
+                                            this.tab = ManagerTab::Verify;
+                                            cx.notify();
+                                        }
                                     }))
-                                    .into_any_element(),
-                                    widgets::segmented_item(
-                                        "cm-tab-download",
-                                        t(lang, "client.tab_download"),
-                                        self.tab == ManagerTab::Download,
-                                        false,
-                                        &p,
-                                    )
+                                    .child(t(lang, "client.tab_verify")),
+                            )
+                            .child(
+                                div()
+                                    .id("cm-tab-download")
+                                    .px(px(12.0))
+                                    .py(px(7.0))
+                                    .border_b_2()
+                                    .border_color(if self.tab == ManagerTab::Download {
+                                        p.accent
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .text_size(px(12.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(if self.tab == ManagerTab::Download {
+                                        p.text
+                                    } else {
+                                        p.text_dim
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(p.text))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.tab = ManagerTab::Download;
-                                        cx.notify();
+                                        if !this.preloading {
+                                            this.tab = ManagerTab::Download;
+                                            cx.notify();
+                                        }
                                     }))
-                                    .into_any_element(),
-                                ],
-                            ))
+                                    .child(t(lang, "client.tab_download")),
+                            )
+                            .child(div().flex_1())
                             .child(
                                 div()
                                     .flex()
                                     .flex_shrink_0()
                                     .items_center()
-                                    .gap(px(10.0))
+                                    .gap(px(14.0))
+                                    .pb(px(3.0))
                                     .child(
                                         widgets::checkbox(
                                             "cm-vpn",
@@ -1508,16 +1547,17 @@ impl Render for ClientManagerView {
                                         })),
                                     )
                                     .child(
-                                        widgets::row_button(
+                                        widgets::checkbox(
                                             "cm-reset-net",
                                             t(lang, "client.reset"),
-                                            false,
-                                            false,
+                                            self.confirm_reset_net,
                                             &p,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.confirm_reset_net = true;
-                                            cx.notify();
+                                            if !this.busy && !this.manifest_loading {
+                                                this.confirm_reset_net = !this.confirm_reset_net;
+                                                cx.notify();
+                                            }
                                         })),
                                     ),
                             ),
@@ -2290,6 +2330,7 @@ impl ClientManagerView {
                                     .border_color(p.tb_border)
                                     .overflow_hidden()
                                     .whitespace_nowrap()
+                                    .font_family("Consolas")
                                     .text_size(px(11.0))
                                     .text_color(if self.dir.is_empty() {
                                         p.text_faint
@@ -2334,70 +2375,20 @@ impl ClientManagerView {
                                     })
                                     .detach();
                                 })),
-                            )
-                            .child(
-                                widgets::row_button(
-                                    "cm-test-src",
-                                    if self.testing_sources {
-                                        t(lang, "client.source_testing")
-                                    } else {
-                                        t(lang, "client.source_test")
-                                    },
-                                    false,
-                                    self.busy || self.testing_sources,
-                                    p,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.busy || this.testing_sources {
-                                        return;
-                                    }
-                                    this.testing_sources = true;
-                                    let rt = this.rt.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let rt2 = rt.clone();
-                                        let res = rt
-                                            .spawn(async move {
-                                                client_cmd::client_test_sources(&rt2).await
-                                            })
-                                            .await;
-                                        let _ = this.update(cx, |v, cx| {
-                                            v.testing_sources = false;
-                                            if let Ok(Ok(st)) = res {
-                                                v.source_tests = Some(st);
-                                            }
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
-                                    cx.notify();
-                                })),
-                            )
-                            .when_some(manifest_url, |d, url| {
-                                d.child(
-                                    widgets::row_button(
-                                        "cm-open-manifest",
-                                        t(lang, "client.manifest_open"),
-                                        false,
-                                        false,
-                                        p,
-                                    )
-                                    .on_click(move |_, _, _| {
-                                        let _ = sys_cmd::open_external(&url);
-                                    }),
-                                )
-                            }),
+                            ),
                     )
+                    // Sub-row right beneath folder bar (exact `ClientManagerApp.tsx`: note + small dropdown + 10px underline links)
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
                             .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
+                            .gap(px(10.0))
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(px(180.0))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
                                     .text_size(px(10.0))
                                     .text_color(p.text_faint)
                                     .child(t(
@@ -2409,58 +2400,255 @@ impl ClientManagerView {
                                         },
                                     )),
                             )
-                            // Manifest source selector (`自動` / `beanfun` / `HiNet 目錄`)
+                            // Compact manifest source dropdown (`size="sm"`)
                             .child(
                                 div()
+                                    .relative()
                                     .flex()
                                     .flex_shrink_0()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(px(5.0))
                                     .child(
                                         div()
                                             .whitespace_nowrap()
                                             .text_size(px(10.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(p.text_faint)
                                             .child(t(lang, "client.manifest_source")),
                                     )
-                                    .child(widgets::segmented_box(
-                                        p,
-                                        [
-                                            ("auto", "client.manifest_source_auto"),
-                                            ("beanfun", "client.manifest_source_beanfun"),
-                                            ("catalog", "client.manifest_source_catalog"),
-                                        ]
-                                        .into_iter()
-                                        .enumerate()
-                                        .map(|(i, (val, key))| {
-                                            let val_s = val.to_string();
-                                            widgets::segmented_item(
-                                                format!("cm-src-{val}"),
-                                                t(lang, key),
-                                                self.manifest_mode == val,
-                                                i == 0,
-                                                p,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if this.busy || this.manifest_loading {
-                                                    return;
-                                                }
-                                                if this.manifest_mode != val_s {
-                                                    this.manifest_mode = val_s.clone();
-                                                    let _ = client_cmd::pref_set(
-                                                        "client.manifest_mode",
-                                                        &val_s,
-                                                        &this.rt,
-                                                    );
-                                                    this.reload_manifest(cx);
+                                    .child(
+                                        div()
+                                            .id("cm-src-dropdown")
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .h(px(21.0))
+                                            .px(px(7.0))
+                                            .rounded(px(5.0))
+                                            .bg(p.surface)
+                                            .border_1()
+                                            .border_color(if self.manifest_menu_open {
+                                                p.accent
+                                            } else {
+                                                p.tb_border
+                                            })
+                                            .text_size(px(10.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(p.text_dim)
+                                            .when(!(self.busy || self.manifest_loading), |d| {
+                                                d.cursor_pointer()
+                                                    .hover(|s| s.bg(p.surface_hover).text_color(p.text))
+                                            })
+                                            .when(self.busy || self.manifest_loading, |d| {
+                                                d.opacity(0.5)
+                                            })
+                                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if !(this.busy || this.manifest_loading) {
+                                                    this.manifest_menu_open =
+                                                        !this.manifest_menu_open;
+                                                    cx.notify();
                                                 }
                                             }))
-                                            .into_any_element()
+                                            .child(t(
+                                                lang,
+                                                match self.manifest_mode.as_str() {
+                                                    "beanfun" => "client.manifest_source_beanfun",
+                                                    "catalog" => "client.manifest_source_catalog",
+                                                    _ => "client.manifest_source_auto",
+                                                },
+                                            ))
+                                            .child(
+                                                icons::icon("chevron-down", 9.0)
+                                                    .text_color(p.text_faint),
+                                            ),
+                                    )
+                                    .when(self.manifest_menu_open, |d| {
+                                        d.child(
+                                            gpui::deferred(
+                                                div()
+                                                    .absolute()
+                                                    .top(px(24.0))
+                                                    .right_0()
+                                                    .min_w(px(110.0))
+                                                    .py(px(3.0))
+                                                    .rounded(px(7.0))
+                                                    .bg(p.tb_card)
+                                                    .border_1()
+                                                    .border_color(p.tb_border)
+                                                    .shadow_lg()
+                                                    .on_mouse_down(
+                                                        gpui::MouseButton::Left,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    )
+                                                    .children(
+                                                        [
+                                                            ("auto", "client.manifest_source_auto"),
+                                                            (
+                                                                "beanfun",
+                                                                "client.manifest_source_beanfun",
+                                                            ),
+                                                            (
+                                                                "catalog",
+                                                                "client.manifest_source_catalog",
+                                                            ),
+                                                        ]
+                                                        .into_iter()
+                                                        .map(|(val, key)| {
+                                                            let active = self.manifest_mode == val;
+                                                            let val_s = val.to_string();
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "cm-src-opt-{val}"
+                                                                )))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_between()
+                                                                .gap(px(8.0))
+                                                                .px(px(9.0))
+                                                                .py(px(5.0))
+                                                                .text_size(px(10.5))
+                                                                .font_weight(if active {
+                                                                    gpui::FontWeight::SEMIBOLD
+                                                                } else {
+                                                                    gpui::FontWeight::NORMAL
+                                                                })
+                                                                .text_color(if active {
+                                                                    p.accent
+                                                                } else {
+                                                                    p.text_dim
+                                                                })
+                                                                .cursor_pointer()
+                                                                .hover(|s| {
+                                                                    s.bg(p.surface_hover)
+                                                                        .text_color(p.text)
+                                                                })
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.manifest_menu_open =
+                                                                            false;
+                                                                        if this.manifest_mode
+                                                                            != val_s
+                                                                        {
+                                                                            this.manifest_mode =
+                                                                                val_s.clone();
+                                                                            let _ = client_cmd::pref_set(
+                                                                                "client.manifest_mode",
+                                                                                &val_s,
+                                                                                &this.rt,
+                                                                            );
+                                                                            this.reload_manifest(
+                                                                                cx,
+                                                                            );
+                                                                        }
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(t(lang, key))
+                                                                .when(active, |d| {
+                                                                    d.child(
+                                                                        icons::icon("check", 10.0)
+                                                                            .text_color(p.accent),
+                                                                    )
+                                                                })
+                                                        }),
+                                                    ),
+                                            )
+                                            .with_priority(20),
+                                        )
+                                    }),
+                            )
+                            // Compact 10px underline text link: 測試來源 (exact `ClientManagerApp.tsx`)
+                            .child(
+                                div()
+                                    .id("cm-test-src")
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .pb(px(1.0))
+                                    .border_b_1()
+                                    .border_color(if self.testing_sources || self.busy {
+                                        gpui::transparent_black()
+                                    } else {
+                                        p.text_faint
+                                    })
+                                    .whitespace_nowrap()
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(p.text_dim)
+                                    .when(!(self.busy || self.testing_sources), |d| {
+                                        d.cursor_pointer()
+                                            .hover(|s| s.text_color(p.accent).border_color(p.accent))
+                                    })
+                                    .when(self.busy || self.testing_sources, |d| d.opacity(0.55))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.busy || this.testing_sources {
+                                            return;
+                                        }
+                                        this.testing_sources = true;
+                                        let rt = this.rt.clone();
+                                        cx.spawn(async move |this, cx| {
+                                            let rt2 = rt.clone();
+                                            let res = rt
+                                                .spawn(async move {
+                                                    client_cmd::client_test_sources(&rt2).await
+                                                })
+                                                .await;
+                                            let _ = this.update(cx, |v, cx| {
+                                                v.testing_sources = false;
+                                                if let Ok(Ok(st)) = res {
+                                                    let any_ok = st.results.iter().any(|r| r.ok);
+                                                    let need_reload = v.manifest.is_none()
+                                                        || v.manifest
+                                                            .as_ref()
+                                                            .is_some_and(|m| m.cached_at.is_some());
+                                                    v.source_tests = Some(st);
+                                                    if any_ok && need_reload {
+                                                        v.reload_manifest(cx);
+                                                    }
+                                                }
+                                                cx.notify();
+                                            });
                                         })
-                                        .collect(),
-                                    )),
-                            ),
+                                        .detach();
+                                        cx.notify();
+                                    }))
+                                    .when(self.testing_sources, |d| {
+                                        d.child(crate::ui::anim::spinner(
+                                            "cm-test-src-spin",
+                                            9.5,
+                                            p.accent,
+                                        ))
+                                    })
+                                    .child(if self.testing_sources {
+                                        t(lang, "client.source_testing")
+                                    } else {
+                                        t(lang, "client.source_test")
+                                    }),
+                            )
+                            // Compact 10px underline text link: 開啟清單 (exact `ClientManagerApp.tsx`)
+                            .when_some(manifest_url, |d, url| {
+                                d.child(
+                                    div()
+                                        .id("cm-open-manifest")
+                                        .flex_shrink_0()
+                                        .pb(px(1.0))
+                                        .border_b_1()
+                                        .border_color(p.text_faint)
+                                        .whitespace_nowrap()
+                                        .text_size(px(10.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(p.text_dim)
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(p.accent).border_color(p.accent))
+                                        .on_click(move |_, _, _| {
+                                            let _ = sys_cmd::open_external(&url);
+                                        })
+                                        .child(t(lang, "client.manifest_open")),
+                                )
+                            }),
                     )
                     .when_some(self.source_tests.as_ref(), |d, st| {
                         let mut parts: Vec<String> = st
