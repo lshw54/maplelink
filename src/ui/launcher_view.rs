@@ -89,10 +89,13 @@ impl MapleLinkApp {
             let aid_c = acct_id.clone();
             let res = rt
                 .spawn(async move {
-                    if auto_input {
-                        let _ = acct_cmd::auto_paste_otp(sid_c.clone(), aid_c.clone(), &state).await;
-                    }
-                    let creds = acct_cmd::get_game_credentials(sid_c, aid_c, &state).await?;
+                    let creds = if auto_input {
+                        let (creds, _pasted) =
+                            acct_cmd::auto_paste_otp(sid_c, aid_c, &state).await?;
+                        creds
+                    } else {
+                        acct_cmd::get_game_credentials(sid_c, aid_c, &state).await?
+                    };
                     acct_cmd::copy_to_clipboard(creds.otp.clone());
                     Ok::<acct_cmd::GameCredentialsDto, crate::models::error::ErrorDto>(creds)
                 })
