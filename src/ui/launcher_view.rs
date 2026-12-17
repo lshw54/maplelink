@@ -22,6 +22,8 @@ impl MapleLinkApp {
         let Some(sid) = self.active_session_id.clone() else {
             return;
         };
+        self.accounts_loading = true;
+        cx.notify();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let state = rt.state.clone();
@@ -43,6 +45,7 @@ impl MapleLinkApp {
                     None,
                 ));
             let _ = this.update(cx, |app, cx| {
+                app.accounts_loading = false;
                 match accts {
                     Ok(list) => {
                         if let Some(tab) = app.sessions.iter_mut().find(|s| s.session_id == sid) {
@@ -608,9 +611,13 @@ impl MapleLinkApp {
                                                 this.handle_play_click(cx);
                                             }))
                                             .child(if self.launching {
-                                                "...".to_string()
+                                                crate::ui::anim::spinner(
+                                                    "play-main-spin",
+                                                    22.0,
+                                                    p.on_accent,
+                                                )
                                             } else {
-                                                t(lang, "launcher.play")
+                                                div().child(t(lang, "launcher.play")).into_any_element()
                                             }),
                                     )
                                     .when(
@@ -975,18 +982,17 @@ impl MapleLinkApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.handle_play_click(cx);
                             }))
-                            .child(
+                            .child(if self.launching {
+                                crate::ui::anim::spinner("cmp-play-spin", 10.0, p.on_accent)
+                            } else {
                                 icons::icon(
                                     if self.classic_game_tab { "maple" } else { "play" },
                                     10.0,
                                 )
-                                .text_color(p.on_accent),
-                            )
-                            .child(if self.launching {
-                                "…".to_string()
-                            } else {
-                                t(lang, "launcher.play")
+                                .text_color(p.on_accent)
+                                .into_any_element()
                             })
+                            .child(t(lang, "launcher.play"))
                             .when(running, |d| {
                                 d.child(crate::ui::anim::pulse_dot(
                                     div()
@@ -1526,13 +1532,34 @@ impl MapleLinkApp {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.refresh_active_accounts(cx);
                                     }))
-                                    .child(icons::icon("refresh", 10.0).text_color(p.text_dim))
+                                    .child(if self.accounts_loading {
+                                        crate::ui::anim::spinner("acct-refresh-spin", 10.0, p.accent)
+                                    } else {
+                                        icons::icon("refresh", 10.0)
+                                            .text_color(p.text_dim)
+                                            .into_any_element()
+                                    })
                                     .child(t(lang, "launcher.refresh")),
                             ),
                     ),
             )
-            // Empty state or Account items
-            .child(if accounts.is_empty() {
+            // Loading / Empty state or Account items
+            .child(if self.accounts_loading && accounts.is_empty() {
+                div()
+                    .py(px(28.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.0))
+                    .child(crate::ui::anim::spinner("acct-grid-load-spin", 22.0, p.accent))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.text_dim)
+                            .child(t(lang, "app.loading")),
+                    )
+            } else if accounts.is_empty() {
                 div()
                     .py(px(24.0))
                     .flex()
@@ -2004,11 +2031,24 @@ impl MapleLinkApp {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.context_menu = None;
                     if let Some(sid) = this.active_session_id.clone() {
+                        let loading_msg = t(&this.config.language, "app.loading");
+                        let tid = this.push_toast(loading_msg, ToastKind::Loading, cx);
                         let rt = this.rt.clone();
-                        let rt2 = rt.clone();
-                        rt.spawn(async move {
-                            let _ = browser_cmd::open_beanfun_browser(sid, None, rt2).await;
-                        });
+                        cx.spawn(async move |this, cx| {
+                            let rt2 = rt.clone();
+                            let res = rt
+                                .spawn(async move {
+                                    browser_cmd::open_beanfun_browser(sid, None, rt2).await
+                                })
+                                .await;
+                            let _ = this.update(cx, |app, cx| {
+                                app.dismiss_toast(tid, cx);
+                                if let Ok(Err(e)) = res {
+                                    app.push_toast(e.message, ToastKind::Error, cx);
+                                }
+                            });
+                        })
+                        .detach();
                     }
                     cx.notify();
                 })),
@@ -2025,11 +2065,22 @@ impl MapleLinkApp {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.context_menu = None;
                     if let Some(sid) = this.active_session_id.clone() {
+                        let loading_msg = t(&this.config.language, "app.loading");
+                        let tid = this.push_toast(loading_msg, ToastKind::Loading, cx);
                         let rt = this.rt.clone();
-                        let rt2 = rt.clone();
-                        rt.spawn(async move {
-                            let _ = sys_cmd::open_customer_service(sid, rt2).await;
-                        });
+                        cx.spawn(async move |this, cx| {
+                            let rt2 = rt.clone();
+                            let res = rt
+                                .spawn(async move { sys_cmd::open_customer_service(sid, rt2).await })
+                                .await;
+                            let _ = this.update(cx, |app, cx| {
+                                app.dismiss_toast(tid, cx);
+                                if let Ok(Err(e)) = res {
+                                    app.push_toast(e.message, ToastKind::Error, cx);
+                                }
+                            });
+                        })
+                        .detach();
                     }
                     cx.notify();
                 })),
@@ -2291,7 +2342,13 @@ impl MapleLinkApp {
                                     .hover(|s| s.bg(rgba(0xffffff1a)))
                                     .active(|s| s.opacity(0.8))
                                     .on_click(cx.listener(|this, _, _, cx| this.fetch_otp(cx)))
-                                    .child(icons::icon("refresh", 16.0).text_color(p.on_accent)),
+                                    .child(if self.otp_busy {
+                                        crate::ui::anim::spinner("otp-btn-spin", 16.0, p.on_accent)
+                                    } else {
+                                        icons::icon("refresh", 16.0)
+                                            .text_color(p.on_accent)
+                                            .into_any_element()
+                                    }),
                             )
                             .child(
                                 div()
@@ -2491,7 +2548,13 @@ impl MapleLinkApp {
                                     .cursor_pointer()
                                     .hover(|s| s.opacity(0.85))
                                     .on_click(cx.listener(|this, _, _, cx| this.fetch_otp(cx)))
-                                    .child(icons::icon("refresh", 10.0).text_color(p.accent))
+                                    .child(if self.otp_busy {
+                                        crate::ui::anim::spinner("cmp-otp-spin", 10.0, p.accent)
+                                    } else {
+                                        icons::icon("refresh", 10.0)
+                                            .text_color(p.accent)
+                                            .into_any_element()
+                                    })
                                     .child(t(lang, "launcher.get_otp")),
                             )
                             .child(
@@ -2579,17 +2642,20 @@ impl MapleLinkApp {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.beans_menu_open = false;
                     if let Some(sid) = this.active_session_id.clone() {
+                        let loading_msg = t(&this.config.language, "app.loading");
+                        let tid = this.push_toast(loading_msg, ToastKind::Loading, cx);
                         let rt = this.rt.clone();
                         cx.spawn(async move |this, cx| {
                             let rt2 = rt.clone();
                             let res = rt
                                 .spawn(async move { sys_cmd::open_gash_popup(sid, rt2).await })
                                 .await;
-                            if let Ok(Err(e)) = res {
-                                let _ = this.update(cx, |app, cx| {
+                            let _ = this.update(cx, |app, cx| {
+                                app.dismiss_toast(tid, cx);
+                                if let Ok(Err(e)) = res {
                                     app.push_toast(e.message, ToastKind::Error, cx);
-                                });
-                            }
+                                }
+                            });
                         })
                         .detach();
                     }
@@ -2609,18 +2675,31 @@ impl MapleLinkApp {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.beans_menu_open = false;
                         if let Some(sid) = this.active_session_id.clone() {
+                            let loading_msg = t(&this.config.language, "app.loading");
+                            let tid = this.push_toast(loading_msg, ToastKind::Loading, cx);
                             let rt = this.rt.clone();
-                            let rt2 = rt.clone();
                             let title = t(&this.config.language, "launcher.beans_exchange");
-                            rt.spawn(async move {
-                                let _ = sys_cmd::open_auth_popup(
-                                    sid,
-                                    "https://m.beanfun.com/Deposite".into(),
-                                    title,
-                                    rt2,
-                                )
-                                .await;
-                            });
+                            cx.spawn(async move |this, cx| {
+                                let rt2 = rt.clone();
+                                let res = rt
+                                    .spawn(async move {
+                                        sys_cmd::open_auth_popup(
+                                            sid,
+                                            "https://m.beanfun.com/Deposite".into(),
+                                            title,
+                                            rt2,
+                                        )
+                                        .await
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |app, cx| {
+                                    app.dismiss_toast(tid, cx);
+                                    if let Ok(Err(e)) = res {
+                                        app.push_toast(e.message, ToastKind::Error, cx);
+                                    }
+                                });
+                            })
+                            .detach();
                         }
                         cx.notify();
                     })),
@@ -2650,6 +2729,8 @@ impl MapleLinkApp {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.more_menu_open = false;
                     if let Some(sid) = this.active_session_id.clone() {
+                        let loading_msg = t(&this.config.language, "app.loading");
+                        let tid = this.push_toast(loading_msg, ToastKind::Loading, cx);
                         let rt = this.rt.clone();
                         cx.spawn(async move |this, cx| {
                             let rt2 = rt.clone();
@@ -2658,11 +2739,12 @@ impl MapleLinkApp {
                                     browser_cmd::open_beanfun_browser(sid, None, rt2).await
                                 })
                                 .await;
-                            if let Ok(Err(e)) = res {
-                                let _ = this.update(cx, |app, cx| {
+                            let _ = this.update(cx, |app, cx| {
+                                app.dismiss_toast(tid, cx);
+                                if let Ok(Err(e)) = res {
                                     app.push_toast(e.message, ToastKind::Error, cx);
-                                });
-                            }
+                                }
+                            });
                         })
                         .detach();
                     }
@@ -2681,11 +2763,22 @@ impl MapleLinkApp {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.more_menu_open = false;
                     if let Some(sid) = this.active_session_id.clone() {
+                        let loading_msg = t(&this.config.language, "app.loading");
+                        let tid = this.push_toast(loading_msg, ToastKind::Loading, cx);
                         let rt = this.rt.clone();
-                        let rt2 = rt.clone();
-                        rt.spawn(async move {
-                            let _ = sys_cmd::open_customer_service(sid, rt2).await;
-                        });
+                        cx.spawn(async move |this, cx| {
+                            let rt2 = rt.clone();
+                            let res = rt
+                                .spawn(async move { sys_cmd::open_customer_service(sid, rt2).await })
+                                .await;
+                            let _ = this.update(cx, |app, cx| {
+                                app.dismiss_toast(tid, cx);
+                                if let Ok(Err(e)) = res {
+                                    app.push_toast(e.message, ToastKind::Error, cx);
+                                }
+                            });
+                        })
+                        .detach();
                     }
                     cx.notify();
                 })),
