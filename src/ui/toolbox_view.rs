@@ -455,34 +455,166 @@ impl MapleLinkApp {
                 .into_any_element()];
 
             if is_dual {
+                let proj_row = |dot: gpui::Hsla, name: &'static str, name_col: gpui::Hsla, tag: Option<String>, desc: String| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(10.0))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.tb_border)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(div().w(px(7.0)).h(px(7.0)).rounded(px(99.0)).bg(dot))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(name_col)
+                                        .child(name),
+                                )
+                                .when_some(tag, |d, tg| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(p.text_dim)
+                                            .child(format!("（{tg}）")),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(p.text_dim)
+                                .child(desc),
+                        )
+                };
+                body_children.push(
+                    proj_row(
+                        p.accent,
+                        "MapleLink",
+                        p.accent,
+                        Some(t(lang, "announcement.dual_track.this_project")),
+                        t(lang, "announcement.dual_track.maplelink"),
+                    )
+                    .into_any_element(),
+                );
+                body_children.push(
+                    proj_row(
+                        rgb(0x60a5fa).into(),
+                        "Beanfun",
+                        p.text,
+                        None,
+                        t(lang, "announcement.dual_track.beanfun"),
+                    )
+                    .into_any_element(),
+                );
                 body_children.push(
                     div()
-                        .text_size(px(12.0))
-                        .text_color(p.text)
-                        .child(t(lang, "announcement.dual_track.maplelink"))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(16.0))
+                        .pt(px(2.0))
+                        .child(
+                            div()
+                                .id("ann-dual-bf")
+                                .text_size(px(12.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(p.accent)
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.8))
+                                .on_click(|_, _, _| {
+                                    let _ = sys_cmd::open_external("https://github.com/pungin/Beanfun");
+                                })
+                                .child("Beanfun ↗"),
+                        )
+                        .child(
+                            div()
+                                .id("ann-dual-more")
+                                .text_size(px(12.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(p.accent)
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.8))
+                                .on_click(|_, _, _| {
+                                    let _ = sys_cmd::open_external("https://github.com/pungin/Beanfun/issues/323");
+                                })
+                                .child(format!("{} ↗", t(lang, "announcement.dual_track.more_info_link"))),
+                        )
+                        .into_any_element(),
+                );
+            } else {
+                let rel_link = |id: &'static str, name: &'static str, url: &'static str| {
+                    div()
+                        .id(id)
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.8))
+                        .on_click(move |_, _, _| {
+                            let _ = sys_cmd::open_external(url);
+                        })
+                        .child(div().text_size(px(10.5)).text_color(p.text_faint).child(name))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(p.accent)
+                                .child(url),
+                        )
+                };
+                body_children.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(10.0))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.tb_border)
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(p.text)
+                                .child(t(lang, "announcement.download_source.rule")),
+                        )
+                        .child(rel_link(
+                            "ann-tab-rel-ml",
+                            "MapleLink",
+                            "https://github.com/lshw54/maplelink/releases",
+                        ))
+                        .child(rel_link(
+                            "ann-tab-rel-bf",
+                            "Beanfun",
+                            "https://github.com/pungin/Beanfun/releases",
+                        ))
                         .into_any_element(),
                 );
                 body_children.push(
                     div()
                         .text_size(px(12.0))
                         .text_color(p.text_dim)
-                        .child(t(lang, "announcement.dual_track.beanfun"))
+                        .child(t(lang, "announcement.download_source.tell"))
                         .into_any_element(),
                 );
-            } else {
-                for key in [
-                    "announcement.download_source.rule",
-                    "announcement.download_source.tell",
-                    "announcement.download_source.act",
-                ] {
-                    body_children.push(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(p.text)
-                            .child(t(lang, key))
-                            .into_any_element(),
-                    );
-                }
+                body_children.push(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(t(lang, "announcement.download_source.act"))
+                        .into_any_element(),
+                );
             }
 
             return div()
@@ -1788,11 +1920,13 @@ impl MapleLinkApp {
                         widgets::toggle_switch("adv-hide", cfg.hide_account_names, p)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let n = !this.config.hide_account_names;
+                                this.config.hide_account_names = n;
                                 this.set_config_field(
                                     "hideAccountNames",
                                     if n { "true" } else { "false" },
                                     cx,
                                 );
+                                cx.notify();
                             }))
                             .into_any_element(),
                         p,
