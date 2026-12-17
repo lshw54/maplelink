@@ -63,7 +63,7 @@ pub struct LoadedExtension {
 /// are left alone. Returns the list the profile reported *before* any change.
 #[cfg(target_os = "windows")]
 pub fn ensure_loaded(
-    window: &tauri::WebviewWindow,
+    label: &str,
     profile_dir: &Path,
     dirs: Vec<PathBuf>,
 ) -> Result<Vec<LoadedExtension>, String> {
@@ -74,7 +74,7 @@ pub fn ensure_loaded(
     };
 
     let profile_dir = profile_dir.to_path_buf();
-    with_profile(window, move |profile, present, done| {
+    with_profile(label, move |profile, present, done| {
         // Report only once every add has completed: a page that asks for the
         // extension before then is blocked as unknown.
         let pending = Arc::new(Mutex::new((0usize, Some(done))));
@@ -235,11 +235,11 @@ fn manifest_version(dir: &Path) -> String {
 /// Remove `id` from `window`'s profile if it is loaded, so the browser's own
 /// WebAuthn prompt is back on the next login.
 #[cfg(target_os = "windows")]
-pub fn ensure_removed(window: &tauri::WebviewWindow, id: &str) -> Result<bool, String> {
+pub fn ensure_removed(label: &str, id: &str) -> Result<bool, String> {
     use webview2_com::BrowserExtensionRemoveCompletedHandler;
     let id = id.to_string();
     let wanted = id.clone();
-    let present = with_profile(window, move |_profile, present, done| {
+    let present = with_profile(label, move |_profile, present, done| {
         let targets: Vec<_> = present.iter().filter(|e| e.id == wanted).collect();
         let pending = std::sync::Arc::new(std::sync::Mutex::new((targets.len(), Some(done))));
         let finish_one = {
@@ -303,7 +303,7 @@ type Done = Box<dyn FnOnce() + Send>;
 /// `then` (still on that thread, with the profile), and return the list once
 /// `then` has called `done` — right away, or from a completion callback.
 #[cfg(target_os = "windows")]
-fn with_profile<F>(window: &tauri::WebviewWindow, then: F) -> Result<Vec<LoadedExtension>, String>
+fn with_profile<F>(label: &str, then: F) -> Result<Vec<LoadedExtension>, String>
 where
     F: FnOnce(
             &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Profile7,
@@ -326,10 +326,10 @@ where
         }
     };
 
-    let result = window.with_webview(move |wv| unsafe {
+    let result = crate::services::native_webview::with_controller_async(label, move |ctrl| unsafe {
         let send = |r: Reply| deliver(&tx, r);
         let tx_inner = tx.clone();
-        let core: ICoreWebView2 = match wv.controller().CoreWebView2() {
+        let core: ICoreWebView2 = match ctrl.CoreWebView2() {
             Ok(c) => c,
             Err(e) => return send(Err(format!("CoreWebView2: {e}"))),
         };
@@ -433,7 +433,7 @@ unsafe fn describe(
 
 #[cfg(not(target_os = "windows"))]
 pub fn ensure_loaded(
-    _window: &tauri::WebviewWindow,
+    _label: &str,
     _profile_dir: &Path,
     _dirs: Vec<PathBuf>,
 ) -> Result<Vec<LoadedExtension>, String> {
@@ -441,7 +441,7 @@ pub fn ensure_loaded(
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn ensure_removed(_window: &tauri::WebviewWindow, _id: &str) -> Result<bool, String> {
+pub fn ensure_removed(_label: &str, _id: &str) -> Result<bool, String> {
     Err("browser extensions are Windows-only".to_string())
 }
 
@@ -449,174 +449,75 @@ pub fn ensure_removed(_window: &tauri::WebviewWindow, _id: &str) -> Result<bool,
 // Hosting the extension's own pages
 // ---------------------------------------------------------------------------
 
-/// Builds MapleLink windows for pages an extension opens (its unlock prompt,
-/// its passkey confirmation) on the extension-enabled GamaPass profile.
 #[derive(Clone)]
 pub struct ExtensionHost {
-    app: tauri::AppHandle,
     data_dir: PathBuf,
     browser_args: String,
-    /// Label of the window the hosted ones belong to (the GamaPass window).
     owner_label: String,
 }
 
 impl ExtensionHost {
-    pub fn new(
-        app: tauri::AppHandle,
-        data_dir: PathBuf,
-        browser_args: String,
-        owner_label: &str,
-    ) -> Self {
+    pub fn new(data_dir: PathBuf, browser_args: String, owner_label: &str) -> Self {
         Self {
-            app,
             data_dir,
             browser_args,
             owner_label: owner_label.to_string(),
         }
     }
 
-    /// The callback [`super::cookie_native::register_native_popup_handler`]
-    /// takes: open the page off the WebView2 thread.
     pub fn opener(&self) -> super::cookie_native::ExtensionPageOpener {
         let host = self.clone();
         std::sync::Arc::new(move |url: String| {
             let host = host.clone();
-            tauri::async_runtime::spawn(async move {
-                host.open(url, None).await;
-            });
+            if let Some(rt) = crate::runtime::AppRuntime::global() {
+                rt.spawn(async move {
+                    host.open(url, None).await;
+                });
+            }
         })
     }
 
-    /// Open `url` in a hosted window. `title` defaults to the owner's. Returns
-    /// the new window's label.
     pub async fn open(&self, url: String, title: Option<&str>) -> Option<String> {
         use std::sync::atomic::{AtomicU32, Ordering};
-        use tauri::Manager;
         static SEQ: AtomicU32 = AtomicU32::new(0);
 
-        let parsed = match url.parse::<url::Url>() {
-            Ok(u) => u,
-            Err(e) => {
-                tracing::warn!("GamePass extensions: bad extension page url {url}: {e}");
-                return None;
-            }
-        };
+        if url.parse::<url::Url>().is_err() {
+            tracing::warn!("GamePass extensions: bad extension page url {url}");
+            return None;
+        }
         let keepalive = url.contains(super::passkey_manager::helper::KEEPALIVE_MARK);
         let label = format!("{HOST_LABEL_PREFIX}{}", SEQ.fetch_add(1, Ordering::SeqCst));
-        let mut builder = tauri::WebviewWindowBuilder::new(
-            &self.app,
-            &label,
-            tauri::WebviewUrl::External(parsed),
-        )
-        .title(title.unwrap_or("GamaPass"))
-        .inner_size(420.0, 640.0)
-        .resizable(true)
-        .center()
-        // A keepalive page exists only to keep the manager's service worker
-        // running (WebView2 does not wake it for a content script); never
-        // shown, never in the taskbar.
-        .visible(!keepalive)
-        .skip_taskbar(keepalive)
-        .data_directory(self.data_dir.clone())
-        .browser_extensions_enabled(true)
-        .additional_browser_args(&self.browser_args);
-        if let Some(owner) = self.app.get_webview_window(&self.owner_label) {
-            match builder.owner(&owner) {
-                Ok(b) => builder = b,
-                Err(e) => {
-                    tracing::warn!("GamePass extensions: owner for {label}: {e}");
-                    return None;
-                }
-            }
-        }
-        let window = match builder.build() {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::warn!("GamePass extensions: could not open window for {url}: {e}");
-                return None;
-            }
+        let _ = &self.owner_label;
+
+        let opts = super::native_webview::WebviewOptions {
+            label: label.clone(),
+            title: title.unwrap_or("GamaPass").to_string(),
+            url: url.clone(),
+            width: 420,
+            height: 640,
+            resizable: true,
+            visible: !keepalive,
+            incognito: false,
+            user_data_folder: Some(self.data_dir.clone()),
+            browser_args: self.browser_args.clone(),
+            enable_extensions: true,
+            ..Default::default()
         };
+
+        if let Err(e) = super::native_webview::open_window(opts) {
+            tracing::warn!("GamePass extensions: could not open window for {url}: {e}");
+            return None;
+        }
         tracing::info!("GamePass extensions: opened {label} for {url}");
 
-        if let Err(e) =
-            super::cookie_native::register_native_popup_handler(&window, Some(self.opener()))
-        {
-            tracing::warn!("GamePass extensions: popup handler on {label}: {e}");
-        }
-        if let Err(e) = super::cookie_native::close_window_when_page_asks(&window) {
-            tracing::warn!("GamePass extensions: close handler on {label}: {e}");
-        }
-
-        if !keepalive {
-            nudge_paint(&window);
-        }
+        let _ = super::cookie_native::register_native_popup_handler(&label, Some(self.opener()));
+        let _ = super::cookie_native::close_window_when_page_asks(&label);
         Some(label)
     }
 }
 
-/// A window built off the main thread comes up blank until it is resized; a
-/// one-pixel bounce a moment after creation (and again a little later, for a
-/// page that navigates in) forces the first layout.
-pub fn nudge_paint(window: &tauri::WebviewWindow) {
-    let window = window.clone();
-    tauri::async_runtime::spawn(async move {
-        for delay in [600u64, 1200] {
-            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-            if let Ok(size) = window.inner_size() {
-                let _ = window.set_size(tauri::PhysicalSize::new(size.width + 1, size.height));
-                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-                let _ = window.set_size(size);
-            }
-        }
-    });
-}
-
-/// Log whether a password manager's page script has taken over
-/// `navigator.credentials` in `window`'s page, a little after it opened.
-/// Nothing in the login depends on it; it is how a "the manager did not
-/// react" report gets diagnosed from the log.
-#[cfg(target_os = "windows")]
-pub fn log_credentials_override(window: &tauri::WebviewWindow) {
-    let window = window.clone();
-    tauri::async_runtime::spawn(async move {
-        for delay in [8u64, 12] {
-            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-            let label = window.label().to_string();
-            let res = window.with_webview(move |wv| unsafe {
-                use webview2_com::ExecuteScriptCompletedHandler;
-                let Ok(core) = wv.controller().CoreWebView2() else {
-                    return;
-                };
-                let js = windows_core::HSTRING::from(
-                    "(function(){try{var g=navigator.credentials&&navigator.credentials.get;return JSON.stringify({href:location.href.slice(0,60),get:g?String(g).slice(0,80):'none',name:g&&g.name})}catch(e){return 'ERR '+e}})()",
-                );
-                let handler = ExecuteScriptCompletedHandler::create(Box::new(
-                    move |_hr, text: String| -> windows_core::Result<()> {
-                        tracing::info!("GamePass extensions: credentials probe on {label}: {text}");
-                        Ok(())
-                    },
-                ));
-                let _ = core.ExecuteScript(&js, &handler);
-            });
-            if res.is_err() {
-                return;
-            }
-        }
-    });
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn log_credentials_override(_window: &tauri::WebviewWindow) {}
-
-/// Close every hosted extension window. Called when the GamaPass login
-/// finishes or its window goes away: the pages only make sense during it.
-pub fn close_all(app: &tauri::AppHandle) {
-    use tauri::Manager;
-    for (label, window) in app.webview_windows() {
-        if label.starts_with(HOST_LABEL_PREFIX) {
-            let _ = window.destroy();
-        }
-    }
+pub fn close_all() {
+    super::native_webview::close_prefix(HOST_LABEL_PREFIX);
 }
 
 #[cfg(test)]
