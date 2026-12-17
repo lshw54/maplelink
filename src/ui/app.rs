@@ -65,6 +65,7 @@ pub struct MapleLinkApp {
     pub selected_account_id: Option<String>,
     pub otp_by_account: CredMap,
     pub otp_busy: bool,
+    pub otp_copied: bool,
     pub launching: bool,
     pub game_running: bool,
     pub game_pid: Option<u32>,
@@ -72,6 +73,11 @@ pub struct MapleLinkApp {
     pub more_menu_open: bool,
     pub otp_menu_open: bool,
     pub context_menu: Option<AccountContextMenuState>,
+    pub session_tabs_scroll: gpui::ScrollHandle,
+    pub dragging_tab_idx: Option<usize>,
+    pub drag_over_tab_idx: Option<usize>,
+    pub dragging_acct_idx: Option<usize>,
+    pub acct_drag_moved: bool,
 
     // GPU animation generation counters (bump only on real transitions)
     pub page_anim_gen: u64,
@@ -276,6 +282,7 @@ impl MapleLinkApp {
             selected_account_id: None,
             otp_by_account: HashMap::new(),
             otp_busy: false,
+            otp_copied: false,
             launching: false,
             game_running: false,
             game_pid: None,
@@ -283,6 +290,11 @@ impl MapleLinkApp {
             more_menu_open: false,
             otp_menu_open: false,
             context_menu: None,
+            session_tabs_scroll: gpui::ScrollHandle::new(),
+            dragging_tab_idx: None,
+            drag_over_tab_idx: None,
+            dragging_acct_idx: None,
+            acct_drag_moved: false,
             page_anim_gen: 0,
             tab_anim_gen: 0,
             login_anim_gen: 0,
@@ -689,6 +701,58 @@ impl MapleLinkApp {
                 ];
                 self.active_session_id = Some("dev-1".into());
                 self.selected_account_id = Some("ms_acct_001".into());
+                self.page = Page::Main;
+                self.sync_window_size(window);
+            }
+            "main_polish" | "main_compact_polish" => {
+                let compact = mode.contains("compact");
+                self.config.compact_ui = compact;
+                let names = [
+                    ("dev-1", "wl1999054@gmail.com", "HK", 2500),
+                    ("dev-2", "jade12341", "TW", 800),
+                    ("dev-3", "maple_boss_tw", "TW", 12000),
+                    ("dev-4", "bishop_mule02", "HK", 0),
+                    ("dev-5", "kanna_farm99", "TW", 320),
+                ];
+                self.sessions = names
+                    .iter()
+                    .map(|(sid, acct, reg, pts)| SessionTabData {
+                        session_id: (*sid).into(),
+                        session: SessionDto {
+                            session_id: (*sid).into(),
+                            token: String::new(),
+                            account_name: (*acct).into(),
+                            region: (*reg).into(),
+                            expires_at: String::new(),
+                        },
+                        game_accounts: mock_accounts.clone(),
+                        remain_point: *pts,
+                        account_limit_notice: String::new(),
+                        account_limit_max: 10,
+                    })
+                    .collect();
+                self.active_session_id = Some("dev-1".into());
+                self.selected_account_id = Some("ms_acct_001".into());
+                self.otp_by_account.insert(
+                    "ms_acct_001".into(),
+                    crate::commands::account::GameCredentialsDto {
+                        account_id: "ms_acct_001".into(),
+                        otp: "1234567890".into(),
+                        retrieved_at: String::new(),
+                    },
+                );
+                self.toasts = vec![
+                    ToastItem {
+                        id: 1,
+                        message: "已複製密碼到剪貼簿".into(),
+                        kind: ToastKind::Success,
+                    },
+                    ToastItem {
+                        id: 2,
+                        message: "正在重新檢查點數餘額...".into(),
+                        kind: ToastKind::Info,
+                    },
+                ];
                 self.page = Page::Main;
                 self.sync_window_size(window);
             }
@@ -1439,6 +1503,9 @@ impl Render for MapleLinkApp {
             .text_color(p.text)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.dismiss_popups(cx);
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.finish_drag_reorder(cx);
             }))
             // Seamless full-window ambient warmth on Login/Main only — no hard 220px cutoff seam
             .when(show_ambient_glow, |d| {
