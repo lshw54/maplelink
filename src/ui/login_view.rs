@@ -309,14 +309,14 @@ impl MapleLinkApp {
                             app.start_advance_check(err.message, cx);
                         } else if err.code != "AUTH_RECAPTCHA_CANCELLED" {
                             app.login_view = LoginView::Normal;
-                            app.login_error = Some(err.message);
+                            app.login_error = Some(app.err_msg(&err));
                         } else if app.login_view == LoginView::Verify {
                             app.login_view = LoginView::Normal;
                         }
                     }
                     Err(e) => {
                         app.login_view = LoginView::Normal;
-                        app.login_error = Some(format!("Login task failed: {e}"));
+                        app.login_error = Some(app.err_text(&e.to_string()));
                     }
                 }
                 cx.notify();
@@ -468,11 +468,11 @@ impl MapleLinkApp {
                 match res {
                     Ok(Ok(dto)) => app.finish_login(dto, cx),
                     Ok(Err(e)) => {
-                        app.login_error = Some(e.message);
+                        app.login_error = Some(app.err_msg(&e));
                         app.reset_totp_digits();
                     }
                     Err(e) => {
-                        app.login_error = Some(e.to_string());
+                        app.login_error = Some(app.err_text(&e.to_string()));
                         app.reset_totp_digits();
                     }
                 }
@@ -541,7 +541,7 @@ impl MapleLinkApp {
                         app.verify.web_verify_url = e.details.or(Some(e.message));
                     }
                     Err(e) => {
-                        app.verify.error = Some(e.message);
+                        app.verify.error = Some(app.err_msg(&e));
                     }
                 }
                 cx.notify();
@@ -595,9 +595,9 @@ impl MapleLinkApp {
                         app.submit_normal_login(cx);
                     }
                     Ok(Err(e)) => {
-                        app.verify.error = Some(e.message);
+                        app.verify.error = Some(app.err_msg(&e));
                     }
-                    Err(e) => app.verify.error = Some(e.to_string()),
+                    Err(e) => app.verify.error = Some(app.err_text(&e.to_string())),
                 }
                 cx.notify();
             });
@@ -719,14 +719,14 @@ impl MapleLinkApp {
                 Ok(Err(e)) => {
                     let _ = this.update(cx, |app, cx| {
                         app.qr.status = "error".to_string();
-                        app.qr.error = Some(e.message);
+                        app.qr.error = Some(app.err_msg(&e));
                         cx.notify();
                     });
                 }
                 Err(e) => {
                     let _ = this.update(cx, |app, cx| {
                         app.qr.status = "error".to_string();
-                        app.qr.error = Some(e.to_string());
+                        app.qr.error = Some(app.err_text(&e.to_string()));
                         cx.notify();
                     });
                 }
@@ -845,10 +845,12 @@ impl MapleLinkApp {
                         app.game_running = true;
                     }
                     Ok(Err(e)) => {
-                        app.push_toast(e.message, ToastKind::Error, cx);
+                        let msg = app.err_msg(&e);
+                        app.push_toast(msg, ToastKind::Error, cx);
                     }
                     Err(e) => {
-                        app.push_toast(e.to_string(), ToastKind::Error, cx);
+                        let msg = app.err_text(&e.to_string());
+                        app.push_toast(msg, ToastKind::Error, cx);
                     }
                     _ => {}
                 }
@@ -1508,7 +1510,8 @@ impl MapleLinkApp {
                                         if let Ok(Err(e)) = r {
                                             let _ = this.update(cx, |app, cx| {
                                                 app.login_view = LoginView::Normal;
-                                                app.push_toast(e.message, ToastKind::Error, cx);
+                                                let msg = app.err_msg(&e);
+                                                app.push_toast(msg, ToastKind::Error, cx);
                                             });
                                         }
                                     })
