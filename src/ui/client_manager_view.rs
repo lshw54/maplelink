@@ -481,16 +481,22 @@ impl ClientManagerView {
                 ];
                 view.selected_paths = files.iter().map(|f| f.path.clone()).collect();
                 view.filter = FileFilter::Issues;
+                view.local_version = Some(LocalVersion {
+                    marker: 283,
+                    matches_official: false,
+                    candidates: vec![283, 204, 300, 508, 587],
+                });
                 view.scan_report = Some(ScanReport {
-                    total_files: 1263,
-                    ok_files: 1261,
+                    total_files: 1334,
+                    ok_files: 272,
                     files,
                     issue_count: 2,
-                    bytes_to_fetch: 122_683_392,
-                    patch_bytes: Some(18_454_937),
+                    bytes_to_fetch: 81_507_741_696, // 75.91 GB
+                    patch_bytes: Some(8_787_780_020), // 8.18 GB
                     extra_files: vec![],
                     cancelled: false,
                 });
+                return view;
             }
             _ => {}
         }
@@ -2780,6 +2786,135 @@ impl ClientManagerView {
                         }),
                 )
             })
+            // Prominent Official Delta Patch callout card — makes it unmistakable
+            // that upgrading an older client downloads ONLY the small official patch
+            // instead of re-downloading the full ~76 GB game.
+            .when_some(
+                self.scan_report
+                    .as_ref()
+                    .filter(|r| {
+                        !self.busy
+                            && !r.cancelled
+                            && r.issue_count > 0
+                            && self.selected_paths.len() == r.issue_count
+                    })
+                    .and_then(|r| {
+                        if r.patch_bytes == Some(0) {
+                            self.manifest
+                                .as_ref()
+                                .and_then(|m| m.cached_patch)
+                                .map(|sz| (sz, r.bytes_to_fetch, true))
+                        } else {
+                            r.patch_bytes
+                                .filter(|&b| b > 0)
+                                .map(|pb| (pb, r.bytes_to_fetch, false))
+                        }
+                    }),
+                |d, (patch_sz, total_sz, is_cached)| {
+                    let saved = total_sz.saturating_sub(patch_sz);
+                    let patch_str = format_bytes(patch_sz);
+                    let total_str = format_bytes(total_sz);
+                    let saved_str = format_bytes(saved);
+                    let pill = if is_cached {
+                        tf(lang, "client.patch_banner_cached_pill", &[("patch", &patch_str)])
+                    } else {
+                        tf(
+                            lang,
+                            "client.patch_banner_pill",
+                            &[("patch", &patch_str), ("saved", &saved_str)],
+                        )
+                    };
+                    let body = if is_cached {
+                        tf(
+                            lang,
+                            "client.patch_banner_cached_body",
+                            &[("patch", &patch_str), ("total", &total_str)],
+                        )
+                    } else {
+                        tf(
+                            lang,
+                            "client.patch_banner_body",
+                            &[("patch", &patch_str), ("total", &total_str)],
+                        )
+                    };
+                    d.child(
+                        div()
+                            .flex()
+                            .items_stretch()
+                            .gap(px(12.0))
+                            .px(px(14.0))
+                            .py(px(11.0))
+                            .rounded(px(10.0))
+                            .bg(gpui::rgba(0x22c55e16))
+                            .border_1()
+                            .border_color(gpui::rgba(0x22c55e55))
+                            .child(
+                                div()
+                                    .w(px(3.5))
+                                    .flex_shrink_0()
+                                    .rounded(px(99.0))
+                                    .bg(rgb(0x22c55e)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(5.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(10.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .child(
+                                                        icons::icon("check", 14.0)
+                                                            .text_color(rgb(0x22c55e)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.0))
+                                                            .font_weight(gpui::FontWeight::BOLD)
+                                                            .text_color(p.text)
+                                                            .child(t(
+                                                                lang,
+                                                                "client.patch_banner_title",
+                                                            )),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px(px(9.0))
+                                                    .py(px(3.0))
+                                                    .rounded(px(99.0))
+                                                    .bg(gpui::rgba(0x22c55e28))
+                                                    .border_1()
+                                                    .border_color(gpui::rgba(0x22c55e66))
+                                                    .font_family("Consolas")
+                                                    .text_size(px(11.0))
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(rgb(0x22c55e))
+                                                    .child(pill),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .line_height(px(17.0))
+                                            .text_color(p.text_dim)
+                                            .child(body),
+                                    ),
+                            ),
+                    )
+                },
+            )
             // Progress bar (matches original `ClientManagerApp.tsx` `Progress` component)
             .child(
                 div()
