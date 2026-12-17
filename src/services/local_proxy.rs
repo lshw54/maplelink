@@ -60,7 +60,7 @@ pub async fn start() -> Option<u16> {
     let bound = listener.local_addr().ok()?.port();
     let _ = PROXY_PORT.set(bound);
 
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok((client, _)) => {
