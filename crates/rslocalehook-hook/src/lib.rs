@@ -48,7 +48,10 @@ use common::{env as cfg_env, matches_any, Config};
 use retour::RawDetour;
 
 use windows_sys::core::{BOOL, PCSTR, PCWSTR, PSTR, PWSTR};
-use windows_sys::Win32::Foundation::{HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
+use windows_sys::Win32::Foundation::{
+    GetLastError, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND, HANDLE, HMODULE,
+    HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, RECT, TRUE, WPARAM,
+};
 use windows_sys::Win32::Globalization::{
     lstrlenA, lstrlenW, GetACP, GetCPInfo, GetLocaleInfoA, GetLocaleInfoW, GetOEMCP,
     GetSystemDefaultLCID, GetSystemDefaultLangID, GetSystemDefaultUILanguage, GetThreadLocale,
@@ -62,7 +65,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryA, CreateDirectoryW, CreateFileA, CreateFileW,
+    CreateDirectoryA, CreateDirectoryW, CreateFileA, CreateFileW, GetFileAttributesW,
+    INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::System::Console::{GetConsoleCP, GetConsoleOutputCP};
 use windows_sys::Win32::System::DataExchange::{GetClipboardData, SetClipboardData};
@@ -1234,8 +1238,95 @@ unsafe extern "system" fn hook_set_clipboard_data(format: u32, mem: HANDLE) -> H
 }
 
 // ---------------------------------------------------------------------------
-// File-system hooks (ANSI paths are in the emulated code page)
+// File-system hooks (ANSI paths are in the emulated code page, with host-ACP
+// fallback for paths returned by unhooked OS APIs such as C:\Users\<zh-CN>\...)
 // ---------------------------------------------------------------------------
+
+/// Count how many path components exist from the root down to the deepest
+/// existing ancestor (or the path itself). Used to disambiguate between an
+/// emulated-codepage path and a host-codepage path (e.g. GBK `C:\Users\奶龙\...`
+/// vs Big5-garbled `C:\Users\纇椆\...`) without creating bogus folders.
+unsafe fn existing_path_depth(wide_nul: &[u16]) -> usize {
+    let mut end = wide_nul.len();
+    while end > 0 && wide_nul[end - 1] == 0 {
+        end -= 1;
+    }
+    if end == 0 {
+        return 0;
+    }
+    let mut probe = Vec::with_capacity(end + 1);
+    let mut cur = end;
+    loop {
+        while cur > 0 && (wide_nul[cur - 1] == b'\\' as u16 || wide_nul[cur - 1] == b'/' as u16) {
+            cur -= 1;
+        }
+        if cur == 0 {
+            return 0;
+        }
+        // Stop before checking a bare drive letter like `C:`.
+        if cur == 2 && wide_nul[1] == b':' as u16 {
+            return 0;
+        }
+        probe.clear();
+        probe.extend_from_slice(&wide_nul[..cur]);
+        probe.push(0);
+        if unsafe { GetFileAttributesW(probe.as_ptr()) } != INVALID_FILE_ATTRIBUTES {
+            return wide_nul[..cur]
+                .iter()
+                .filter(|&&c| c == b'\\' as u16 || c == b'/' as u16)
+                .count()
+                + 1;
+        }
+        match wide_nul[..cur]
+            .iter()
+            .rposition(|&c| c == b'\\' as u16 || c == b'/' as u16)
+        {
+            Some(sep) if sep > 0 => cur = sep,
+            _ => return 0,
+        }
+    }
+}
+
+/// Resolve an ANSI filesystem path into `(primary_wide, optional_fallback_wide)`.
+///
+/// Pure-ASCII paths and paths where `ORIGINAL_ACP == emul_cp` take the fast
+/// single-path branch. When a path contains non-ASCII bytes on a host whose
+/// native ANSI code page differs (e.g. zh-CN CP 936 running a zh-TW CP 950
+/// game), compares the deepest existing filesystem prefix under both code pages
+/// so OS-provided user/temp paths (like `C:\Users\奶龙（管理员）\...`) resolve
+/// cleanly instead of turning into mojibake.
+unsafe fn resolve_ansi_path(ptr: PCSTR, emul_cp: u32) -> Option<(Vec<u16>, Option<Vec<u16>>)> {
+    if ptr.is_null() {
+        return None;
+    }
+    let len = unsafe { lstrlenA(ptr) };
+    if len <= 0 {
+        return Some((vec![0u16], None));
+    }
+    let raw = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
+    let has_non_ascii = raw.iter().any(|&b| b >= 0x80);
+    let emul = unsafe { ansi_slice_to_wide(ptr, len, emul_cp) }?;
+    if !has_non_ascii {
+        return Some((emul, None));
+    }
+    let orig_cp = ORIGINAL_ACP.load(Ordering::Relaxed);
+    if orig_cp == 0 || orig_cp == emul_cp {
+        return Some((emul, None));
+    }
+    let Some(orig) = (unsafe { ansi_slice_to_wide(ptr, len, orig_cp) }) else {
+        return Some((emul, None));
+    };
+    if orig == emul {
+        return Some((emul, None));
+    }
+    let emul_depth = unsafe { existing_path_depth(&emul) };
+    let orig_depth = unsafe { existing_path_depth(&orig) };
+    if orig_depth > emul_depth {
+        Some((orig, Some(emul)))
+    } else {
+        Some((emul, Some(orig)))
+    }
+}
 
 unsafe extern "system" fn hook_create_directory_a(
     path: PCSTR,
@@ -1243,10 +1334,19 @@ unsafe extern "system" fn hook_create_directory_a(
 ) -> BOOL {
     bypass!(ORIG_CREATE_DIRECTORY_A, FnCreateDirectoryA, path, security);
     let cp = config().codepage;
-    match unsafe { ansi_to_wide(path, cp) } {
-        Some(wide) => unsafe { CreateDirectoryW(wide.as_ptr(), security) },
-        None => unsafe { CreateDirectoryW(null(), security) },
+    let Some((primary, fallback)) = (unsafe { resolve_ansi_path(path, cp) }) else {
+        return unsafe { CreateDirectoryW(null(), security) };
+    };
+    let ok = unsafe { CreateDirectoryW(primary.as_ptr(), security) };
+    if ok == 0 {
+        if let Some(fb) = fallback {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_PATH_NOT_FOUND || err == ERROR_INVALID_NAME {
+                return unsafe { CreateDirectoryW(fb.as_ptr(), security) };
+            }
+        }
     }
+    ok
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1271,10 +1371,22 @@ unsafe extern "system" fn hook_create_file_a(
         template_file
     );
     let cp = config().codepage;
-    let wide = unsafe { ansi_to_wide(file_name, cp) };
-    unsafe {
+    let Some((primary, fallback)) = (unsafe { resolve_ansi_path(file_name, cp) }) else {
+        return unsafe {
+            CreateFileW(
+                null(),
+                desired_access,
+                share_mode,
+                security,
+                creation_disposition,
+                flags_and_attributes,
+                template_file,
+            )
+        };
+    };
+    let handle = unsafe {
         CreateFileW(
-            wide.as_ref().map_or(null(), |v| v.as_ptr()),
+            primary.as_ptr(),
             desired_access,
             share_mode,
             security,
@@ -1282,7 +1394,29 @@ unsafe extern "system" fn hook_create_file_a(
             flags_and_attributes,
             template_file,
         )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        if let Some(fb) = fallback {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_FILE_NOT_FOUND
+                || err == ERROR_PATH_NOT_FOUND
+                || err == ERROR_INVALID_NAME
+            {
+                return unsafe {
+                    CreateFileW(
+                        fb.as_ptr(),
+                        desired_access,
+                        share_mode,
+                        security,
+                        creation_disposition,
+                        flags_and_attributes,
+                        template_file,
+                    )
+                };
+            }
+        }
     }
+    handle
 }
 
 // ---------------------------------------------------------------------------
@@ -1908,5 +2042,40 @@ mod tests {
         assert_eq!(off0, 32); // 24 + 2 * 4
         assert_eq!(&buf[off0..off0 + 3], &[0xA4, 0xA3, 0x00]);
         assert_eq!(&buf[off1..off1 + 3], &[0xB7, 0x7C, 0x00]);
+    }
+
+    #[test]
+    fn existing_path_depth_prefers_real_zh_cn_folder_over_mojibake() {
+        let root = std::env::temp_dir().join(format!(
+            "rslh_depth_test_{}",
+            std::process::id()
+        ));
+        let zh_cn_dir = root.join("奶龙（管理员）").join("AppData");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&zh_cn_dir).unwrap();
+
+        let real_path: Vec<u16> = zh_cn_dir
+            .join("new_file.tmp")
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mojibake_path: Vec<u16> = root
+            .join("纇椆ㄗ奪燴埜ㄘ")
+            .join("AppData")
+            .join("new_file.tmp")
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let real_depth = unsafe { existing_path_depth(&real_path) };
+        let fake_depth = unsafe { existing_path_depth(&mojibake_path) };
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(
+            real_depth > fake_depth,
+            "expected real zh-CN path depth ({real_depth}) > mojibake depth ({fake_depth})"
+        );
     }
 }
