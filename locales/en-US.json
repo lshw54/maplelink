@@ -708,6 +708,7 @@
   "client.patch_banner_cached_body": "The {{patch}} official patch is already saved locally: clicking Download & Repair will apply it directly first, then only download any remaining files — it will NOT re-download the full {{total}} client.",
   "client.major": "Major updates use full verification and try a smaller official patch first.",
   "client.applying": "Rebuilding and verifying files",
+  "client.indexing_patch": "Analyzing patch index",
   "client.folder_note": "Only this window's check and repair use it; the game path in Settings is untouched.",
   "client.rate": "{{rate}}/s",
   "client.eta": "{{time}} left",
