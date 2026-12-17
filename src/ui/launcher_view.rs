@@ -377,17 +377,24 @@ impl MapleLinkApp {
         let acct_name = session
             .map(|s| s.session.account_name.clone())
             .unwrap_or_default();
-        let display_acct = if self.config.hide_account_names && !acct_name.is_empty() {
-            "••••••".to_string()
+        let hdr_masked = self.config.hide_account_names
+            && !acct_name.is_empty()
+            && self.revealed_mask_id.as_deref() != Some("hdr-acct");
+        let display_acct = if hdr_masked {
+            "••••••••".to_string()
         } else {
             acct_name.clone()
         };
-        let initial = acct_name
-            .chars()
-            .next()
-            .unwrap_or('?')
-            .to_uppercase()
-            .to_string();
+        let initial = if hdr_masked {
+            "•".to_string()
+        } else {
+            acct_name
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string()
+        };
         let remain_point = session.map(|s| s.remain_point).unwrap_or(0);
         let region = session
             .map(|s| s.session.region.clone())
@@ -721,10 +728,32 @@ impl MapleLinkApp {
                                             )
                                             .child(
                                                 div()
+                                                    .id("hdr-acct-name")
                                                     .overflow_hidden()
                                                     .whitespace_nowrap()
+                                                    .rounded(px(4.0))
+                                                    .when(hdr_masked, |d| {
+                                                        d.px(px(6.0))
+                                                            .py(px(1.0))
+                                                            .bg(p.surface_hover)
+                                                            .text_color(p.text_faint)
+                                                    })
+                                                    .when(!hdr_masked, |d| d.text_color(p.text_dim))
                                                     .text_size(px(12.0))
-                                                    .text_color(p.text_dim)
+                                                    .on_hover(cx.listener(|this, hovered, _, cx| {
+                                                        if !this.config.hide_account_names {
+                                                            return;
+                                                        }
+                                                        if *hovered {
+                                                            this.revealed_mask_id =
+                                                                Some("hdr-acct".into());
+                                                        } else if this.revealed_mask_id.as_deref()
+                                                            == Some("hdr-acct")
+                                                        {
+                                                            this.revealed_mask_id = None;
+                                                        }
+                                                        cx.notify();
+                                                    }))
                                                     .child(display_acct),
                                             ),
                                     )
@@ -1257,11 +1286,15 @@ impl MapleLinkApp {
                         } else {
                             rgb(0x4ade80)
                         };
-                        let label = if self.config.hide_account_names {
-                            "••••".to_string()
+                        let mask_key = format!("stab-{i}");
+                        let tab_masked = self.config.hide_account_names
+                            && self.revealed_mask_id.as_deref() != Some(mask_key.as_str());
+                        let label = if tab_masked {
+                            "••••••".to_string()
                         } else {
                             s.session.account_name.clone()
                         };
+                        let mask_key_hover = mask_key.clone();
                         div()
                             .id(SharedString::from(format!("stab-wrap-{i}")))
                             .flex()
@@ -1280,6 +1313,19 @@ impl MapleLinkApp {
                             .when(is_drop_target, |d| d.border_l_2().border_color(p.accent))
                             .hover(|s| s.bg(p.surface_hover))
                             .cursor_pointer()
+                            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                                if !this.config.hide_account_names {
+                                    return;
+                                }
+                                if *hovered {
+                                    this.revealed_mask_id = Some(mask_key_hover.clone());
+                                } else if this.revealed_mask_id.as_deref()
+                                    == Some(mask_key_hover.as_str())
+                                {
+                                    this.revealed_mask_id = None;
+                                }
+                                cx.notify();
+                            }))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
@@ -1580,18 +1626,24 @@ impl MapleLinkApp {
                         let acct_id_sel = acct.id.clone();
                         let acct_id_copy = acct.id.clone();
                         let acct_for_ctx = acct.clone();
-                        let name_shown = if self.config.hide_account_names {
+                        let mask_key = format!("acct-card-{idx}");
+                        let acct_masked = self.config.hide_account_names
+                            && self.revealed_mask_id.as_deref() != Some(mask_key.as_str());
+                        let name_shown = if acct_masked {
                             "••••••".to_string()
                         } else {
                             acct.display_name.clone()
                         };
-                        let initial = acct
-                            .display_name
-                            .chars()
-                            .next()
-                            .unwrap_or('?')
-                            .to_uppercase()
-                            .to_string();
+                        let initial = if acct_masked {
+                            "•".to_string()
+                        } else {
+                            acct.display_name
+                                .chars()
+                                .next()
+                                .unwrap_or('?')
+                                .to_uppercase()
+                                .to_string()
+                        };
 
                         let is_dragging = self.dragging_acct_idx == Some(idx);
 
@@ -1618,6 +1670,19 @@ impl MapleLinkApp {
                             .when(is_dragging, |d| d.opacity(0.6))
                             .cursor_pointer()
                             .hover(|s| s.border_color(p.accent).bg(p.surface_hover))
+                            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                                if !this.config.hide_account_names {
+                                    return;
+                                }
+                                if *hovered {
+                                    this.revealed_mask_id = Some(mask_key.clone());
+                                } else if this.revealed_mask_id.as_deref()
+                                    == Some(mask_key.as_str())
+                                {
+                                    this.revealed_mask_id = None;
+                                }
+                                cx.notify();
+                            }))
                             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                                 if this.dragging_acct_idx.is_some() {
                                     this.drag_move_account(idx, cx);
@@ -1715,9 +1780,16 @@ impl MapleLinkApp {
                                     .max_w_full()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
+                                    .rounded(px(4.0))
+                                    .when(acct_masked, |d| {
+                                        d.px(px(7.0))
+                                            .py(px(1.0))
+                                            .bg(p.surface_hover)
+                                            .text_color(p.text_faint)
+                                    })
+                                    .when(!acct_masked, |d| d.text_color(p.text))
                                     .text_size(px(12.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(p.text)
                                     .child(name_shown),
                             )
                     }))
@@ -1735,18 +1807,24 @@ impl MapleLinkApp {
                         let acct_id_sel = acct.id.clone();
                         let acct_id_copy = acct.id.clone();
                         let acct_for_ctx = acct.clone();
-                        let name_shown = if self.config.hide_account_names {
+                        let mask_key = format!("acct-list-{idx}");
+                        let acct_masked = self.config.hide_account_names
+                            && self.revealed_mask_id.as_deref() != Some(mask_key.as_str());
+                        let name_shown = if acct_masked {
                             "••••••".to_string()
                         } else {
                             acct.display_name.clone()
                         };
-                        let initial = acct
-                            .display_name
-                            .chars()
-                            .next()
-                            .unwrap_or('?')
-                            .to_uppercase()
-                            .to_string();
+                        let initial = if acct_masked {
+                            "•".to_string()
+                        } else {
+                            acct.display_name
+                                .chars()
+                                .next()
+                                .unwrap_or('?')
+                                .to_uppercase()
+                                .to_string()
+                        };
 
                         let is_dragging = self.dragging_acct_idx == Some(idx);
 
@@ -1777,6 +1855,19 @@ impl MapleLinkApp {
                             .when(is_dragging, |d| d.opacity(0.6))
                             .cursor_pointer()
                             .hover(|s| s.bg(p.surface_hover))
+                            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                                if !this.config.hide_account_names {
+                                    return;
+                                }
+                                if *hovered {
+                                    this.revealed_mask_id = Some(mask_key.clone());
+                                } else if this.revealed_mask_id.as_deref()
+                                    == Some(mask_key.as_str())
+                                {
+                                    this.revealed_mask_id = None;
+                                }
+                                cx.notify();
+                            }))
                             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                                 if this.dragging_acct_idx.is_some() {
                                     this.drag_move_account(idx, cx);
@@ -1851,9 +1942,16 @@ impl MapleLinkApp {
                                         div()
                                             .overflow_hidden()
                                             .whitespace_nowrap()
+                                            .rounded(px(4.0))
+                                            .when(acct_masked, |d| {
+                                                d.px(px(6.0))
+                                                    .py(px(1.0))
+                                                    .bg(p.surface_hover)
+                                                    .text_color(p.text_faint)
+                                            })
+                                            .when(!acct_masked, |d| d.text_color(p.text))
                                             .text_size(px(if compact { 11.0 } else { 12.0 }))
                                             .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(p.text)
                                             .child(name_shown),
                                     )
                                     .child(widgets::pill_badge(
