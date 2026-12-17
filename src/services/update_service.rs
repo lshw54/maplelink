@@ -500,10 +500,9 @@ pub async fn test_github_connectivity(client: &reqwest::Client, hosts_enabled: b
 pub async fn download_update_with_progress(
     client: &reqwest::Client,
     download_url: &str,
-    app_handle: &tauri::AppHandle,
+    on_progress: impl Fn(u64, u64, u64) + Send + Sync,
 ) -> Result<Vec<u8>, UpdateError> {
     use futures_util::StreamExt;
-    use tauri::Emitter;
 
     tracing::info!("downloading update from {download_url}");
 
@@ -576,14 +575,7 @@ pub async fn download_update_with_progress(
                     if last_emit.elapsed().as_millis() >= 200 {
                         let elapsed = start.elapsed().as_secs_f64().max(0.001);
                         let speed = (downloaded as f64 / elapsed) as u64;
-                        let _ = app_handle.emit(
-                            "update-download-progress",
-                            serde_json::json!({
-                                "downloaded": downloaded,
-                                "total": total,
-                                "speed": speed,
-                            }),
-                        );
+                        on_progress(downloaded, total, speed);
                         last_emit = std::time::Instant::now();
                     }
                 }
@@ -600,10 +592,7 @@ pub async fn download_update_with_progress(
         if stream_failed {
             // Fallback: re-download without streaming
             tracing::info!("retrying download without streaming...");
-            let _ = app_handle.emit(
-                "update-download-progress",
-                serde_json::json!({ "downloaded": 0u64, "total": total, "speed": 0u64 }),
-            );
+            on_progress(0, total, 0);
 
             let fallback_resp = client
                 .get(download_url)
@@ -633,28 +622,14 @@ pub async fn download_update_with_progress(
                 reason: format!("fallback read error: {reason}"),
             })?;
 
-            let _ = app_handle.emit(
-                "update-download-progress",
-                serde_json::json!({
-                    "downloaded": bytes.len() as u64,
-                    "total": bytes.len() as u64,
-                    "speed": 0u64,
-                }),
-            );
+            on_progress(bytes.len() as u64, bytes.len() as u64, 0);
 
             bytes.to_vec()
         } else {
             // Final progress event
             let elapsed = start.elapsed().as_secs_f64().max(0.001);
             let speed = (downloaded as f64 / elapsed) as u64;
-            let _ = app_handle.emit(
-                "update-download-progress",
-                serde_json::json!({
-                    "downloaded": downloaded,
-                    "total": total,
-                    "speed": speed,
-                }),
-            );
+            on_progress(downloaded, total, speed);
             buf
         }
     };
