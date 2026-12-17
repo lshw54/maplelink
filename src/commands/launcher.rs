@@ -2,7 +2,7 @@
 //!
 //! Thin wrappers: validate inputs, delegate to core/service, map errors to [`ErrorDto`].
 
-use tauri::State;
+use std::sync::Arc;
 
 use crate::core::auth;
 use crate::core::error::to_dto;
@@ -10,6 +10,7 @@ use crate::core::game_launcher;
 use crate::models::app_state::AppState;
 use crate::models::error::ErrorDto;
 use crate::models::game_account::GameCredentials;
+use crate::runtime::AppRuntime;
 use crate::services::{
     beanfun_service, game_env_service, game_launch_service, lr_service, process_service,
 };
@@ -29,14 +30,13 @@ use crate::services::{
 /// 6. Auto-detect system locale; if not zh-TW/zh-HK, launch via Locale Remulator
 /// 7. Otherwise: launch game directly
 /// 8. Record PID
-#[tauri::command]
 pub async fn launch_game(
-    app: tauri::AppHandle,
+    rt: Arc<AppRuntime>,
     session_id: String,
     account_id: String,
     otp: Option<String>,
-    state: State<'_, AppState>,
 ) -> Result<u32, ErrorDto> {
+    let state = &rt.state;
     // 1. Validate input
     auth::validate_input("account_id", &account_id).map_err(to_dto)?;
 
@@ -89,7 +89,8 @@ pub async fn launch_game(
 
     let pid = if use_lr {
         game_launch_service::launch_with_lr(
-            &app,
+            rt.dirs.data_dir.clone(),
+            config.lr_fallback_dir.clone(),
             &launch_cmd,
             config.traditional_login,
             &config.region,
@@ -141,7 +142,7 @@ pub async fn launch_game(
         let ss_clone = ss.clone();
         let lr_pid = if use_lr { pid } else { 0 };
         let acct = account_id_for_track.clone();
-        tauri::async_runtime::spawn(async move {
+        rt.spawn(async move {
             // If launched via LR, wait for LRProc.exe to exit first (up to 10s)
             if lr_pid > 0 {
                 for _ in 0..100 {
@@ -226,9 +227,9 @@ pub async fn launch_game(
     // 9. Auto-kill Patcher.exe (respects config toggle)
     if config.auto_kill_patcher {
         let game_dir = launch_cmd.working_dir.clone();
-        let app_for_patcher = app.clone();
-        tauri::async_runtime::spawn(async move {
-            game_launch_service::kill_patcher_loop(&game_dir, &app_for_patcher).await;
+        let rt_for_patcher = rt.clone();
+        rt.spawn(async move {
+            game_launch_service::kill_patcher_loop(&game_dir, rt_for_patcher).await;
         });
     }
 
@@ -236,7 +237,7 @@ pub async fn launch_game(
     // MapleStory shows a launcher window with a Play button before the actual
     // game starts. When skipPlayConfirm is enabled, we auto-close it.
     if config.skip_play_confirm {
-        tauri::async_runtime::spawn(async move {
+        rt.spawn(async move {
             game_launch_service::skip_play_window_loop().await;
         });
     }
@@ -250,12 +251,11 @@ pub async fn launch_game(
 /// Validates the game path, then launches with LR or directly based on
 /// system locale. No OTP or credentials are passed — the game starts
 /// at its own login screen.
-#[tauri::command]
 pub async fn launch_game_direct(
     updated_dir: Option<String>,
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    rt: Arc<AppRuntime>,
 ) -> Result<u32, ErrorDto> {
+    let state = &rt.state;
     let mut config = state.config.read().await.clone();
     config.game_path =
         game_env_service::resolve_game_path(&config.game_path).map_err(ErrorDto::from)?;
@@ -291,9 +291,16 @@ pub async fn launch_game_direct(
     let use_lr = !system_is_zhtw;
 
     let pid = if use_lr {
-        game_launch_service::launch_with_lr(&app, &launch_cmd, true, &config.region, &dummy_creds)
-            .await
-            .map_err(to_dto)?
+        game_launch_service::launch_with_lr(
+            rt.dirs.data_dir.clone(),
+            config.lr_fallback_dir.clone(),
+            &launch_cmd,
+            true,
+            &config.region,
+            &dummy_creds,
+        )
+        .await
+        .map_err(to_dto)?
     } else {
         process_service::spawn_process(&launch_cmd.executable, &launch_cmd.working_dir, &[])
             .await
@@ -313,7 +320,7 @@ pub async fn launch_game_direct(
     {
         let ss_clone = ss.clone();
         let lr_pid = if use_lr { pid } else { 0 };
-        tauri::async_runtime::spawn(async move {
+        rt.spawn(async move {
             if lr_pid > 0 {
                 for _ in 0..100 {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -379,14 +386,14 @@ pub async fn launch_game_direct(
     // Auto-kill patcher
     if config.auto_kill_patcher {
         let game_dir = launch_cmd.working_dir.clone();
-        let app_for_patcher = app.clone();
-        tauri::async_runtime::spawn(async move {
-            game_launch_service::kill_patcher_loop(&game_dir, &app_for_patcher).await;
+        let rt_for_patcher = rt.clone();
+        rt.spawn(async move {
+            game_launch_service::kill_patcher_loop(&game_dir, rt_for_patcher).await;
         });
     }
 
     if config.skip_play_confirm {
-        tauri::async_runtime::spawn(async move {
+        rt.spawn(async move {
             game_launch_service::skip_play_window_loop().await;
         });
     }
@@ -398,14 +405,12 @@ pub async fn launch_game_direct(
 /// Check if any MapleStory process is currently running across ALL sessions.
 ///
 /// Checks both tracked PIDs and the MapleStory window class name.
-#[tauri::command]
-pub async fn is_game_running(state: State<'_, AppState>) -> Result<bool, ErrorDto> {
+pub async fn is_game_running(state: &AppState) -> Result<bool, ErrorDto> {
     Ok(state.is_any_game_running().await)
 }
 
 /// Return the PID of the currently tracked MapleStory process across ALL sessions, or 0 if none.
-#[tauri::command]
-pub async fn get_game_pid(state: State<'_, AppState>) -> Result<u32, ErrorDto> {
+pub async fn get_game_pid(state: &AppState) -> Result<u32, ErrorDto> {
     Ok(state.get_any_game_pid().await)
 }
 
@@ -422,8 +427,7 @@ const KILL_INTERVAL_MS: u64 = 200;
 
 /// Kill all running MapleStory processes across ALL sessions and clear tracked
 /// PIDs. Returns whether the game is confirmed gone.
-#[tauri::command]
-pub async fn kill_game(state: State<'_, AppState>) -> Result<bool, ErrorDto> {
+pub async fn kill_game(state: &AppState) -> Result<bool, ErrorDto> {
     // Kill all tracked PIDs across all sessions
     let sessions = state.sessions.read().await;
     for ss in sessions.values() {
