@@ -15,12 +15,11 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager};
-
-use crate::models::app_state::AppState;
 use crate::models::error::{ErrorCategory, ErrorDto};
 use crate::models::session::Region;
+use crate::runtime::{AppEvent, AppRuntime};
 use crate::services::cookie_native;
+use crate::services::native_webview::{self, WebviewOptions};
 use crate::services::webview_util::WEBVIEW_USER_AGENT;
 
 /// Galaxy classic (mstc) login entry. Issues a fresh OTT, stores it in the page's
@@ -77,7 +76,7 @@ fn auto_login_script(region: Region, always_pick: bool) -> String {
   // Report state to the app over IPC. Setting document.title looks tempting but
   // does not reach the native window title, so the app never sees it.
   function report(cmd) {{
-    if (window.__TAURI_INTERNALS__) window.__TAURI_INTERNALS__.invoke(cmd);
+    if (window.__maplelinkInvoke) window.__maplelinkInvoke(cmd);
   }}
 
   function tick() {{
@@ -102,8 +101,8 @@ fn auto_login_script(region: Region, always_pick: bool) -> String {
         var name = ((lbl && lbl.innerText) || '').trim();
         return {{ value: r.value, label: name || r.value }};
       }});
-      if (window.__TAURI_INTERNALS__) {{
-        window.__TAURI_INTERNALS__.invoke('classic_accounts_found', {{ accounts: list }});
+      if (window.__maplelinkInvoke) {{
+        window.__maplelinkInvoke('classic_accounts_found', {{ accounts: list }});
       }}
     }} else if (document.querySelector('input[type=password]')) {{
       // A real password field is on screen, so the session didn't carry.
@@ -159,34 +158,35 @@ pub fn mark_ngm_missing() {
 
 /// Hand the GamaPass account list to the frontend and pause the launch timeout.
 /// Invoked from the injected script when the chooser lists more than one account.
-pub fn accounts_found(accounts: Vec<ClassicAccount>, app: &tauri::AppHandle) {
+pub fn accounts_found(accounts: Vec<ClassicAccount>, rt: &AppRuntime) {
     tracing::info!(
         "classic: GamaPass chooser listed {} accounts",
         accounts.len()
     );
     AWAITING_ACCOUNT.store(true, Ordering::SeqCst);
-    let _ = app.emit("classic-select-account", accounts);
+    rt.emit(AppEvent::ClassicSelectAccount(accounts));
 }
 
-/// Apply the user's pick in the classic window and resume the launch timeout.
-pub fn pick_account(value: &str, app: &tauri::AppHandle) -> Result<(), ErrorDto> {
-    let win = app
-        .get_webview_window("classic-login")
-        .ok_or_else(|| ErrorDto {
+pub fn pick_account(value: &str) -> Result<(), ErrorDto> {
+    if !native_webview::exists("classic-login") {
+        return Err(ErrorDto {
             code: "CLASSIC_WINDOW_GONE".to_string(),
             message: "The classic portal window is no longer open".to_string(),
             category: ErrorCategory::Process,
             details: None,
-        })?;
-    // serde_json renders a correctly escaped JS string literal for any value.
+        });
+    }
     let literal = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
-    win.eval(format!("window.__mlPickClassicAccount({literal});"))
-        .map_err(|e| ErrorDto {
-            code: "CLASSIC_PICK_FAILED".to_string(),
-            message: format!("Failed to select the game account: {e}"),
-            category: ErrorCategory::Process,
-            details: None,
-        })?;
+    native_webview::eval(
+        "classic-login",
+        &format!("window.__mlPickClassicAccount({literal});"),
+    )
+    .map_err(|e| ErrorDto {
+        code: "CLASSIC_PICK_FAILED".to_string(),
+        message: format!("Failed to select the game account: {e}"),
+        category: ErrorCategory::Process,
+        details: None,
+    })?;
     AWAITING_ACCOUNT.store(false, Ordering::SeqCst);
     Ok(())
 }
@@ -410,30 +410,17 @@ pub fn self_check(_manual_path: &str) -> ClassicCheck {
 /// the game once it lands, reusing the session's cookies so no re-login is needed.
 pub async fn open_classic_login(
     session_id: String,
-    app: tauri::AppHandle,
-    state: &AppState,
+    rt: Arc<AppRuntime>,
 ) -> Result<(), ErrorDto> {
-    use tauri::WebviewWindowBuilder;
-
-    // TW keeps Classic and the regular server on separate logins — signing in to
-    // one gets you nowhere on the other — so a TW classic sign-in starts from
-    // scratch on the galaxy side. Called with no session id we seed nothing and
-    // let the portal run its own GamaPass flow (the password form is detected and
-    // the window revealed). HK is interoperable, so it keeps passing its session
-    // and riding the SSO through without interaction.
+    let state = &rt.state;
     let ss = if session_id.is_empty() {
         None
     } else {
         Some(state.require_session(&session_id).await?)
     };
-    // No session means no cookies to ride in on, so a sign-in is certain rather
-    // than something to detect: show the portal straight away instead of hiding
-    // a login form behind the launch spinner.
     let needs_manual = ss.is_none();
     let label = "classic-login";
 
-    // The portal offers both HK-beanfun and GamaPass sign-in; auto-click the one
-    // matching this session's region. Sessionless means the TW GamaPass path.
     let region = match ss.as_ref() {
         Some(ss) => ss
             .session
@@ -447,34 +434,22 @@ pub async fn open_classic_login(
     let always_pick = state.config.read().await.debug_logging;
     let init_script = auto_login_script(region, always_pick);
 
-    if let Some(existing) = app.get_webview_window(label) {
-        let _ = existing.destroy();
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    if native_webview::exists(label) {
+        native_webview::close(label);
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 
-    // A GamaPass classic login runs straight off the back of the GamaPass login
-    // window closing. Creating a webview while another one is still tearing down
-    // fails with ERROR_INVALID_STATE (0x8007139F) — and Tauri still hands back a
-    // window, just one with no webview inside, so every handler below then times
-    // out and nothing ever loads. Wait for those windows to actually be gone,
-    // then let the runtime settle.
-    let mut waited = false;
     for _ in 0..30 {
         let busy = ["gamepass-login", "recaptcha_window"]
             .iter()
-            .any(|l| app.get_webview_window(l).is_some());
+            .any(|l| native_webview::exists(l));
         if !busy {
             break;
         }
-        waited = true;
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    if waited {
-        tracing::info!("classic: waited for a closing login webview before opening the portal");
-    }
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
-    // Seed the session's beanfun cookies so the HK SSO step skips re-login.
     let seed_cookies = match ss.as_ref() {
         None => Vec::new(),
         Some(ss) => cookie_native::cookies_from_jar(
@@ -486,75 +461,55 @@ pub async fn open_classic_login(
                 super::beanfun_service::TW_LOGIN,
                 &format!("https://{}/", super::beanfun_service::TW_HOST),
                 &format!("https://{}/", super::beanfun_service::TW_AUTH_HOST),
-                // Classic's GamaPass button goes to openid.beanfun.com/login/index
-                // (clientid 17599671-…, redirecting to galaxy .../mstc/beanfun).
-                // Without this origin's cookies that hop starts logged out and the
-                // portal falls back to asking for the password again.
                 "https://openid.beanfun.com/",
             ],
         ),
     };
 
-    let data_dir = app.path().app_data_dir().map_err(|e| ErrorDto {
-        code: "SYS_PATH_ERROR".to_string(),
-        message: format!("Failed to get app data dir: {e}"),
+    let rt_msg = rt.clone();
+    let on_msg: native_webview::MessageHandler = Arc::new(move |cmd, args| match cmd.as_str() {
+        "classic_needs_login" => mark_needs_login(),
+        "classic_ngm_missing" => mark_ngm_missing(),
+        "classic_accounts_found" => {
+            if let Some(arr) = args.get("accounts") {
+                if let Ok(list) = serde_json::from_value::<Vec<ClassicAccount>>(arr.clone()) {
+                    accounts_found(list, &rt_msg);
+                }
+            }
+        }
+        _ => {}
+    });
+
+    let browser_args = crate::services::webview_util::browser_args(state).await;
+    native_webview::open_window(WebviewOptions {
+        label: label.to_string(),
+        title: "新楓之谷：經典版".to_string(),
+        url: "about:blank".to_string(),
+        width: 1024,
+        height: 720,
+        resizable: true,
+        visible: false,
+        user_data_folder: Some(rt.dirs.data_dir.join("EBWebView")),
+        browser_args,
+        user_agent: Some(WEBVIEW_USER_AGENT.to_string()),
+        init_script: Some(init_script),
+        on_message: Some(on_msg),
+        ..Default::default()
+    })
+    .map_err(|e| ErrorDto {
+        code: "SYS_POPUP_FAILED".to_string(),
+        message: format!("Failed to open classic portal: {e}"),
         category: ErrorCategory::Process,
         details: None,
     })?;
 
-    let build_portal = |data_dir: std::path::PathBuf| {
-        WebviewWindowBuilder::new(
-            &app,
-            label,
-            tauri::WebviewUrl::External("about:blank".parse().unwrap()),
-        )
-        .title("新楓之谷：經典版")
-        .inner_size(1024.0, 720.0)
-        .min_inner_size(400.0, 300.0)
-        .decorations(true)
-        .resizable(true)
-        .center()
-        .visible(false)
-        .data_directory(data_dir)
-        .user_agent(WEBVIEW_USER_AGENT)
-        .initialization_script(&init_script)
-        .build()
-        .map_err(|e| ErrorDto {
-            code: "SYS_POPUP_FAILED".to_string(),
-            message: format!("Failed to open classic portal: {e}"),
-            category: ErrorCategory::Process,
-            details: None,
-        })
-    };
+    let _ = cookie_native::register_new_window_handler(label);
+    let _ = cookie_native::seed_cookies_native(label, &seed_cookies);
 
-    let mut win = build_portal(data_dir.clone())?;
-
-    // This talks to the webview over COM, so it failing is how a
-    // window-without-a-webview shows up (webview creation is logged by the
-    // runtime but still yields a window). Rebuild once rather than run the whole
-    // flow against a dead window and time out much later. It doubles as the
-    // liveness probe for the sessionless path, where there are no cookies to
-    // seed and seeding would return Ok without touching the webview at all.
-    if let Err(e) = cookie_native::register_new_window_handler(win.as_ref()) {
-        tracing::warn!("classic portal: webview looks dead ({e}) — rebuilding the window");
-        let _ = win.destroy();
-        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-        win = build_portal(data_dir)?;
-        if let Err(e) = cookie_native::register_new_window_handler(win.as_ref()) {
-            tracing::warn!("classic portal: NewWindowRequested handler failed again: {e}");
-        }
-    }
-    if let Err(e) = cookie_native::seed_cookies_native(win.as_ref(), &seed_cookies) {
-        tracing::warn!("classic portal: native cookie seeding failed: {e}");
-    }
-
-    // Intercept the portal's own ngm:// launch: cancel WebView2's prompt and start
-    // NGM ourselves. The flag lets the poll task react (close on success, reveal
-    // for manual launch on failure).
     let manual_ngm = state.config.read().await.classic_ngm_path.clone();
     let flag = Arc::new(AtomicU8::new(PENDING));
     let flag_cb = flag.clone();
-    let intercept_ok = cookie_native::register_external_uri_handler(&win, move |url| {
+    let intercept_ok = cookie_native::register_external_uri_handler(label, move |url| {
         if !(url.starts_with("ngm:") || url.starts_with("nexonplug:")) {
             return;
         }
@@ -571,91 +526,59 @@ pub async fn open_classic_login(
     .inspect_err(|e| tracing::warn!("classic: external-uri interception unavailable: {e}"))
     .is_ok();
 
-    let _ = win.eval(format!("window.location.href = '{CLASSIC_ENTRY_URL}';"));
+    let _ = native_webview::navigate(label, CLASSIC_ENTRY_URL);
 
     if needs_manual {
-        tracing::info!("classic: no session — showing the portal for its own sign-in");
-        let _ = app.emit("classic-needs-login", ());
-        let _ = win.show();
-        let _ = win.set_focus();
+        rt.emit(AppEvent::ClassicNeedsLogin);
+        native_webview::show(label);
     }
 
-    // Without interception the prompt can't be suppressed — reveal the window so
-    // the user can complete the launch by hand.
     if !intercept_ok {
-        let _ = win.show();
-        let _ = win.set_focus();
+        native_webview::show(label);
         return Ok(());
     }
 
-    // Hidden auto-launch: wait for the intercept to fire, then close (success) or
-    // reveal for manual completion (failure / timeout).
     AWAITING_ACCOUNT.store(false, Ordering::SeqCst);
     NEEDS_LOGIN.store(false, Ordering::SeqCst);
     NGM_MISSING.store(false, Ordering::SeqCst);
-    tauri::async_runtime::spawn(async move {
-        tracing::info!("classic portal running (hidden), waiting for launch");
-        // Ticks are 500ms. The galaxy SSO → GamaPass → portal chain routinely
-        // takes well past half a minute, so stay hidden for a good while before
-        // giving up on it; revealing early only puts a half-loaded page in the
-        // user's face. After revealing we keep watching, because the portal often
-        // does fire its launch late — that has to end in success, not a stale
-        // "failed". A separate allowance covers time spent in the account picker.
-        const HIDDEN_TICKS: u32 = 180; // 90s before showing the portal
-        const LATE_TICKS: u32 = 240; // then 120s more, still watching
-        const AWAIT_TICKS: u32 = 600; // 5 min of the user picking an account
+    let rt_poll = rt.clone();
+    rt.spawn(async move {
+        const HIDDEN_TICKS: u32 = 180;
+        const LATE_TICKS: u32 = 240;
+        const AWAIT_TICKS: u32 = 600;
         let mut ticks: u32 = 0;
         let mut waiting_ticks: u32 = 0;
         let mut revealed = needs_manual;
         let mut manual_login = needs_manual;
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            if win.title().is_err() {
-                return; // window gone
-            }
-            // NGM isn't installed — the portal shows the official install guide.
-            // Reveal it (so the user gets that guide) and report the failure now
-            // instead of waiting out the timeout.
-            if NGM_MISSING.load(Ordering::SeqCst) {
-                tracing::warn!("classic: NGM install guide shown — not installed");
-                let _ = win.app_handle().emit("classic-launch-failed", ());
-                let _ = win.show();
-                let _ = win.set_focus();
+            if !native_webview::exists(label) {
                 return;
             }
-            // Classic wants a sign-in of its own (on TW it is a separate login
-            // from the regular server, so this is normal, not a failure). Show
-            // the portal at once and let the user finish it there — the launch
-            // carries on from this same loop afterwards.
+            if NGM_MISSING.load(Ordering::SeqCst) {
+                rt_poll.emit(AppEvent::ClassicLaunchFailed);
+                native_webview::show(label);
+                return;
+            }
             if NEEDS_LOGIN.load(Ordering::SeqCst) && !manual_login {
                 manual_login = true;
                 revealed = true;
-                tracing::info!("classic: portal is asking for a sign-in — revealing it");
-                let _ = win.app_handle().emit("classic-needs-login", ());
-                let _ = win.show();
-                let _ = win.set_focus();
+                rt_poll.emit(AppEvent::ClassicNeedsLogin);
+                native_webview::show(label);
             }
             match flag.load(Ordering::SeqCst) {
                 LAUNCHED => {
-                    // Also the late path: a launch after the reveal replaces the
-                    // reported timeout with success and closes the portal.
-                    tracing::info!("classic: launch detected after {}s", ticks / 2);
-                    let _ = win.app_handle().emit("classic-launched", ());
-                    let _ = win.destroy();
+                    rt_poll.emit(AppEvent::ClassicLaunched);
+                    native_webview::close(label);
                     return;
                 }
                 FAILED => {
-                    let _ = win.app_handle().emit("classic-launch-failed", ());
-                    let _ = win.show();
-                    let _ = win.set_focus();
+                    rt_poll.emit(AppEvent::ClassicLaunchFailed);
+                    native_webview::show(label);
                     return;
                 }
                 _ => {}
             }
-            // The account chooser is up: hold the launch countdown, the user is
-            // deciding. Only the (much longer) waiting budget ticks down.
-            // Both "a human is typing" states draw on the same long allowance
-            // rather than the launch countdown.
             if manual_login || AWAITING_ACCOUNT.load(Ordering::SeqCst) {
                 waiting_ticks += 1;
                 if waiting_ticks >= AWAIT_TICKS {
@@ -666,10 +589,8 @@ pub async fn open_classic_login(
             ticks += 1;
             if !revealed && ticks >= HIDDEN_TICKS {
                 revealed = true;
-                tracing::warn!("classic: no launch yet — revealing portal, still watching");
-                let _ = win.app_handle().emit("classic-launch-timeout", ());
-                let _ = win.show();
-                let _ = win.set_focus();
+                rt_poll.emit(AppEvent::ClassicLaunchTimeout);
+                native_webview::show(label);
             }
             if ticks >= HIDDEN_TICKS + LATE_TICKS {
                 break;
@@ -677,10 +598,8 @@ pub async fn open_classic_login(
         }
         AWAITING_ACCOUNT.store(false, Ordering::SeqCst);
         if !revealed {
-            tracing::warn!("classic: gave up waiting — revealing portal");
-            let _ = win.app_handle().emit("classic-launch-timeout", ());
-            let _ = win.show();
-            let _ = win.set_focus();
+            rt_poll.emit(AppEvent::ClassicLaunchTimeout);
+            native_webview::show(label);
         }
     });
 
