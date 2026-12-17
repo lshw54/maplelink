@@ -19,55 +19,70 @@ impl MapleLinkApp {
         }
         div()
             .absolute()
-            .bottom(px(34.0))
-            .left(px(12.0))
+            .bottom(px(32.0))
             .right(px(12.0))
             .flex()
             .flex_col()
+            .items_end()
             .gap(px(6.0))
             .children(self.toasts.iter().map(|toast| {
                 let id = toast.id;
-                let (bg, border, fg, icon) = match toast.kind {
-                    ToastKind::Success => (p.surface, p.success, p.success, "✓"),
-                    ToastKind::Error => (p.surface, p.danger, p.danger, "✕"),
-                    ToastKind::Loading => (p.surface, p.accent, p.accent, "⏳"),
-                    ToastKind::Info => (p.surface, p.border, p.text, "ℹ"),
+                let (border, fg, icon_name) = match toast.kind {
+                    ToastKind::Success => (gpui::rgba(0x22c55e66).into(), p.success, "check"),
+                    ToastKind::Error => (p.danger, p.danger, "info"),
+                    ToastKind::Loading => (p.accent_border, p.accent, "refresh"),
+                    ToastKind::Info => (p.border, p.text_dim, "info"),
                 };
                 crate::ui::anim::toast_enter(
                     div()
                         .id(SharedString::from(format!("toast-{id}")))
                         .flex()
-                        .items_center()
-                        .justify_between()
+                        .items_start()
                         .gap(px(8.0))
-                        .px(px(10.0))
-                        .py(px(7.0))
+                        .max_w(px(296.0))
+                        .px(px(12.0))
+                        .py(px(9.0))
                         .rounded(px(8.0))
-                        .bg(bg)
+                        .bg(p.bg)
                         .border_1()
                         .border_color(border)
-                        .shadow_md()
+                        .shadow(vec![gpui::BoxShadow {
+                            color: gpui::rgba(0x00000070).into(),
+                            offset: gpui::point(px(0.0), px(6.0)),
+                            blur_radius: px(18.0),
+                            spread_radius: px(0.0),
+                            inset: false,
+                        }])
                         .cursor_pointer()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.dismiss_toast(id, cx);
                         }))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
+                                .mt(px(1.5))
+                                .flex_shrink_0()
+                                .child(crate::ui::icons::icon(icon_name, 13.0).text_color(fg)),
+                        )
+                        .child(
+                            div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().text_size(px(12.0)).text_color(fg).child(icon))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_size(px(11.5))
-                                        .text_color(p.text)
-                                        .child(toast.message.clone()),
-                                ),
+                                .text_size(px(12.0))
+                                .text_color(p.text)
+                                .child(toast.message.clone()),
                         )
-                        .child(div().text_size(px(11.0)).text_color(p.text_faint).child("×")),
+                        .child(
+                            div()
+                                .mt(px(2.0))
+                                .flex_shrink_0()
+                                .child(
+                                    crate::ui::icons::icon("close", 10.0)
+                                        .text_color(p.text_faint),
+                                ),
+                        ),
                     ("toast-anim", id),
                 )
             }))
