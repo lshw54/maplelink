@@ -25,6 +25,7 @@ pub mod http_util;
 pub mod local_proxy;
 pub mod log_service;
 pub mod lr_service;
+pub mod native_webview;
 pub mod network_service;
 pub mod passkey_manager;
 pub mod prefs;
