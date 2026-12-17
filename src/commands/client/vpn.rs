@@ -127,7 +127,7 @@ async fn run(
     job: Job,
     cancel: Cancel,
 ) -> io::Result<Result<DownloadReport, String>> {
-    let (_work, mut child) = spawn().await?;
+    let (_work, mut child, pid) = spawn().await?;
     let mut input = child.stdin.take().unwrap();
     let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
     let mut data = serde_json::to_vec(&job)?;
@@ -154,6 +154,9 @@ async fn run(
     }
     drop(input);
     let status = child.wait().await?;
+    if pid != 0 {
+        crate::services::local_proxy::unregister_helper_pid(pid);
+    }
     Ok(result.unwrap_or_else(|| Err(format!("VPN downloader exited ({status})"))))
 }
 
@@ -186,7 +189,7 @@ impl WireManifest {
     }
 }
 
-async fn spawn() -> io::Result<(tempfile::TempDir, tokio::process::Child)> {
+async fn spawn() -> io::Result<(tempfile::TempDir, tokio::process::Child, u32)> {
     use std::process::Stdio;
     let work = tempfile::Builder::new().prefix("MapleLink-").tempdir()?;
     let exe = work.path().join("MapleStory.exe");
@@ -200,8 +203,12 @@ async fn spawn() -> io::Result<(tempfile::TempDir, tokio::process::Child)> {
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    let pid = child.id().unwrap_or(0);
+    if pid != 0 {
+        crate::services::local_proxy::register_helper_pid(pid);
+    }
 
-    Ok((work, child))
+    Ok((work, child, pid))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -221,7 +228,7 @@ pub(super) async fn manifest(
 }
 
 async fn fetch(rt: &crate::runtime::AppRuntime, dir: PathBuf) -> io::Result<WireManifest> {
-    let (_work, mut child) = spawn().await?;
+    let (_work, mut child, pid) = spawn().await?;
     let mut input = child.stdin.take().unwrap();
     let mut data = serde_json::to_vec(&dir)?;
     data.push(b'\n');
@@ -234,13 +241,17 @@ async fn fetch(rt: &crate::runtime::AppRuntime, dir: PathBuf) -> io::Result<Wire
                 rt.emit(crate::runtime::AppEvent::ClientManifestAttempt(attempt));
             }
             ManifestEvent::Result(result) => {
-                child.wait().await?;
+                let _ = child.wait().await;
+                if pid != 0 {
+                    crate::services::local_proxy::unregister_helper_pid(pid);
+                }
                 return (*result).map_err(io::Error::other);
             }
         }
     }
-    Err(io::Error::other(format!(
-        "VPN worker exited ({})",
-        child.wait().await?
-    )))
+    let status = child.wait().await?;
+    if pid != 0 {
+        crate::services::local_proxy::unregister_helper_pid(pid);
+    }
+    Err(io::Error::other(format!("VPN worker exited ({status})")))
 }
