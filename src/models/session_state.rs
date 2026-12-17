@@ -60,6 +60,12 @@ impl Default for SessionState {
 impl SessionState {
     /// Create a new session state with a fresh HTTP client and cookie jar.
     pub fn new() -> Self {
+        Self::new_with_proxy(None)
+    }
+
+    /// Create a new session state, optionally routing all Beanfun HTTP calls
+    /// through the unified `MapleStory.exe` VPN/accelerator loopback proxy.
+    pub fn new_with_proxy(proxy_url: Option<&str>) -> Self {
         let cookie_jar = Arc::new(reqwest::cookie::Jar::default());
         // Present as a current Chrome browser (UA + client hints) on every
         // request. These are constant for a browser so they're safe as
@@ -89,27 +95,21 @@ impl SessionState {
             HeaderValue::from_static("zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7"),
         );
         default_headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
-        let http_client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .cookie_provider(cookie_jar.clone())
             .default_headers(default_headers)
-            // Certificates are verified. This connection carries the account
-            // name, the password and the one-time password, so an unverified
-            // one means anybody on the path can read them — a worse outcome
-            // than the update path, where the worst case is a substituted
-            // executable.
-            //
-            // The exception this replaces dates from the initial commit and was
-            // never a fix for anything. Checked on machines running AK, UU and
-            // LeiGod: every beanfun host served its own Amazon-issued
-            // certificate and validated. An accelerator that does intercept
-            // installs its root in the Windows store, which native-tls reads,
-            // so those users validate too.
             .http1_only()
             .tcp_nodelay(true)
             .pool_max_idle_per_host(8)
-            .timeout(Duration::from_secs(30))
-            .build()
-            .expect("failed to build HTTP client");
+            .timeout(Duration::from_secs(30));
+
+        if let Some(url) = proxy_url {
+            if let Ok(proxy) = reqwest::Proxy::all(url) {
+                builder = builder.proxy(proxy);
+            }
+        }
+
+        let http_client = builder.build().expect("failed to build HTTP client");
 
         Self {
             session: RwLock::new(None),
