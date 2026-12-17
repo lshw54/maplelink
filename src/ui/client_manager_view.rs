@@ -16,7 +16,8 @@ use crate::i18n::{t, tf};
 use crate::models::config::AppConfig;
 use crate::runtime::{AppEvent, AppRuntime};
 use crate::services::client_manager::{
-    ClientManifest, IssueKind, LocalVersion, NetworkStatus, Progress, ScanMode, ScanReport,
+    ClientManifest, DownloadReport, IssueKind, LocalVersion, NetworkStatus, Progress, ScanMode,
+    ScanReport,
 };
 use crate::services::game_download::{
     FullClientInfo, GameDownloadItem, ManifestSource, SourceTests,
@@ -45,6 +46,23 @@ enum FileFilter {
 enum FileViewMode {
     List,
     Folder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ManagerPhase {
+    Loading,
+    Idle,
+    Scanning,
+    Scanned,
+    Downloading,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProgressTone {
+    Busy,
+    Ok,
+    Warn,
 }
 
 #[derive(Default)]
@@ -173,6 +191,9 @@ pub struct ClientManagerView {
     count_rate: f64,
     busy: bool,
     paused: bool,
+    phase: ManagerPhase,
+    preloading: bool,
+    download_outcome: Option<DownloadReport>,
     status_line: String,
     vpn_enabled: bool,
     auto_check: bool,
@@ -298,6 +319,9 @@ impl ClientManagerView {
             count_rate: 0.0,
             busy: false,
             paused: false,
+            phase: ManagerPhase::Loading,
+            preloading: false,
+            download_outcome: None,
             status_line: String::new(),
             vpn_enabled,
             auto_check,
@@ -398,10 +422,66 @@ impl ClientManagerView {
         .detach();
 
         #[cfg(debug_assertions)]
-        if std::env::var("MAPLELINK_DEV_PREVIEW").ok().as_deref() == Some("client_manager_download")
-        {
-            view.tab = ManagerTab::Download;
-            view.show_dl_steps = true;
+        match std::env::var("MAPLELINK_DEV_PREVIEW").ok().as_deref() {
+            Some("client_manager_download") => {
+                view.tab = ManagerTab::Download;
+                view.show_dl_steps = true;
+            }
+            Some("client_manager_ok") => {
+                view.phase = ManagerPhase::Scanned;
+                view.manifest_loading = false;
+                view.scan_report = Some(ScanReport {
+                    total_files: 1263,
+                    ok_files: 1263,
+                    files: vec![],
+                    issue_count: 0,
+                    bytes_to_fetch: 0,
+                    patch_bytes: None,
+                    extra_files: vec![],
+                    cancelled: false,
+                });
+                view.progress = Some(Progress {
+                    done: 1263,
+                    total: 1263,
+                    bytes_done: 71_940_702_208,
+                    bytes_total: 71_940_702_208,
+                    current: String::new(),
+                    active: vec![],
+                    space_limited: false,
+                    space_shortfall: 0,
+                });
+            }
+            Some("client_manager_warn") => {
+                view.phase = ManagerPhase::Scanned;
+                view.manifest_loading = false;
+                let files = vec![
+                    crate::services::client_manager::CheckedFile {
+                        path: "Data/Base/Base_000.wz".into(),
+                        kind: Some(IssueKind::HashMismatch),
+                        expected_size: 48_234_496,
+                        local_size: Some(48_234_496),
+                    },
+                    crate::services::client_manager::CheckedFile {
+                        path: "MapleStory.exe".into(),
+                        kind: Some(IssueKind::Outdated),
+                        expected_size: 74_448_896,
+                        local_size: Some(74_440_120),
+                    },
+                ];
+                view.selected_paths = files.iter().map(|f| f.path.clone()).collect();
+                view.filter = FileFilter::Issues;
+                view.scan_report = Some(ScanReport {
+                    total_files: 1263,
+                    ok_files: 1261,
+                    files,
+                    issue_count: 2,
+                    bytes_to_fetch: 122_683_392,
+                    patch_bytes: Some(18_454_937),
+                    extra_files: vec![],
+                    cancelled: false,
+                });
+            }
+            _ => {}
         }
 
         view.bootstrap(cx);
@@ -445,6 +525,9 @@ impl ClientManagerView {
                 }
                 v.manifest_loading = false;
                 v.manifest_attempt = None;
+                if v.phase == ManagerPhase::Loading {
+                    v.phase = ManagerPhase::Idle;
+                }
                 v.download_list = dl_list;
                 v.full_client_info = full_info;
                 match manifest_res {
@@ -506,6 +589,16 @@ impl ClientManagerView {
                 }
                 match manifest_res {
                     Ok(m) => {
+                        let changed = v
+                            .manifest
+                            .as_ref()
+                            .is_some_and(|prev| prev.version != m.version);
+                        if changed {
+                            v.scan_report = None;
+                            v.selected_paths.clear();
+                            v.download_outcome = None;
+                            v.phase = ManagerPhase::Idle;
+                        }
                         v.manifest = Some(m);
                         v.manifest_error = None;
                         v.refresh_local_and_network(cx);
@@ -568,6 +661,9 @@ impl ClientManagerView {
                 v.scan_mode = ScanMode::Quick;
                 v.busy = true;
                 v.paused = false;
+                v.phase = ManagerPhase::Scanning;
+                v.preloading = false;
+                v.download_outcome = None;
                 v.progress = None;
                 v.reset_rate_samples();
                 v.status_line = t(&v.config.language, "client.scanning");
@@ -583,6 +679,7 @@ impl ClientManagerView {
                 let lang = &v.config.language;
                 match scan_res {
                     Ok(Ok(report)) => {
+                        v.phase = ManagerPhase::Scanned;
                         let issue_paths: HashSet<String> = report
                             .files
                             .iter()
@@ -611,9 +708,11 @@ impl ClientManagerView {
                         }
                     }
                     Ok(Err(e)) => {
+                        v.phase = ManagerPhase::Idle;
                         v.status_line = e.message;
                     }
                     Err(e) => {
+                        v.phase = ManagerPhase::Idle;
                         v.status_line = e.to_string();
                     }
                 }
@@ -771,6 +870,9 @@ impl ClientManagerView {
         }
         self.busy = true;
         self.paused = false;
+        self.phase = ManagerPhase::Scanning;
+        self.preloading = false;
+        self.download_outcome = None;
         self.progress = None;
         self.reset_rate_samples();
         self.status_line = t(&self.config.language, "client.scanning");
@@ -789,6 +891,7 @@ impl ClientManagerView {
                 let lang = &v.config.language;
                 match res {
                     Ok(Ok(report)) => {
+                        v.phase = ManagerPhase::Scanned;
                         v.selected_paths = report
                             .files
                             .iter()
@@ -813,9 +916,19 @@ impl ClientManagerView {
                         v.scan_report = Some(report);
                     }
                     Ok(Err(e)) => {
+                        v.phase = if v.scan_report.is_some() {
+                            ManagerPhase::Scanned
+                        } else {
+                            ManagerPhase::Idle
+                        };
                         v.status_line = e.message;
                     }
                     Err(e) => {
+                        v.phase = if v.scan_report.is_some() {
+                            ManagerPhase::Scanned
+                        } else {
+                            ManagerPhase::Idle
+                        };
                         v.status_line = e.to_string();
                     }
                 }
@@ -839,11 +952,23 @@ impl ClientManagerView {
         }
         self.busy = true;
         self.paused = false;
+        self.preloading = preload;
+        if !preload {
+            self.phase = ManagerPhase::Downloading;
+            self.download_outcome = None;
+        }
         self.progress = None;
         self.reset_rate_samples();
         self.live_file_states.clear();
         self.failed_paths.clear();
-        self.status_line = t(&self.config.language, "client.downloading");
+        self.status_line = t(
+            &self.config.language,
+            if preload {
+                "client.preload"
+            } else {
+                "client.downloading"
+            },
+        );
         cx.notify();
 
         let rt = self.rt.clone();
@@ -880,42 +1005,56 @@ impl ClientManagerView {
             let _ = this.update(cx, |v, cx| {
                 v.busy = false;
                 v.paused = false;
+                v.preloading = false;
                 v.reset_rate_samples();
                 let lang = &v.config.language;
                 match res {
                     Ok(Ok(rep)) => {
+                        if preload {
+                            v.progress = None;
+                            if !rep.cancelled && rep.written == 1 {
+                                if let Some(m) = v.manifest.as_mut() {
+                                    if let Some(offer) = m.preload.as_mut() {
+                                        offer.saved = offer.size;
+                                    }
+                                }
+                            } else {
+                                v.reload_manifest(cx);
+                            }
+                            cx.notify();
+                            return;
+                        }
                         let failed_set: HashSet<String> =
                             rep.failures.iter().map(|f| f.path.clone()).collect();
                         for f in &rep.failures {
                             v.failed_paths.insert(f.path.clone());
                         }
-                        if !preload {
-                            if let Some(report) = v.scan_report.as_mut() {
-                                for path in &requested_paths {
-                                    let done_live = v
-                                        .live_file_states
-                                        .get(path)
-                                        .is_some_and(|s| s == "done");
-                                    let succeeded =
-                                        (!rep.cancelled && !failed_set.contains(path)) || done_live;
-                                    if succeeded {
-                                        v.selected_paths.remove(path);
-                                        v.failed_paths.remove(path);
-                                        if let Some(entry) =
-                                            report.files.iter_mut().find(|f| &f.path == path)
-                                        {
-                                            entry.kind = None;
-                                            entry.local_size = Some(entry.expected_size);
-                                        }
+                        if let Some(report) = v.scan_report.as_mut() {
+                            for path in &requested_paths {
+                                let done_live = v
+                                    .live_file_states
+                                    .get(path)
+                                    .is_some_and(|s| s == "done");
+                                let succeeded =
+                                    (!rep.cancelled && !failed_set.contains(path)) || done_live;
+                                if succeeded {
+                                    v.selected_paths.remove(path);
+                                    v.failed_paths.remove(path);
+                                    if let Some(entry) =
+                                        report.files.iter_mut().find(|f| &f.path == path)
+                                    {
+                                        entry.kind = None;
+                                        entry.local_size = Some(entry.expected_size);
                                     }
                                 }
-                                Self::recompute_report_counts(report);
-                                if report.issue_count == 0 && v.filter == FileFilter::Issues {
-                                    v.filter = FileFilter::All;
-                                }
+                            }
+                            Self::recompute_report_counts(report);
+                            if report.issue_count == 0 && v.filter == FileFilter::Issues {
+                                v.filter = FileFilter::All;
                             }
                         }
 
+                        let cancelled = rep.cancelled;
                         let done_status = if rep.cancelled {
                             tf(
                                 lang,
@@ -941,16 +1080,32 @@ impl ClientManagerView {
                                 ],
                             )
                         };
+                        v.download_outcome = Some(rep);
+                        v.phase = ManagerPhase::Done;
                         v.status_line = done_status.clone();
                         v.refresh_local_and_network(cx);
-                        if !preload && !rep.cancelled {
+                        if !cancelled {
                             v.start_post_repair_rescan(done_status, cx);
                         }
                     }
                     Ok(Err(e)) => {
+                        if !preload {
+                            v.phase = if v.scan_report.is_some() {
+                                ManagerPhase::Scanned
+                            } else {
+                                ManagerPhase::Idle
+                            };
+                        }
                         v.status_line = e.message;
                     }
                     Err(e) => {
+                        if !preload {
+                            v.phase = if v.scan_report.is_some() {
+                                ManagerPhase::Scanned
+                            } else {
+                                ManagerPhase::Idle
+                            };
+                        }
                         v.status_line = e.to_string();
                     }
                 }
@@ -1638,77 +1793,326 @@ impl ClientManagerView {
             .local_version
             .as_ref()
             .is_some_and(|lv| !lv.matches_official);
-        let pct: f32 = self
-            .progress
-            .as_ref()
-            .map(|pr| {
-                if pr.bytes_total > 0 {
-                    (pr.bytes_done as f64 / pr.bytes_total as f64 * 100.0) as f32
-                } else if pr.total > 0 {
-                    (pr.done as f64 / pr.total as f64 * 100.0) as f32
-                } else {
-                    0.0
-                }
-            })
-            .unwrap_or(0.0)
-            .clamp(0.0, 100.0);
-
-        let prog_headline = if self.paused {
-            t(lang, "client.paused")
-        } else if !self.status_line.is_empty() {
-            self.status_line.clone()
+        let shortfall = if self.phase == ManagerPhase::Downloading {
+            self.progress.as_ref().map(|pr| pr.space_shortfall).unwrap_or(0)
         } else {
-            t(lang, "client.ready")
+            0
         };
-
-        let prog_speed_eta = if self.busy && !self.paused {
-            self.progress.as_ref().and_then(|pr| {
-                if pr.bytes_total > 0 && self.rate_bps > 1.0 {
-                    let rate_str = tf(
-                        lang,
-                        "client.rate",
-                        &[("rate", &format_bytes(self.rate_bps as u64))],
-                    );
-                    let left = pr.bytes_total.saturating_sub(pr.bytes_done);
-                    if left > 0 {
-                        let eta = format_duration(left as f64 / self.rate_bps);
-                        Some(format!(
-                            "{rate_str} · {}",
-                            tf(lang, "client.eta", &[("time", &eta)])
-                        ))
-                    } else {
-                        Some(rate_str)
-                    }
-                } else if pr.bytes_total == 0 && pr.total > pr.done && self.count_rate > 0.5 {
-                    let left = pr.total - pr.done;
-                    let eta = format_duration(left as f64 / self.count_rate);
-                    Some(tf(lang, "client.eta", &[("time", &eta)]))
-                } else {
-                    None
-                }
-            })
+        let patch = if self.phase == ManagerPhase::Downloading {
+            self.progress
+                .as_ref()
+                .and_then(|pr| pr.active.iter().find(|f| f.path.ends_with(".patch")))
         } else {
             None
         };
 
-        let prog_file = self
+        let counted = self
             .progress
             .as_ref()
             .map(|pr| {
+                let speed_eta = if self.busy && !self.paused {
+                    if pr.bytes_total > 0 && self.rate_bps > 1.0 {
+                        let rate_str = tf(
+                            lang,
+                            "client.rate",
+                            &[("rate", &format_bytes(self.rate_bps as u64))],
+                        );
+                        let left = pr.bytes_total.saturating_sub(pr.bytes_done);
+                        if left > 0 {
+                            let eta = format_duration(left as f64 / self.rate_bps);
+                            format!(
+                                " · {rate_str} · {}",
+                                tf(lang, "client.eta", &[("time", &eta)])
+                            )
+                        } else {
+                            format!(" · {rate_str}")
+                        }
+                    } else if pr.bytes_total == 0 && pr.total > pr.done && self.count_rate > 0.5 {
+                        let left = pr.total - pr.done;
+                        let eta = format_duration(left as f64 / self.count_rate);
+                        format!(" · {}", tf(lang, "client.eta", &[("time", &eta)]))
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
                 if pr.bytes_total > 0 {
                     format!(
-                        "{}/{} · {} / {} · {}",
+                        "{} / {} · {} / {}{}",
                         pr.done,
                         pr.total,
                         format_bytes(pr.bytes_done),
                         format_bytes(pr.bytes_total),
-                        pr.current
+                        speed_eta
                     )
                 } else {
-                    format!("{}/{} · {}", pr.done, pr.total, pr.current)
+                    format!("{} / {}{}", pr.done, pr.total, speed_eta)
                 }
             })
-            .unwrap_or_else(|| t(lang, "client.ready_hint"));
+            .unwrap_or_default();
+
+        let (prog_headline, prog_detail, prog_tone, prog_file): (
+            String,
+            String,
+            ProgressTone,
+            Option<String>,
+        ) = if self.phase == ManagerPhase::Loading
+            || (self.manifest_loading && self.manifest_attempt.is_some())
+        {
+            (
+                self.manifest_attempt
+                    .clone()
+                    .unwrap_or_else(|| t(lang, "client.loading_manifest")),
+                String::new(),
+                ProgressTone::Busy,
+                None,
+            )
+        } else if self.busy && self.paused {
+            (
+                t(lang, "client.paused"),
+                counted.clone(),
+                ProgressTone::Warn,
+                self.progress
+                    .as_ref()
+                    .map(|pr| pr.current.clone())
+                    .filter(|s| !s.is_empty()),
+            )
+        } else if self.preloading {
+            (
+                t(lang, "client.preload"),
+                counted.clone(),
+                ProgressTone::Busy,
+                None,
+            )
+        } else if self.phase == ManagerPhase::Scanning {
+            (
+                t(lang, "client.scanning"),
+                counted.clone(),
+                ProgressTone::Busy,
+                self.progress
+                    .as_ref()
+                    .map(|pr| pr.current.clone())
+                    .filter(|s| !s.is_empty()),
+            )
+        } else if self.phase == ManagerPhase::Downloading {
+            if shortfall > 0 {
+                (
+                    tf(
+                        lang,
+                        "client.space_waiting",
+                        &[("size", &format_bytes(shortfall))],
+                    ),
+                    t(lang, "client.space_resume"),
+                    ProgressTone::Warn,
+                    None,
+                )
+            } else {
+                let space_limited = self
+                    .progress
+                    .as_ref()
+                    .is_some_and(|pr| pr.space_limited);
+                let active_len = self
+                    .progress
+                    .as_ref()
+                    .map(|pr| pr.active.len())
+                    .unwrap_or(0);
+                let headline = if space_limited {
+                    tf(
+                        lang,
+                        "client.space_limited",
+                        &[
+                            ("count", &active_len.to_string()),
+                            ("max", &self.concurrency.to_string()),
+                        ],
+                    )
+                } else if patch.is_some_and(|pa| pa.total > 0 && pa.done == pa.total) {
+                    t(lang, "client.applying")
+                } else {
+                    t(lang, "client.downloading")
+                };
+                let detail = if let Some(pa) = patch {
+                    format!("{} / {}", format_bytes(pa.done), format_bytes(pa.total))
+                } else {
+                    counted.clone()
+                };
+                (
+                    headline,
+                    detail,
+                    ProgressTone::Busy,
+                    self.progress
+                        .as_ref()
+                        .map(|pr| pr.current.clone())
+                        .filter(|s| !s.is_empty()),
+                )
+            }
+        } else if let Some(ref outcome) = self.download_outcome {
+            if outcome.cancelled {
+                (
+                    tf(
+                        lang,
+                        "client.download_stopped",
+                        &[
+                            ("written", &outcome.written.to_string()),
+                            ("total", &outcome.requested.to_string()),
+                        ],
+                    ),
+                    t(lang, "client.rescan_hint"),
+                    ProgressTone::Warn,
+                    None,
+                )
+            } else if outcome.failures.is_empty() {
+                (
+                    tf(
+                        lang,
+                        "client.download_done",
+                        &[("count", &outcome.written.to_string())],
+                    ),
+                    t(lang, "client.rescan_hint"),
+                    ProgressTone::Ok,
+                    None,
+                )
+            } else {
+                (
+                    tf(
+                        lang,
+                        "client.download_failed_some",
+                        &[
+                            ("written", &outcome.written.to_string()),
+                            ("failed", &outcome.failures.len().to_string()),
+                        ],
+                    ),
+                    outcome
+                        .failures
+                        .first()
+                        .map(|f| f.error.clone())
+                        .unwrap_or_default(),
+                    ProgressTone::Warn,
+                    None,
+                )
+            }
+        } else if let Some(ref rep) = self.scan_report {
+            if rep.cancelled {
+                (
+                    t(lang, "client.scan_cancelled_title"),
+                    tf(
+                        lang,
+                        "client.scan_cancelled_body",
+                        &[
+                            ("done", &rep.files.len().to_string()),
+                            ("total", &rep.total_files.to_string()),
+                        ],
+                    ),
+                    ProgressTone::Warn,
+                    None,
+                )
+            } else if rep.issue_count == 0 {
+                (
+                    t(lang, "client.all_good"),
+                    counted.clone(),
+                    ProgressTone::Ok,
+                    None,
+                )
+            } else {
+                let detail = if rep.patch_bytes == Some(0)
+                    && self
+                        .manifest
+                        .as_ref()
+                        .and_then(|m| m.cached_patch)
+                        .is_some()
+                {
+                    let sz = self
+                        .manifest
+                        .as_ref()
+                        .and_then(|m| m.cached_patch)
+                        .unwrap_or(0);
+                    tf(lang, "client.preload_apply", &[("size", &format_bytes(sz))])
+                } else if let Some(pb) = rep.patch_bytes.filter(|&b| {
+                    b > 0 && self.selected_paths.len() == rep.issue_count
+                }) {
+                    tf(
+                        lang,
+                        "client.patch_plan",
+                        &[
+                            ("patch", &format_bytes(pb)),
+                            ("size", &format_bytes(rep.bytes_to_fetch)),
+                        ],
+                    )
+                } else {
+                    let ver = self
+                        .manifest
+                        .as_ref()
+                        .map(|m| m.full_version.clone().unwrap_or_else(|| m.version.clone()))
+                        .unwrap_or_default();
+                    tf(
+                        lang,
+                        "client.what_changed",
+                        &[
+                            ("count", &rep.issue_count.to_string()),
+                            ("size", &format_bytes(rep.bytes_to_fetch)),
+                            ("version", &ver),
+                        ],
+                    )
+                };
+                (
+                    tf(
+                        lang,
+                        "client.needs_repair",
+                        &[("count", &rep.issue_count.to_string())],
+                    ),
+                    detail,
+                    ProgressTone::Warn,
+                    None,
+                )
+            }
+        } else {
+            (
+                t(lang, "client.ready"),
+                t(lang, "client.ready_hint"),
+                ProgressTone::Busy,
+                None,
+            )
+        };
+
+        let fraction: f32 = if self.preloading {
+            self.progress
+                .as_ref()
+                .filter(|pr| pr.bytes_total > 0)
+                .map(|pr| (pr.bytes_done as f64 / pr.bytes_total as f64) as f32)
+                .unwrap_or(0.0)
+        } else if let Some(pa) = patch {
+            if pa.total > 0 {
+                (pa.done as f64 / pa.total as f64) as f32
+            } else {
+                0.0
+            }
+        } else if self.phase == ManagerPhase::Scanned || self.phase == ManagerPhase::Done {
+            1.0
+        } else if let Some(pr) = &self.progress {
+            if pr.bytes_total > 0 {
+                (pr.bytes_done as f64 / pr.bytes_total as f64) as f32
+            } else if pr.total > 0 {
+                (pr.done as f64 / pr.total as f64) as f32
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let pct = (fraction * 100.0).clamp(0.0, 100.0);
+        let prog_bar_fill = match prog_tone {
+            ProgressTone::Busy => p.accent_gradient(),
+            ProgressTone::Ok => gpui::linear_gradient(
+                90.0,
+                gpui::linear_color_stop(rgb(0x22c55e), 0.0),
+                gpui::linear_color_stop(rgb(0x16a34a), 1.0),
+            ),
+            ProgressTone::Warn => gpui::linear_gradient(
+                90.0,
+                gpui::linear_color_stop(rgb(0xeab308), 0.0),
+                gpui::linear_color_stop(rgb(0xca8a04), 1.0),
+            ),
+        };
 
         let (all_cnt, issue_cnt, ok_cnt, extra_cnt) = self
             .scan_report
@@ -2156,77 +2560,90 @@ impl ClientManagerView {
                         }),
                 )
             })
-            // Progress bar
+            // Progress bar (matches original `ClientManagerApp.tsx` `Progress` component)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(5.0))
-                    .p(px(10.0))
-                    .rounded(px(8.0))
-                    .bg(p.tb_card)
-                    .border_1()
-                    .border_color(p.tb_border)
                     .child(
                         div()
                             .flex()
-                            .items_center()
+                            .items_baseline()
                             .justify_between()
-                            .gap(px(8.0))
+                            .gap(px(12.0))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(px(12.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(p.text)
                                     .child(prog_headline),
                             )
                             .child(
                                 div()
-                                    .flex()
                                     .flex_shrink_0()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .when_some(prog_speed_eta, |d, txt| {
-                                        d.child(
-                                            div()
-                                                .whitespace_nowrap()
-                                                .text_size(px(11.0))
-                                                .text_color(p.text_dim)
-                                                .child(txt),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(p.accent)
-                                            .child(format!("{pct:.0}%")),
-                                    ),
+                                    .font_family("Consolas")
+                                    .text_size(px(11.0))
+                                    .text_color(p.text_dim)
+                                    .child(format!("{pct:.0}%")),
                             ),
                     )
                     .child(
                         div()
                             .w_full()
-                            .h(px(5.0))
+                            .h(px(8.0))
                             .rounded(px(99.0))
-                            .bg(p.surface)
+                            .bg(p.surface_hover)
                             .overflow_hidden()
                             .child(
                                 div()
                                     .h_full()
                                     .w(gpui::relative(pct / 100.0))
-                                    .bg(p.accent_gradient())
+                                    .bg(prog_bar_fill)
                                     .rounded(px(99.0)),
                             ),
                     )
                     .child(
                         div()
+                            .h(px(16.0))
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_size(px(10.5))
+                            .font_family("Consolas")
+                            .text_size(px(10.0))
                             .text_color(p.text_faint)
-                            .child(prog_file),
-                    ),
+                            .child(prog_detail),
+                    )
+                    .when_some(prog_file, |d, path| {
+                        let split_idx = path.rfind(['/', '\\']).map(|i| i + 1).unwrap_or(0);
+                        let (dir_part, name_part) = path.split_at(split_idx);
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .h(px(16.0))
+                                .overflow_hidden()
+                                .font_family("Consolas")
+                                .text_size(px(10.0))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_color(p.text_faint)
+                                        .child(dir_part.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(p.text_dim)
+                                        .child(name_part.to_string()),
+                                ),
+                        )
+                    }),
             )
             // Blue mismatch tip (`ClientManagerApp.tsx`)
             .when(has_non_missing_issue, |d| {
