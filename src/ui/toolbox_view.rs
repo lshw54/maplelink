@@ -1179,8 +1179,10 @@ impl MapleLinkApp {
                             a.toolbox.passkey_busy = false;
                             match r {
                                 Ok(Ok(dto)) => a.toolbox.passkey_settings = Some(dto),
-                                Ok(Err(e)) => a.toolbox.passkey_error = Some(e.message),
-                                Err(e) => a.toolbox.passkey_error = Some(e.to_string()),
+                                Ok(Err(e)) => a.toolbox.passkey_error = Some(a.err_msg(&e)),
+                                Err(e) => {
+                                    a.toolbox.passkey_error = Some(a.err_text(&e.to_string()))
+                                }
                             }
                             cx.notify();
                         });
@@ -2153,10 +2155,12 @@ impl MapleLinkApp {
                                             app.push_toast(msg, ToastKind::Success, cx);
                                         }
                                         Ok(Err(e)) => {
-                                            app.push_toast(e.message, ToastKind::Error, cx);
+                                            let msg = app.err_msg(&e);
+                                            app.push_toast(msg, ToastKind::Error, cx);
                                         }
                                         Err(e) => {
-                                            app.push_toast(e.to_string(), ToastKind::Error, cx);
+                                            let msg = app.err_text(&e.to_string());
+                                            app.push_toast(msg, ToastKind::Error, cx);
                                         }
                                     }
                                     cx.notify();
@@ -2478,7 +2482,8 @@ impl MapleLinkApp {
                                                 this.refresh_web_launch_status(cx);
                                             }
                                             Err(e) => {
-                                                this.push_toast(e.message, ToastKind::Error, cx);
+                                                let msg = this.err_msg(&e);
+                                                this.push_toast(msg, ToastKind::Error, cx);
                                             }
                                         }
                                     }))
