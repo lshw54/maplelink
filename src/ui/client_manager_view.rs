@@ -167,6 +167,10 @@ pub struct ClientManagerView {
     live_file_states: HashMap<String, String>,
     failed_paths: HashSet<String>,
     progress: Option<Progress>,
+    rate_sample: Option<(std::time::Instant, u64)>,
+    rate_bps: f64,
+    count_sample: Option<(std::time::Instant, usize)>,
+    count_rate: f64,
     busy: bool,
     paused: bool,
     status_line: String,
@@ -202,6 +206,21 @@ fn format_bytes(b: u64) -> String {
     }
 }
 
+fn format_duration(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return String::new();
+    }
+    let s = seconds.round() as u64;
+    let h = s / 3600;
+    let m = (s % 3600) / 60;
+    let rest = s % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{rest:02}")
+    } else {
+        format!("{m}:{rest:02}")
+    }
+}
+
 impl ClientManagerView {
     pub fn new(rt: Arc<AppRuntime>, cx: &mut Context<Self>) -> Self {
         let config = rt
@@ -212,7 +231,8 @@ impl ClientManagerView {
             .unwrap_or_default();
         let palette = Palette::resolve(&config.theme, &config.accent_color, &config.font_size);
 
-        let vpn_enabled = client_cmd::pref_get("client.gaming_vpn", &rt).as_deref() == Some("1");
+        let vpn_enabled = config.webview_via_proxy
+            || client_cmd::pref_get("client.gaming_vpn", &rt).as_deref() == Some("1");
         let manifest_mode = match client_cmd::pref_get("client.manifest_mode", &rt).as_deref() {
             Some("beanfun") => "beanfun".to_string(),
             Some("catalog") => "catalog".to_string(),
@@ -272,6 +292,10 @@ impl ClientManagerView {
             live_file_states: HashMap::new(),
             failed_paths: HashSet::new(),
             progress: None,
+            rate_sample: None,
+            rate_bps: 0.0,
+            count_sample: None,
+            count_rate: 0.0,
             busy: false,
             paused: false,
             status_line: String::new(),
@@ -299,6 +323,7 @@ impl ClientManagerView {
                     | Ok(AppEvent::ClientDownloadProgress(p)) => {
                         if this
                             .update(cx, |v, cx| {
+                                v.record_progress_sample(&p);
                                 v.progress = Some(p);
                                 cx.notify();
                             })
@@ -316,7 +341,7 @@ impl ClientManagerView {
                                     }
                                     crate::services::client_manager::FileState::Done => {
                                         v.live_file_states.insert(fe.path.clone(), "done".into());
-                                        v.failed_paths.remove(&fe.path);
+                                        v.apply_file_repaired(&fe.path);
                                     }
                                     crate::services::client_manager::FileState::Failed => {
                                         let err = fe.error.unwrap_or_default();
@@ -358,6 +383,7 @@ impl ClientManagerView {
                                 rt_c.state.config.read().await.clone()
                             });
                             let _ = this.update(cx, |v, cx| {
+                                v.vpn_enabled = cfg.webview_via_proxy;
                                 v.config = cfg;
                                 cx.notify();
                             });
@@ -543,6 +569,7 @@ impl ClientManagerView {
                 v.busy = true;
                 v.paused = false;
                 v.progress = None;
+                v.reset_rate_samples();
                 v.status_line = t(&v.config.language, "client.scanning");
                 cx.notify();
             });
@@ -628,6 +655,116 @@ impl ClientManagerView {
         .detach();
     }
 
+    fn reset_rate_samples(&mut self) {
+        self.rate_sample = None;
+        self.rate_bps = 0.0;
+        self.count_sample = None;
+        self.count_rate = 0.0;
+    }
+
+    fn record_progress_sample(&mut self, p: &Progress) {
+        if self.paused {
+            self.reset_rate_samples();
+            return;
+        }
+        let now = std::time::Instant::now();
+        if p.bytes_total > 0 {
+            if let Some((prev_t, prev_b)) = self.rate_sample {
+                let dt = now.duration_since(prev_t).as_secs_f64();
+                if dt >= 0.35 && p.bytes_done >= prev_b {
+                    let inst = (p.bytes_done - prev_b) as f64 / dt;
+                    self.rate_bps = if self.rate_bps > 0.0 {
+                        self.rate_bps * 0.65 + inst * 0.35
+                    } else {
+                        inst
+                    };
+                    self.rate_sample = Some((now, p.bytes_done));
+                }
+            } else {
+                self.rate_sample = Some((now, p.bytes_done));
+            }
+        } else if p.total > 0 {
+            if let Some((prev_t, prev_d)) = self.count_sample {
+                let dt = now.duration_since(prev_t).as_secs_f64();
+                if dt >= 0.25 && p.done >= prev_d {
+                    let inst = (p.done - prev_d) as f64 / dt;
+                    self.count_rate = if self.count_rate > 0.0 {
+                        self.count_rate * 0.65 + inst * 0.35
+                    } else {
+                        inst
+                    };
+                    self.count_sample = Some((now, p.done));
+                }
+            } else {
+                self.count_sample = Some((now, p.done));
+            }
+        }
+    }
+
+    fn apply_file_repaired(&mut self, path: &str) {
+        self.failed_paths.remove(path);
+        self.selected_paths.remove(path);
+        if let Some(report) = self.scan_report.as_mut() {
+            if let Some(entry) = report.files.iter_mut().find(|f| f.path == path) {
+                entry.kind = None;
+                entry.local_size = Some(entry.expected_size);
+            }
+            Self::recompute_report_counts(report);
+        }
+    }
+
+    fn recompute_report_counts(report: &mut ScanReport) {
+        let mut ok = 0usize;
+        let mut issues = 0usize;
+        let mut bytes_to_fetch = 0u64;
+        for f in &report.files {
+            if f.is_issue() {
+                issues += 1;
+                bytes_to_fetch = bytes_to_fetch.saturating_add(f.expected_size);
+            } else {
+                ok += 1;
+            }
+        }
+        report.ok_files = ok;
+        report.issue_count = issues;
+        report.bytes_to_fetch = bytes_to_fetch;
+    }
+
+    /// Silent fast verification scan after download/patch finishes so the file
+    /// list, local version badge, and disk space match disk truth immediately.
+    fn start_post_repair_rescan(&mut self, keep_status: String, cx: &mut Context<Self>) {
+        if self.busy || self.dir.is_empty() || self.manifest.is_none() {
+            return;
+        }
+        let rt = self.rt.clone();
+        let dir = self.dir.clone();
+        cx.spawn(async move |this, cx| {
+            let rt2 = rt.clone();
+            let res = rt
+                .spawn(async move { client_cmd::client_scan(dir, ScanMode::Quick, rt2).await })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if let Ok(Ok(report)) = res {
+                    v.selected_paths = report
+                        .files
+                        .iter()
+                        .filter(|f| f.is_issue())
+                        .map(|f| f.path.clone())
+                        .collect();
+                    if report.issue_count == 0 && v.filter == FileFilter::Issues {
+                        v.filter = FileFilter::All;
+                    }
+                    v.live_file_states.clear();
+                    v.scan_report = Some(report);
+                    v.status_line = keep_status;
+                    v.refresh_local_and_network(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn start_scan(&mut self, cx: &mut Context<Self>) {
         if self.busy || self.dir.is_empty() || self.manifest.is_none() {
             return;
@@ -635,6 +772,7 @@ impl ClientManagerView {
         self.busy = true;
         self.paused = false;
         self.progress = None;
+        self.reset_rate_samples();
         self.status_line = t(&self.config.language, "client.scanning");
         cx.notify();
 
@@ -702,6 +840,7 @@ impl ClientManagerView {
         self.busy = true;
         self.paused = false;
         self.progress = None;
+        self.reset_rate_samples();
         self.live_file_states.clear();
         self.failed_paths.clear();
         self.status_line = t(&self.config.language, "client.downloading");
@@ -709,6 +848,7 @@ impl ClientManagerView {
 
         let rt = self.rt.clone();
         let dir = self.dir.clone();
+        let requested_paths = paths.clone();
         let conc = self.concurrency;
         let vpn = self.vpn_enabled;
         let auto_launch = self.launch_after_update;
@@ -740,10 +880,43 @@ impl ClientManagerView {
             let _ = this.update(cx, |v, cx| {
                 v.busy = false;
                 v.paused = false;
+                v.reset_rate_samples();
                 let lang = &v.config.language;
                 match res {
                     Ok(Ok(rep)) => {
-                        v.status_line = if rep.cancelled {
+                        let failed_set: HashSet<String> =
+                            rep.failures.iter().map(|f| f.path.clone()).collect();
+                        for f in &rep.failures {
+                            v.failed_paths.insert(f.path.clone());
+                        }
+                        if !preload {
+                            if let Some(report) = v.scan_report.as_mut() {
+                                for path in &requested_paths {
+                                    let done_live = v
+                                        .live_file_states
+                                        .get(path)
+                                        .is_some_and(|s| s == "done");
+                                    let succeeded =
+                                        (!rep.cancelled && !failed_set.contains(path)) || done_live;
+                                    if succeeded {
+                                        v.selected_paths.remove(path);
+                                        v.failed_paths.remove(path);
+                                        if let Some(entry) =
+                                            report.files.iter_mut().find(|f| &f.path == path)
+                                        {
+                                            entry.kind = None;
+                                            entry.local_size = Some(entry.expected_size);
+                                        }
+                                    }
+                                }
+                                Self::recompute_report_counts(report);
+                                if report.issue_count == 0 && v.filter == FileFilter::Issues {
+                                    v.filter = FileFilter::All;
+                                }
+                            }
+                        }
+
+                        let done_status = if rep.cancelled {
                             tf(
                                 lang,
                                 "client.download_stopped",
@@ -768,7 +941,11 @@ impl ClientManagerView {
                                 ],
                             )
                         };
+                        v.status_line = done_status.clone();
                         v.refresh_local_and_network(cx);
+                        if !preload && !rep.cancelled {
+                            v.start_post_repair_rescan(done_status, cx);
+                        }
                     }
                     Ok(Err(e)) => {
                         v.status_line = e.message;
@@ -1150,14 +1327,28 @@ impl Render for ClientManagerView {
                                             &p,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.vpn_enabled = !this.vpn_enabled;
+                                            if this.busy || this.manifest_loading {
+                                                return;
+                                            }
+                                            let next = !this.vpn_enabled;
+                                            this.vpn_enabled = next;
+                                            this.config.webview_via_proxy = next;
                                             let _ = client_cmd::pref_set(
                                                 "client.gaming_vpn",
-                                                if this.vpn_enabled { "1" } else { "0" },
+                                                if next { "1" } else { "0" },
                                                 &this.rt,
                                             );
-                                            this.manifest_loading = true;
-                                            this.bootstrap(cx);
+                                            let rt = this.rt.clone();
+                                            let rt2 = rt.clone();
+                                            rt.spawn(async move {
+                                                let _ = crate::commands::config::set_config(
+                                                    "webviewViaProxy".to_string(),
+                                                    if next { "true" } else { "false" }.to_string(),
+                                                    &rt2,
+                                                )
+                                                .await;
+                                            });
+                                            this.reload_manifest(cx);
                                             cx.notify();
                                         })),
                                     )
@@ -1468,6 +1659,36 @@ impl ClientManagerView {
             self.status_line.clone()
         } else {
             t(lang, "client.ready")
+        };
+
+        let prog_speed_eta = if self.busy && !self.paused {
+            self.progress.as_ref().and_then(|pr| {
+                if pr.bytes_total > 0 && self.rate_bps > 1.0 {
+                    let rate_str = tf(
+                        lang,
+                        "client.rate",
+                        &[("rate", &format_bytes(self.rate_bps as u64))],
+                    );
+                    let left = pr.bytes_total.saturating_sub(pr.bytes_done);
+                    if left > 0 {
+                        let eta = format_duration(left as f64 / self.rate_bps);
+                        Some(format!(
+                            "{rate_str} · {}",
+                            tf(lang, "client.eta", &[("time", &eta)])
+                        ))
+                    } else {
+                        Some(rate_str)
+                    }
+                } else if pr.bytes_total == 0 && pr.total > pr.done && self.count_rate > 0.5 {
+                    let left = pr.total - pr.done;
+                    let eta = format_duration(left as f64 / self.count_rate);
+                    Some(tf(lang, "client.eta", &[("time", &eta)]))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
         };
 
         let prog_file = self
@@ -1961,11 +2182,26 @@ impl ClientManagerView {
                             )
                             .child(
                                 div()
+                                    .flex()
                                     .flex_shrink_0()
-                                    .text_size(px(11.0))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(p.accent)
-                                    .child(format!("{pct:.0}%")),
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .when_some(prog_speed_eta, |d, txt| {
+                                        d.child(
+                                            div()
+                                                .whitespace_nowrap()
+                                                .text_size(px(11.0))
+                                                .text_color(p.text_dim)
+                                                .child(txt),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(p.accent)
+                                            .child(format!("{pct:.0}%")),
+                                    ),
                             ),
                     )
                     .child(
@@ -2692,6 +2928,7 @@ impl ClientManagerView {
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.paused = !this.paused;
+                                        this.reset_rate_samples();
                                         client_cmd::client_set_paused(
                                             this.paused,
                                             &this.rt.client_jobs,
