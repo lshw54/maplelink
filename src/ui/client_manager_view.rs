@@ -409,6 +409,15 @@ impl ClientManagerView {
                                 rt_c.state.config.read().await.clone()
                             });
                             let _ = this.update(cx, |v, cx| {
+                                let pal = Palette::resolve(
+                                    &cfg.theme,
+                                    &cfg.accent_color,
+                                    &cfg.font_size,
+                                );
+                                v.search_input.update(cx, |inp, cx| {
+                                    inp.apply_palette(&pal);
+                                    cx.notify();
+                                });
                                 v.vpn_enabled = cfg.webview_via_proxy;
                                 v.config = cfg;
                                 cx.notify();
