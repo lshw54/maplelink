@@ -151,9 +151,9 @@ impl TextInput {
 
     pub fn apply_palette(&mut self, p: &super::theme::Palette) {
         self.bg_color = p.surface;
-        self.focus_bg_color = p.surface_hover;
+        self.focus_bg_color = p.surface;
         self.border_color = p.border;
-        self.focus_border_color = hsla(p.accent.h, p.accent.s, p.accent.l, 0.45);
+        self.focus_border_color = p.accent;
         self.focus_ring_color = p.input_focus_ring;
         self.text_color = p.text;
         self.placeholder_color = p.text_dim;
@@ -850,13 +850,6 @@ impl Render for TextInput {
         } else {
             self.bg_color
         };
-        let focus_shadow = vec![gpui::BoxShadow {
-            color: self.focus_ring_color,
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(3.0),
-            inset: false,
-        }];
 
         div()
             .flex()
@@ -870,7 +863,6 @@ impl Render for TextInput {
             .bg(bg)
             .border_1()
             .border_color(border)
-            .when(focused, |d| d.shadow(focus_shadow))
             .key_context("TextInput")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
