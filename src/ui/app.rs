@@ -818,6 +818,12 @@ impl MapleLinkApp {
                 self.totp_needs_focus = true;
                 self.sync_window_size(window);
             }
+            "loading_relogin" => {
+                self.page = Page::Login;
+                self.login_view = LoginView::Verify;
+                self.verify.re_logging = true;
+                self.sync_window_size(window);
+            }
             _ => {}
         }
     }
