@@ -81,6 +81,7 @@ windows-core = "0.61"
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"
+flate2 = "1"
 
 [dev-dependencies]
 proptest = "1"
