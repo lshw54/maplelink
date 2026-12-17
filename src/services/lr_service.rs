@@ -191,20 +191,10 @@ fn prepare_lr_from_candidates(
 }
 
 /// Prepare LR for the in-app launcher without blocking the async runtime.
-pub async fn ensure_lr_files(app_handle: &tauri::AppHandle) -> Result<PathBuf, ProcessError> {
-    use tauri::Manager;
-
-    let app_data_dir =
-        app_handle
-            .path()
-            .app_data_dir()
-            .map_err(|error| ProcessError::SpawnFailed {
-                path: "app_data_dir".to_string(),
-                reason: format!("Failed to resolve app data directory: {error}"),
-            })?;
-
-    let state = app_handle.state::<crate::models::app_state::AppState>();
-    let fallback_root = state.config.read().await.lr_fallback_dir.clone();
+pub async fn ensure_lr_files(
+    app_data_dir: PathBuf,
+    fallback_root: String,
+) -> Result<PathBuf, ProcessError> {
     tokio::task::spawn_blocking(move || ensure_lr_files_in(&app_data_dir, &fallback_root))
         .await
         .map_err(|error| ProcessError::SpawnFailed {
