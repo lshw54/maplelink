@@ -79,6 +79,7 @@ pub struct MapleLinkApp {
     pub drag_over_tab_idx: Option<usize>,
     pub dragging_acct_idx: Option<usize>,
     pub acct_drag_moved: bool,
+    pub revealed_mask_id: Option<String>,
 
     // GPU animation generation counters (bump only on real transitions)
     pub page_anim_gen: u64,
@@ -297,6 +298,7 @@ impl MapleLinkApp {
             drag_over_tab_idx: None,
             dragging_acct_idx: None,
             acct_drag_moved: false,
+            revealed_mask_id: None,
             page_anim_gen: 0,
             tab_anim_gen: 0,
             login_anim_gen: 0,
@@ -772,6 +774,37 @@ impl MapleLinkApp {
                 self.page = Page::Login;
                 self.login_view = LoginView::Qr;
                 self.qr.status = "loading".into();
+                self.sync_window_size(window);
+            }
+            "modal_detail" => {
+                self.sessions = vec![SessionTabData {
+                    session_id: "dev-1".into(),
+                    session: SessionDto {
+                        session_id: "dev-1".into(),
+                        token: String::new(),
+                        account_name: "wl1999054@gmail.com".into(),
+                        region: "HK".into(),
+                        expires_at: String::new(),
+                    },
+                    game_accounts: mock_accounts.clone(),
+                    remain_point: 2500,
+                    account_limit_notice: String::new(),
+                    account_limit_max: 10,
+                }];
+                self.active_session_id = Some("dev-1".into());
+                self.selected_account_id = Some("ms_acct_001".into());
+                self.page = Page::Main;
+                self.account_detail_modal = Some(AccountDetailModal {
+                    account: mock_accounts[0].clone(),
+                    create_time: Some("2020-05-12 10:30:00".into()),
+                });
+                self.sync_window_size(window);
+            }
+            "modal_announcement" => {
+                self.page = Page::Login;
+                self.announcement_open = true;
+                self.announcement_forced = false;
+                self.announcement_countdown = 0;
                 self.sync_window_size(window);
             }
             _ => {}
