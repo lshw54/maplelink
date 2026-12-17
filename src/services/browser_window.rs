@@ -326,19 +326,37 @@ pub async fn open(
         push_nav(&rt_load, url, loading);
     });
 
+    let auto_fit_js =
+        crate::services::web_popup_service::build_auto_fit_script(980, 1320, 680, 900);
+    let fit_passes = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let on_msg: native_webview::MessageHandler = Arc::new(move |cmd, args| {
+        if cmd == "__auto_fit" {
+            if fit_passes.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 4 {
+                return;
+            }
+            let w = args.get("width").and_then(|v| v.as_f64()).unwrap_or(1120.0) as i32;
+            let h = args.get("height").and_then(|v| v.as_f64()).unwrap_or(780.0) as i32;
+            native_webview::resize(VIEW, w.clamp(960, 1320), h.clamp(660, 900));
+        }
+    });
+
     native_webview::open_window(WebviewOptions {
         label: VIEW.to_string(),
         title: "Beanfun".to_string(),
         url: "about:blank".to_string(),
-        width: 1100,
+        width: 1120,
         height: 780,
         resizable: true,
         visible: false,
         user_data_folder: Some(rt.dirs.data_dir.join("EBWebView")),
         browser_args,
         user_agent: Some(WEBVIEW_USER_AGENT.to_string()),
-        init_script: Some(crate::services::web_popup_service::KEEP_LINKS_IN_WINDOW.to_string()),
+        init_script: Some(format!(
+            "{}\n{auto_fit_js}",
+            crate::services::web_popup_service::KEEP_LINKS_IN_WINDOW
+        )),
         block_downloads: true,
+        on_message: Some(on_msg),
         on_navigation: Some(on_nav),
         on_page_load: Some(on_load),
         ..Default::default()
@@ -375,8 +393,13 @@ pub async fn open(
             None => tokio::time::sleep(std::time::Duration::from_millis(1200)).await,
         }
         if needs_bootstrap {
+            let nav_rx2 = cookie_native::on_navigation_completed(VIEW).ok();
             let _ = webview_nav::navigate(VIEW, &landing);
+            if let Some(rx2) = nav_rx2 {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(6), rx2).await;
+            }
         }
+        tokio::time::sleep(std::time::Duration::from_millis(260)).await;
         native_webview::show(VIEW);
     });
 
