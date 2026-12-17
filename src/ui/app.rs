@@ -66,6 +66,7 @@ pub struct MapleLinkApp {
     pub otp_by_account: CredMap,
     pub otp_busy: bool,
     pub otp_copied: bool,
+    pub accounts_loading: bool,
     pub launching: bool,
     pub game_running: bool,
     pub game_pid: Option<u32>,
@@ -283,6 +284,7 @@ impl MapleLinkApp {
             otp_by_account: HashMap::new(),
             otp_busy: false,
             otp_copied: false,
+            accounts_loading: false,
             launching: false,
             game_running: false,
             game_pid: None,
@@ -754,6 +756,22 @@ impl MapleLinkApp {
                     },
                 ];
                 self.page = Page::Main;
+                self.sync_window_size(window);
+            }
+            "loading_classic" => {
+                self.page = Page::Login;
+                self.classic_status = ClassicStatus::Launching;
+                self.sync_window_size(window);
+            }
+            "loading_gamepass" => {
+                self.page = Page::Login;
+                self.login_view = LoginView::GamePass;
+                self.sync_window_size(window);
+            }
+            "loading_qr" => {
+                self.page = Page::Login;
+                self.login_view = LoginView::Qr;
+                self.qr.status = "loading".into();
                 self.sync_window_size(window);
             }
             _ => {}
