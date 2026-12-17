@@ -3,8 +3,6 @@
 //! Thin wrappers that read/write [`AppState::config`] and delegate
 //! persistence to [`crate::services::config_service`].
 
-use tauri::State;
-
 use crate::core::error::{to_dto, ConfigError};
 use crate::models::app_state::AppState;
 use crate::models::config::{
@@ -12,42 +10,25 @@ use crate::models::config::{
 };
 use crate::models::error::ErrorDto;
 use crate::models::session::Region;
+use crate::runtime::{AppEvent, AppRuntime};
 use crate::services::{config_service, lr_service};
 
 /// Return the current in-memory configuration.
-#[tauri::command]
-pub async fn get_config(state: State<'_, AppState>) -> Result<AppConfig, ErrorDto> {
+pub async fn get_config(state: &AppState) -> Result<AppConfig, ErrorDto> {
     let config = state.config.read().await;
     Ok(config.clone())
 }
 
 /// Update a single configuration field by key and persist to disk.
-///
-/// Supported keys (flat, snake_case):
-/// `game_path`, `lr_fallback_dir`, `theme`, `language`,
-/// `auto_update`, `skip_play_confirm`, `auto_start`, `region`,
-/// `debug_logging`, `window_x`, `window_y`, `window_width`, `window_height`,
-/// `default_login_view`.
-#[tauri::command]
-pub async fn set_config(
-    key: String,
-    value: String,
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), ErrorDto> {
+pub async fn set_config(key: String, value: String, rt: &AppRuntime) -> Result<(), ErrorDto> {
     {
-        let mut config = state.config.write().await;
-        apply_and_persist(&mut config, &state.config_path, &key, &value)
+        let mut config = rt.state.config.write().await;
+        apply_and_persist(&mut config, &rt.state.config_path, &key, &value)
             .await
             .map_err(to_dto)?;
     }
 
-    // Every window keeps its own copy, so the others have to be told: without
-    // this, a theme or language change in one window leaves the rest as they
-    // were until they are reopened.
-    use tauri::Emitter;
-    let _ = app.emit("config-changed", &key);
-
+    rt.emit(AppEvent::ConfigChanged(key.clone()));
     tracing::info!("config updated: {key} = {value}");
     Ok(())
 }
