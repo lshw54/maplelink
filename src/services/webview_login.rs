@@ -3,16 +3,14 @@
 //! cookie harvest into the session's reqwest jar.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-use tauri::Manager;
-
-use crate::models::app_state::AppState;
 use crate::models::error::ErrorDto;
 use crate::models::session::SessionDto;
+use crate::runtime::{AppEvent, AppRuntime};
 use crate::services::beanfun_service::{TW_AUTH_HOST, TW_ENTRY, TW_HOST, TW_LOGIN};
-use crate::services::webview_util::{
-    disable_tracking_prevention, extract_webview2_cookies, WEBVIEW_USER_AGENT,
-};
+use crate::services::native_webview::{self, WebviewOptions};
+use crate::services::webview_util::{extract_webview2_cookies, WEBVIEW_USER_AGENT};
 
 /// Set once a GamePass flow has been finalized, so the backend cookie poll and
 /// the JS `gamepass_webview_done` IPC (whichever wins the race) only complete the
@@ -28,17 +26,13 @@ static GAMEPASS_DONE: AtomicBool = AtomicBool::new(false);
 /// 3. User completes GamePass OAuth in the webview
 /// 4. Init script polls `echo_token.ashx` until session is ready
 /// 5. Fetches account list HTML inside the webview, then signals backend
-pub async fn open_gamepass_login_window(
-    app: tauri::AppHandle,
-    state: &AppState,
-) -> Result<String, ErrorDto> {
-    use tauri::WebviewWindowBuilder;
-
+pub async fn open_gamepass_login_window(rt: Arc<AppRuntime>) -> Result<String, ErrorDto> {
+    let state = &rt.state;
     let label = "gamepass-login";
 
-    if let Some(existing) = app.get_webview_window(label) {
-        let _ = existing.destroy();
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    if native_webview::exists(label) {
+        native_webview::close(label);
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 
     let config = state.config.read().await;
@@ -53,19 +47,11 @@ pub async fn open_gamepass_login_window(
     let mut incognito = config.gamepass_incognito;
     drop(config);
 
-    // Create a new session for this GamePass login flow
     let (session_id, _) = state.create_session().await;
     tracing::info!("GamePass: created session {session_id}");
-
-    // Fresh flow — clear the "already finalized" guard.
     GAMEPASS_DONE.store(false, Ordering::SeqCst);
 
-    let data_dir = app.path().app_data_dir().map_err(|e| ErrorDto {
-        code: "SYS_PATH_ERROR".to_string(),
-        message: format!("Failed to get app data dir: {e}"),
-        category: crate::models::error::ErrorCategory::Process,
-        details: None,
-    })?;
+    let data_dir = rt.dirs.data_dir.clone();
 
     // A password manager answering the passkey needs its extension loaded,
     // which needs the persistent, extension-enabled profile: the manager's
@@ -196,15 +182,13 @@ pub async fn open_gamepass_login_window(
                 if (t.startsWith('bfWebToken=')) webToken = t.substring(11);
             }});
 
-            if (window.__TAURI_INTERNALS__) {{
-                console.log('[GamePass] invoking backend...');
-                window.__TAURI_INTERNALS__.invoke('gamepass_webview_done', {{
+            if (window.__maplelinkInvoke) {{
+                window.__maplelinkInvoke('gamepass_webview_done', {{
                     sessionId: SESSION_ID,
                     webToken: webToken,
                     cookies: cookies,
                     accountHtml: accountHtml
-                }}).then(() => console.log('[GamePass] SUCCESS'))
-                  .catch(e => console.error('[GamePass] FAILED', e));
+                }});
             }}
         }})();
     }})();
@@ -212,34 +196,7 @@ pub async fn open_gamepass_login_window(
         session_id
     );
 
-    let browser_args = crate::services::webview_util::browser_args(&app).await;
-    let mut builder = WebviewWindowBuilder::new(
-        &app,
-        label,
-        tauri::WebviewUrl::External(start_url.parse().unwrap()),
-    )
-    .title("Beanfun GamePass Login")
-    .inner_size(420.0, 580.0)
-    .min_inner_size(380.0, 500.0)
-    .decorations(true)
-    .resizable(true)
-    .center()
-    .visible(true)
-    .user_agent(WEBVIEW_USER_AGENT)
-    .additional_browser_args(&browser_args)
-    .initialization_script(&init_script)
-    .devtools(true);
-    // Extensions are added by `gamepass_extensions::ensure_loaded` below,
-    // never through wry's `extensions_path`: that re-adds on every window
-    // and broke the extension's pages and service worker.
-    if manager.is_some() {
-        builder = builder.browser_extensions_enabled(true);
-    }
-
-    // Three profiles: a throwaway one per login in incognito mode, the plain
-    // persistent one so "remember me" works, and the extension-enabled one
-    // when a password manager answers the passkey (its own folder, because
-    // WebView2 environment options are fixed per folder per process).
+    let browser_args = crate::services::webview_util::browser_args(state).await;
     let webview_data_dir = if incognito {
         let temp = std::env::temp_dir()
             .join("MapleLink")
@@ -250,104 +207,122 @@ pub async fn open_gamepass_login_window(
     } else if manager.is_some() {
         crate::services::gamepass_extensions::profile_dir(&data_dir)
     } else {
-        data_dir.clone()
+        data_dir.join("EBWebView")
     };
-    builder = builder.data_directory(webview_data_dir.clone());
 
-    let window = builder.build().map_err(|e| ErrorDto {
+    let rt_msg = rt.clone();
+    let on_msg: native_webview::MessageHandler = Arc::new(move |cmd, args| {
+        if cmd == "gamepass_webview_done" {
+            let sid = args.get("sessionId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let wt = args.get("webToken").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let html = args.get("accountHtml").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let rt_c = rt_msg.clone();
+            rt_msg.spawn(async move {
+                let _ = try_finalize_gamepass(&rt_c, &sid, &html, &wt).await;
+            });
+        }
+    });
+
+    let rt_close = rt.clone();
+    let on_close: native_webview::CloseHandler = Arc::new(move || {
+        crate::services::gamepass_extensions::close_all();
+        if !GAMEPASS_DONE.load(Ordering::SeqCst) {
+            rt_close.emit(AppEvent::GamePassLoginCancelled);
+        }
+    });
+
+    if !incognito && manager.is_none() {
+        // Shared EBWebView profile will be used for login — invalidate any
+        // cached browser session ownership so other tabs re-seed cleanly.
+        crate::services::web_popup_service::mark_webview_profile_session(None);
+    }
+
+    native_webview::open_window(WebviewOptions {
+        label: label.to_string(),
+        title: "Beanfun GamePass Login".to_string(),
+        url: if !incognito {
+            "about:blank".to_string()
+        } else {
+            start_url.to_string()
+        },
+        width: 420,
+        height: 580,
+        resizable: true,
+        visible: true,
+        incognito,
+        user_data_folder: Some(webview_data_dir.clone()),
+        browser_args: browser_args.clone(),
+        enable_extensions: manager.is_some(),
+        user_agent: Some(WEBVIEW_USER_AGENT.to_string()),
+        init_script: Some(init_script),
+        on_message: Some(on_msg),
+        on_close: Some(on_close),
+        ..Default::default()
+    })
+    .map_err(|e| ErrorDto {
         code: "AUTH_GAMEPASS_WINDOW_FAILED".to_string(),
         message: format!("Failed to open GamePass login window: {e}"),
-        category: crate::models::error::ErrorCategory::Process,
+        category: crate::models::error::ErrorCategory::Authentication,
         details: None,
     })?;
 
-    // Google / Facebook / Apple sign-in need their third-party storage and an
-    // OAuth popup. WebView2 Tracking Prevention blocks the SDK storage (see the
-    // "Tracking Prevention blocked ... connect.facebook.net / apis.google.com"
-    // errors) and the popup is blocked (POPUP_MAYBE_BLOCKED_OAUTH). Disable
-    // tracking prevention and route window.open through the main window so the
-    // provider login page loads instead of being blocked.
-    disable_tracking_prevention(&window);
-    // Let OAuth popups open as real popup windows (with window.opener) so
-    // Google/Facebook/Apple sign-in can postMessage + close back to the opener.
-    // Navigating the main window instead breaks that final step.
+    if !incognito {
+        // Wipe any leftover bfWebToken from an earlier account/popup in the
+        // persistent profile before navigating to TW_ENTRY, so the poller
+        // cannot mistake an earlier account's cookie for the new login.
+        let _ = crate::services::cookie_native::clear_cookies_native(label);
+        let _ = native_webview::navigate(label, start_url);
+    }
+
     let host = manager.map(|_| {
         crate::services::gamepass_extensions::ExtensionHost::new(
-            app.clone(),
             webview_data_dir.clone(),
             browser_args.clone(),
             label,
         )
     });
-    if let Err(e) = crate::services::cookie_native::register_native_popup_handler(
-        &window,
+    let _ = crate::services::cookie_native::register_native_popup_handler(
+        label,
         host.as_ref().map(|h| h.opener()),
-    ) {
-        tracing::warn!("GamePass: failed to register native popup handler: {e}");
-    }
+    );
     if let Some(m) = manager {
         let mut dirs = vec![m.install_dir(&data_dir)];
-        match crate::services::passkey_manager::helper::ensure_written(&data_dir) {
-            Ok(helper) => dirs.push(helper),
-            Err(e) => tracing::warn!("GamePass extensions: helper: {e}"),
+        if let Ok(helper) = crate::services::passkey_manager::helper::ensure_written(&data_dir) {
+            dirs.push(helper);
         }
-        if let Err(e) =
-            crate::services::gamepass_extensions::ensure_loaded(&window, &webview_data_dir, dirs)
-        {
-            tracing::warn!("GamePass extensions: ensure_loaded failed: {e}");
-        }
-        crate::services::gamepass_extensions::log_credentials_override(&window);
-        // Keep the manager awake for the whole login: a hidden page of its
-        // own is the only thing WebView2 honours for that.
-        let keepalive_app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(e) = trigger_helper(keepalive_app, m, true, "gamepass-login").await {
-                tracing::warn!("GamePass extensions: keepalive: {e}");
-            }
+        let _ = crate::services::gamepass_extensions::ensure_loaded(label, &webview_data_dir, dirs);
+        let rt_ka = rt.clone();
+        rt.spawn(async move {
+            let _ = trigger_helper(rt_ka, m, true, "gamepass-login").await;
         });
     }
 
-    // Backend completion poll (the robust path). The injected JS tries to reach
-    // us over IPC, but beanfun's page CSP blocks ipc.localhost, so that invoke
-    // can silently fail and the login stalls on the beanfun portal without ever
-    // reaching the account list. Instead, poll the WebView2 cookie store from the
-    // backend and finalize as soon as the HttpOnly `bfWebToken` appears — exactly
-    // when the OAuth redirect lands back on the beanfun portal.
-    let poll_app = app.clone();
+    let rt_poll = rt.clone();
     let poll_sid = session_id.clone();
-    tauri::async_runtime::spawn(async move {
-        // ~5 minutes at 500ms; the window-gone check ends it early on close.
+    rt.spawn(async move {
         for _ in 0..600 {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            if poll_app.get_webview_window("gamepass-login").is_none() {
-                // Window closed (finalized elsewhere or user cancelled): the
-                // extension's own windows have nothing left to do.
-                crate::services::gamepass_extensions::close_all(&poll_app);
+            if !native_webview::exists("gamepass-login") {
+                crate::services::gamepass_extensions::close_all();
                 return;
             }
-            let st = poll_app.state::<AppState>();
-            match try_finalize_gamepass(&poll_app, st.inner(), &poll_sid, "", "").await {
-                Ok(true) => return, // finalized
-                Ok(false) => {}     // token not there yet — keep polling
+            match try_finalize_gamepass(&rt_poll, &poll_sid, "", "").await {
+                Ok(true) => return,
+                Ok(false) => {}
                 Err(e) => tracing::debug!("GamePass poll: {}", e.message),
             }
         }
         tracing::warn!("GamePass: completion poll timed out after ~5 min");
     });
 
-    // Clean up incognito temp dir when window closes (best-effort)
     if incognito {
-        let app_clone = app.clone();
         let temp_dir = webview_data_dir;
-        tauri::async_runtime::spawn(async move {
-            // Wait for window to be destroyed
+        rt.spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                if app_clone.get_webview_window("gamepass-login").is_none() {
-                    // Small delay to let WebView2 release file locks
+                if !native_webview::exists("gamepass-login") {
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                     let _ = std::fs::remove_dir_all(&temp_dir);
-                    tracing::debug!("GamePass: cleaned up incognito temp dir");
                     break;
                 }
             }
@@ -355,31 +330,17 @@ pub async fn open_gamepass_login_window(
     }
 
     tracing::info!("GamePass login window opened");
-    // Return the session_id so the frontend can track this GamePass session
     Ok(session_id)
 }
 
-/// Core GamePass completion, shared by the JS `gamepass_webview_done` IPC and the
-/// backend cookie poll. Pulls ALL WebView2 cookies (incl. HttpOnly `bfWebToken`),
-/// seeds the session jar, fetches accounts, emits `gamepass-login-complete`, and
-/// closes the window.
-///
-/// Returns `Ok(true)` once `bfWebToken` exists and the session is installed, or
-/// `Ok(false)` while it isn't there yet (the caller should keep waiting). The
-/// `GAMEPASS_DONE` guard ensures only the first caller to see the token finalizes.
 pub async fn try_finalize_gamepass(
-    app: &tauri::AppHandle,
-    state: &AppState,
+    rt: &AppRuntime,
     session_id: &str,
     account_html: &str,
     js_web_token: &str,
 ) -> Result<bool, ErrorDto> {
-    use tauri::Emitter;
-
-    let ss = state.require_session(session_id).await?;
-
-    // Extract ALL cookies from WebView2 via CookieManager (including HttpOnly).
-    let all_cookies = extract_webview2_cookies(app, "gamepass-login").await;
+    let ss = rt.state.require_session(session_id).await?;
+    let all_cookies = extract_webview2_cookies("gamepass-login").await;
 
     // Find bfWebToken from the extracted cookies (fall back to the JS value only
     // when it's a real token, not the "cookie_auth" placeholder).
@@ -456,12 +417,10 @@ pub async fn try_finalize_gamepass(
     *ss.session.write().await = Some(session);
     ss.store_account_list(accounts).await;
 
-    let _ = app.emit("gamepass-login-complete", dto);
+    rt.emit(AppEvent::GamePassLoginComplete(dto));
 
-    if let Some(win) = app.get_webview_window("gamepass-login") {
-        let _ = win.destroy();
-    }
-    crate::services::gamepass_extensions::close_all(app);
+    native_webview::close("gamepass-login");
+    crate::services::gamepass_extensions::close_all();
 
     tracing::info!("=== GamePass finalized (session installed) ===");
     Ok(true)
@@ -502,63 +461,50 @@ fn inject_cookies_into_jar(
 /// opens the page as a popup, which lands in a hosted MapleLink window like
 /// any other extension page.
 async fn trigger_helper(
-    app: tauri::AppHandle,
+    rt: Arc<AppRuntime>,
     manager: crate::services::passkey_manager::Manager,
     hidden: bool,
     owner_label: &str,
 ) -> Result<(), String> {
     use crate::services::{gamepass_extensions, passkey_manager};
 
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("app data dir: {e}"))?;
+    let data_dir = rt.dirs.data_dir.clone();
     if passkey_manager::status(&data_dir, manager).is_none() {
         return Err(format!("{} is not installed", manager.display_name()));
     }
     let helper_dir = passkey_manager::helper::ensure_written(&data_dir)?;
     let profile = gamepass_extensions::profile_dir(&data_dir);
-    let browser_args = crate::services::webview_util::browser_args(&app).await;
+    let browser_args = crate::services::webview_util::browser_args(&rt.state).await;
 
     let label = if hidden {
         "gamepass-keepalive-loader"
     } else {
         "gamepass-manager-loader"
     };
-    if let Some(existing) = app.get_webview_window(label) {
-        let _ = existing.destroy();
+    if native_webview::exists(label) {
+        native_webview::close(label);
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
-    let loader = tauri::WebviewWindowBuilder::new(
-        &app,
-        label,
-        tauri::WebviewUrl::External("about:blank".parse().expect("about:blank parses")),
-    )
-    .title(manager.display_name())
-    .inner_size(10.0, 10.0)
-    .visible(false)
-    .skip_taskbar(true)
-    .data_directory(profile.clone())
-    .browser_extensions_enabled(true)
-    .additional_browser_args(&browser_args)
-    .build()
-    .map_err(|e| format!("open loader: {e}"))?;
 
-    // The loader goes away after the hand-off, so the hosted window's owner
-    // is the caller's window (or none), never the loader.
-    let host = gamepass_extensions::ExtensionHost::new(
-        app.clone(),
-        profile.clone(),
-        browser_args,
-        owner_label,
-    );
-    if let Err(e) =
-        crate::services::cookie_native::register_native_popup_handler(&loader, Some(host.opener()))
-    {
-        tracing::warn!("GamePass extensions: popup handler on {label}: {e}");
-    }
+    native_webview::open_window(WebviewOptions {
+        label: label.to_string(),
+        title: manager.display_name().to_string(),
+        url: "about:blank".to_string(),
+        width: 10,
+        height: 10,
+        resizable: false,
+        visible: false,
+        incognito: false,
+        user_data_folder: Some(profile.clone()),
+        browser_args: browser_args.clone(),
+        enable_extensions: true,
+        ..Default::default()
+    })?;
+
+    let host = gamepass_extensions::ExtensionHost::new(profile.clone(), browser_args, owner_label);
+    let _ = crate::services::cookie_native::register_native_popup_handler(label, Some(host.opener()));
     gamepass_extensions::ensure_loaded(
-        &loader,
+        label,
         &profile,
         vec![manager.install_dir(&data_dir), helper_dir],
     )?;
@@ -567,24 +513,19 @@ async fn trigger_helper(
     } else {
         passkey_manager::helper::sentinel_url(manager)
     };
-    let url: url::Url = sentinel.parse().map_err(|e| format!("sentinel url: {e}"))?;
-    loader.navigate(url).map_err(|e| format!("navigate: {e}"))?;
-    tracing::info!(
-        "GamePass extensions: asked the helper to open {} ({})",
-        manager.display_name(),
-        if hidden { "keepalive" } else { "vault" }
-    );
-    tauri::async_runtime::spawn(async move {
+    native_webview::navigate(label, &sentinel)?;
+    let lbl = label.to_string();
+    rt.spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(8)).await;
-        let _ = loader.destroy();
+        native_webview::close(&lbl);
     });
     Ok(())
 }
 
 /// Open `manager`'s vault page so the player can sign in or unlock.
 pub async fn open_passkey_manager_window(
-    app: tauri::AppHandle,
+    rt: Arc<AppRuntime>,
     manager: crate::services::passkey_manager::Manager,
 ) -> Result<(), String> {
-    trigger_helper(app, manager, false, "").await
+    trigger_helper(rt, manager, false, "").await
 }
