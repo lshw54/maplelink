@@ -47,20 +47,12 @@ pub async fn spawn_process(
     }
 }
 
-/// Checks if any process with the given executable name is running.
+/// Checks if any process with the given executable name is running
+/// (excluding MapleLink's own disguised `MapleStory.exe` VPN helpers).
 pub fn is_process_name_running(name: &str) -> bool {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        Command::new("tasklist")
-            .args(["/FI", &format!("IMAGENAME eq {name}"), "/NH", "/FO", "CSV"])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .output()
-            .map(|output| {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                stdout.to_lowercase().contains(&name.to_lowercase())
-            })
-            .unwrap_or(false)
+        crate::services::game_launch_service::find_process_pid_by_name(name).is_some()
     }
 
     #[cfg(not(target_os = "windows"))]
