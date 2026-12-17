@@ -828,6 +828,14 @@ impl MapleLinkApp {
         }
     }
 
+    pub fn err_msg(&self, err: &crate::models::error::ErrorDto) -> String {
+        crate::i18n::localize_error(&self.config.language, err)
+    }
+
+    pub fn err_text(&self, raw: &str) -> String {
+        crate::i18n::localize_error_text(&self.config.language, raw)
+    }
+
     pub fn set_config_field(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
         let rt = self.rt.clone();
         let k = key.to_string();
@@ -839,7 +847,8 @@ impl MapleLinkApp {
                 .await;
             if let Ok(Err(e)) = res {
                 let _ = this.update(cx, |app, cx| {
-                    app.push_toast(e.message, ToastKind::Error, cx);
+                    let msg = app.err_msg(&e);
+                    app.push_toast(msg, ToastKind::Error, cx);
                 });
             }
         })
@@ -1081,7 +1090,8 @@ impl MapleLinkApp {
             }
             AppEvent::GamePassLoginError(msg) => {
                 self.login_view = LoginView::Normal;
-                self.push_toast(msg, ToastKind::Error, cx);
+                let loc = self.err_text(&msg);
+                self.push_toast(loc, ToastKind::Error, cx);
             }
             AppEvent::GamePassLoginCancelled => {
                 if self.login_view == LoginView::GamePass {
@@ -1498,7 +1508,12 @@ impl MapleLinkApp {
                 .bg(p.danger_soft)
                 .text_size(px(10.0))
                 .text_color(p.danger)
-                .child(self.update.error.clone().unwrap_or_else(|| "Update error".into())),
+                .child(
+                    self.update
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| t(lang, "errors.UPD_DOWNLOAD_FAILED")),
+                ),
             _ => {
                 let probing =
                     self.update.status == UpdateStatus::Probing || self.update.downloaded == 0;
