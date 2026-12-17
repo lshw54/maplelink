@@ -136,28 +136,17 @@ pub async fn launch_game(
     }
 
     // Background monitor: continuously track the real MapleStory.exe PID.
-    // Anti-cheat (e.g. NGS/HackShield) may restart the game process multiple
+    // Anti-cheat (e.g. NGS/BlackCipher) may restart the game process multiple
     // times during startup, so we keep polling until the game truly exits.
     {
         let ss_clone = ss.clone();
-        let lr_pid = if use_lr { pid } else { 0 };
+        let initial_pid = (pid > 0).then_some(pid);
         let acct = account_id_for_track.clone();
         rt.spawn(async move {
-            // If launched via LR, wait for LRProc.exe to exit first (up to 10s)
-            if lr_pid > 0 {
-                for _ in 0..100 {
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    if !process_service::is_process_running(lr_pid) {
-                        break;
-                    }
-                }
-                ss_clone.active_processes.write().await.remove(&lr_pid);
-            }
-
             // Continuously track MapleStory.exe PID.
             // Poll every 2s for up to 10 minutes. Anti-cheat may restart the
             // process several times, so we keep updating the tracked PID.
-            let mut current_pid: Option<u32> = None;
+            let mut current_pid: Option<u32> = initial_pid;
             let mut consecutive_missing = 0u32;
 
             for _ in 0..300 {
