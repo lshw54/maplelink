@@ -191,14 +191,13 @@ fn rebuild(
                     if out.is_none() {
                         continue;
                     }
-                    if !originals.contains_key(&src) {
-                        out = None;
-                        continue;
-                    }
                     let source = sources.entry(src.clone()).or_insert_with(|| {
-                        originals
+                        let rel_path = originals
                             .get(&src)
-                            .and_then(|f| safe_join(&root, &f.path).ok())
+                            .map(|f| f.path.as_str())
+                            .or_else(|| src.ends_with(".wz").then_some(src.as_str()))?;
+                        safe_join(&root, rel_path)
+                            .ok()
                             .and_then(|p| p.canonicalize().ok())
                             .filter(|p| p.starts_with(&root))
                             .and_then(|p| std::fs::File::open(p).ok())
@@ -251,13 +250,16 @@ fn commit(
             break;
         }
         if let Ok(target) = safe_join(root, path) {
-            if target
-                .parent()
-                .and_then(|p| p.canonicalize().ok())
-                .is_some_and(|p| p.starts_with(root))
-                && temp.persist(target).is_ok()
-            {
-                done.insert(path.to_owned());
+            if let Some(parent) = target.parent() {
+                let _ = std::fs::create_dir_all(parent);
+                if parent
+                    .canonicalize()
+                    .ok()
+                    .is_some_and(|p| p.starts_with(root))
+                    && temp.persist(&target).is_ok()
+                {
+                    done.insert(path.to_owned());
+                }
             }
         }
     }
@@ -358,20 +360,51 @@ pub(super) async fn attempt(
     }
     let (mut response, n) = if let Some((_, size)) = &cached {
         if space::available(dir) < peak {
+            tracing::warn!(
+                "TMS patch: cached {label} skipped — insufficient space (available {}, peak {peak})",
+                space::available(dir)
+            );
             return None;
         }
+        tracing::info!("TMS patch: applying preloaded {label} ({size} bytes)");
         (None, *size)
     } else {
-        let resp = tokio::time::timeout(std::time::Duration::from_secs(20), client.get(url).send())
-            .await
-            .ok()?
-            .ok()?
-            .error_for_status()
-            .ok()?;
-        let n = resp.content_length()?;
+        let resp = match tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            client.get(&url).send(),
+        )
+        .await
+        {
+            Ok(Ok(r)) => match r.error_for_status() {
+                Ok(ok) => ok,
+                Err(e) => {
+                    tracing::warn!("TMS patch: {label} HTTP error: {e}");
+                    return None;
+                }
+            },
+            Ok(Err(e)) => {
+                tracing::warn!("TMS patch: {label} request failed: {e}");
+                return None;
+            }
+            Err(_) => {
+                tracing::warn!("TMS patch: {label} initial request timed out");
+                return None;
+            }
+        };
+        let Some(n) = resp.content_length() else {
+            tracing::warn!("TMS patch: {label} missing Content-Length");
+            return None;
+        };
         if !usable(dir, n, budget, peak) {
+            tracing::warn!(
+                "TMS patch: {label} ({n} bytes) not usable (budget={budget}, peak={peak}, available={})",
+                space::available(dir)
+            );
             return None;
         }
+        tracing::info!(
+            "TMS patch: downloading {label} ({n} bytes) instead of {budget} bytes full WZ"
+        );
         (Some(resp), n)
     };
     let counter = p.begin(&label, n);
@@ -380,28 +413,126 @@ pub(super) async fn attempt(
             counter.store(n, Ordering::Relaxed);
             std::fs::File::open(path).ok()?
         } else {
-            let resp = response.as_mut()?;
-            let mut tmp = tokio::fs::File::from_std(tempfile::tempfile_in(dir).ok()?);
-            let mut got = 0;
-            let mut recheck = 0;
-            while let Some(chunk) =
-                tokio::time::timeout(std::time::Duration::from_secs(60), resp.chunk())
-                    .await
-                    .ok()?
-                    .ok()?
-            {
-                got += chunk.len() as u64;
-                if got > n || !cancel.hold_async().await {
+            let mut tmp = match tempfile::tempfile_in(dir) {
+                Ok(f) => tokio::fs::File::from_std(f),
+                Err(e) => {
+                    tracing::warn!("TMS patch: could not create temp file in {}: {e}", dir.display());
                     return None;
                 }
-                if got > recheck {
-                    if space::available(dir) < peak.saturating_add(n - got + chunk.len() as u64) {
+            };
+            let mut got = 0u64;
+            let mut recheck = 0u64;
+            let mut current_resp = response.take();
+            const MAX_PATCH_RETRIES: u32 = 6;
+            let mut retries = 0u32;
+
+            while got < n {
+                if !cancel.hold_async().await {
+                    return None;
+                }
+                let mut resp = match current_resp.take() {
+                    Some(r) => r,
+                    None => {
+                        let req = if got > 0 {
+                            tracing::info!(
+                                "TMS patch: resuming {label} from byte {got}/{n} (retry {retries}/{MAX_PATCH_RETRIES})"
+                            );
+                            client.get(&url).header(reqwest::header::RANGE, format!("bytes={got}-"))
+                        } else {
+                            client.get(&url)
+                        };
+                        match tokio::time::timeout(std::time::Duration::from_secs(20), req.send()).await {
+                            Ok(Ok(r)) => {
+                                let status = r.status();
+                                if got > 0 && status != reqwest::StatusCode::PARTIAL_CONTENT {
+                                    tracing::warn!("TMS patch: server ignored Range header (HTTP {status})");
+                                    return None;
+                                }
+                                match r.error_for_status() {
+                                    Ok(ok) => ok,
+                                    Err(e) => {
+                                        tracing::warn!("TMS patch: resume HTTP error: {e}");
+                                        retries += 1;
+                                        if retries > MAX_PATCH_RETRIES {
+                                            return None;
+                                        }
+                                        tokio::time::sleep(std::time::Duration::from_secs(2 * retries as u64)).await;
+                                        continue;
+                                    }
+                                }
+                            }
+                            Ok(Err(e)) => {
+                                tracing::warn!("TMS patch: resume connection error: {e}");
+                                retries += 1;
+                                if retries > MAX_PATCH_RETRIES {
+                                    return None;
+                                }
+                                tokio::time::sleep(std::time::Duration::from_secs(2 * retries as u64)).await;
+                                continue;
+                            }
+                            Err(_) => {
+                                tracing::warn!("TMS patch: resume timed out");
+                                retries += 1;
+                                if retries > MAX_PATCH_RETRIES {
+                                    return None;
+                                }
+                                tokio::time::sleep(std::time::Duration::from_secs(2 * retries as u64)).await;
+                                continue;
+                            }
+                        }
+                    }
+                };
+
+                let mut stream_err = false;
+                loop {
+                    match tokio::time::timeout(std::time::Duration::from_secs(60), resp.chunk()).await {
+                        Ok(Ok(Some(chunk))) => {
+                            got += chunk.len() as u64;
+                            if got > n || !cancel.hold_async().await {
+                                return None;
+                            }
+                            if got > recheck {
+                                if space::available(dir)
+                                    < peak.saturating_add(n - got + chunk.len() as u64)
+                                {
+                                    tracing::warn!("TMS patch: ran out of disk space during {label} download");
+                                    return None;
+                                }
+                                recheck = got.saturating_add(space::RECHECK);
+                            }
+                            if let Err(e) = tmp.write_all(&chunk).await {
+                                tracing::warn!("TMS patch: temp write failed: {e}");
+                                return None;
+                            }
+                            counter.store(got, Ordering::Relaxed);
+                        }
+                        Ok(Ok(None)) => break,
+                        Ok(Err(e)) => {
+                            tracing::warn!("TMS patch: chunk error at {got}/{n}: {e}");
+                            stream_err = true;
+                            break;
+                        }
+                        Err(_) => {
+                            tracing::warn!("TMS patch: chunk timeout at {got}/{n}");
+                            stream_err = true;
+                            break;
+                        }
+                    }
+                }
+
+                if got < n {
+                    retries += 1;
+                    if retries > MAX_PATCH_RETRIES {
+                        tracing::warn!(
+                            "TMS patch: giving up on {label} after {MAX_PATCH_RETRIES} retries ({got}/{n} bytes)"
+                        );
                         return None;
                     }
-                    recheck = got.saturating_add(space::RECHECK);
+                    if !stream_err {
+                        tracing::warn!("TMS patch: premature EOF at {got}/{n}, resuming");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2 * retries as u64)).await;
                 }
-                tmp.write_all(&chunk).await.ok()?;
-                counter.store(got, Ordering::Relaxed);
             }
             if got != n {
                 return None;
@@ -409,7 +540,9 @@ pub(super) async fn attempt(
             tmp.into_std().await
         };
         let available = m.files.clone();
+        let requested_count = files.len();
         let (dir, files, cancel) = (dir.to_owned(), files.to_vec(), cancel.clone());
+        let label_log = label.clone();
         tokio::task::spawn_blocking(move || {
             tmp.rewind()?;
             let mut header = [0; 16];
@@ -429,13 +562,23 @@ pub(super) async fn attempt(
                     pass,
                 )
             };
-            let mut last = HashMap::new();
-            if space::available(&dir) < budget {
+            // Always use two-pass index+commit for multi-file / >1 GiB patches so
+            // verified files are swapped in-place immediately instead of staging
+            // 70+ GB of temp files simultaneously and exhausting C: free space.
+            let use_two_pass =
+                files.len() > 16 || budget > (1 << 30) || space::available(&dir) < budget;
+            let done = if use_two_pass {
+                let mut last = HashMap::new();
                 run(Pass::Index(&mut last))?;
-                run(Pass::Apply(Some(&last)))
+                run(Pass::Apply(Some(&last)))?
             } else {
-                run(Pass::Apply(None))
-            }
+                run(Pass::Apply(None))?
+            };
+            tracing::info!(
+                "TMS patch: {label_log} rebuilt {} / {requested_count} files",
+                done.len()
+            );
+            Ok(done)
         })
         .await
         .ok()?
