@@ -1483,10 +1483,17 @@ impl MapleLinkApp {
                 .text_color(p.danger)
                 .child(self.update.error.clone().unwrap_or_else(|| "Update error".into())),
             _ => {
+                let probing =
+                    self.update.status == UpdateStatus::Probing || self.update.downloaded == 0;
                 let pct = if self.update.total > 0 {
                     ((self.update.downloaded as f64 / self.update.total as f64) * 100.0).min(100.0)
                 } else {
                     0.0
+                };
+                let speed_txt = if self.update.speed >= 1024 * 1024 {
+                    format!("{:.1} MB/s", self.update.speed as f64 / (1024.0 * 1024.0))
+                } else {
+                    format!("{} KB/s", self.update.speed / 1024)
                 };
                 div()
                     .mx(px(8.0))
@@ -1500,27 +1507,61 @@ impl MapleLinkApp {
                     .flex()
                     .flex_col()
                     .gap(px(3.0))
-                    .child(
+                    .child(if probing {
                         div()
                             .w_full()
                             .h(px(3.0))
                             .rounded(px(99.0))
                             .bg(p.bg)
+                            .overflow_hidden()
+                            .child(crate::ui::anim::shimmer_bar(
+                                "upd-strip-shimmer",
+                                280.0,
+                                3.0,
+                                p.bg,
+                                p.accent,
+                            ))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .w_full()
+                            .h(px(3.0))
+                            .rounded(px(99.0))
+                            .bg(p.bg)
+                            .overflow_hidden()
                             .child(
                                 div()
                                     .h_full()
                                     .w(gpui::relative((pct / 100.0) as f32))
                                     .bg(p.accent),
-                            ),
-                    )
+                            )
+                            .into_any_element()
+                    })
                     .child(
                         div()
                             .flex()
+                            .items_center()
                             .justify_between()
                             .text_size(px(10.0))
                             .text_color(p.text_dim)
-                            .child(format!("v{ver} · {pct:.0}%"))
-                            .child(format!("{} KB/s", self.update.speed / 1024)),
+                            .child(if probing {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(crate::ui::anim::spinner(
+                                        "upd-strip-spin",
+                                        9.5,
+                                        p.accent,
+                                    ))
+                                    .child(t(lang, "update.probing_mirrors"))
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .child(format!("v{ver} · {pct:.0}%"))
+                                    .into_any_element()
+                            })
+                            .when(!probing, |d| d.child(speed_txt)),
                     )
             }
         }
