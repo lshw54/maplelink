@@ -950,12 +950,15 @@ impl MapleLinkApp {
                                                 }
                                                 Ok(Err(e)) => {
                                                     app.update.status = UpdateStatus::Error;
-                                                    app.update.error = Some(e.message);
+                                                    app.update.error = Some(app.err_msg(&e));
                                                     cx.notify();
                                                 }
                                                 Err(_) => {
                                                     app.update.status = UpdateStatus::Error;
-                                                    app.update.error = Some("Task panicked".into());
+                                                    app.update.error = Some(t(
+                                                        &app.config.language,
+                                                        "errors.UPD_DOWNLOAD_FAILED",
+                                                    ));
                                                     cx.notify();
                                                 }
                                             });
@@ -1039,7 +1042,8 @@ impl MapleLinkApp {
                                             .await;
                                         if let Ok(Err(e)) = res {
                                             let _ = this.update(cx, |app, cx| {
-                                                app.push_toast(e.message, ToastKind::Error, cx);
+                                                let msg = app.err_msg(&e);
+                                                app.push_toast(msg, ToastKind::Error, cx);
                                             });
                                         }
                                     })
@@ -1634,10 +1638,13 @@ impl MapleLinkApp {
                                                     app.refresh_active_accounts(cx);
                                                 }
                                                 Ok(Err(e)) => {
-                                                    app.add_account_error = Some(e.message);
+                                                    app.add_account_error = Some(app.err_msg(&e));
                                                 }
                                                 Err(_) => {
-                                                    app.add_account_error = Some("Failed".into());
+                                                    app.add_account_error = Some(t(
+                                                        &app.config.language,
+                                                        "errors.UNKNOWN",
+                                                    ));
                                                 }
                                             }
                                             cx.notify();
@@ -1740,7 +1747,8 @@ impl MapleLinkApp {
                                             .await;
                                         let _ = this.update(cx, |app, cx| {
                                             if let Ok(Err(e)) = res {
-                                                app.push_toast(e.message, ToastKind::Error, cx);
+                                                let msg = app.err_msg(&e);
+                                                app.push_toast(msg, ToastKind::Error, cx);
                                             } else {
                                                 app.refresh_active_accounts(cx);
                                             }
@@ -2186,14 +2194,12 @@ impl MapleLinkApp {
                                             .await;
                                         let _ = this.update(cx, |app, cx| match res {
                                             Ok(Ok(true)) => {
-                                                app.push_toast(
-                                                    "Exported successfully".into(),
-                                                    ToastKind::Success,
-                                                    cx,
-                                                );
+                                                let msg = t(&app.config.language, "data.export_done");
+                                                app.push_toast(msg, ToastKind::Success, cx);
                                             }
                                             Ok(Err(e)) => {
-                                                app.push_toast(e.message, ToastKind::Error, cx);
+                                                let msg = app.err_msg(&e);
+                                                app.push_toast(msg, ToastKind::Error, cx);
                                             }
                                             _ => {}
                                         });
@@ -2309,7 +2315,7 @@ impl MapleLinkApp {
                                                 {
                                                     app.transfer.import_needs_passphrase = true;
                                                 }
-                                                app.transfer.import_error = Some(e.message);
+                                                app.transfer.import_error = Some(app.err_msg(&e));
                                                 cx.notify();
                                             }
                                             Err(_) => {
