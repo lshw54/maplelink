@@ -5,10 +5,101 @@
 //! Both a console (stdout) layer and a file layer are composed together
 //! so that development output is preserved alongside persistent log files.
 
+use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::{LazyLock, Mutex};
 
 use rolling_file::{BasicRollingFileAppender, RollingConditionBasic};
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+
+use crate::runtime::{AppEvent, AppRuntime, LogEntry};
+
+/// In-memory ring buffer holding the most recent log entries for instant
+/// zero-I/O rendering in the native GPUI Debug Console.
+const RING_CAP: usize = 1000;
+static RECENT_LOGS: LazyLock<Mutex<VecDeque<LogEntry>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::with_capacity(RING_CAP)));
+
+/// Return a snapshot of the in-memory recent log entries.
+pub fn snapshot_recent_logs() -> Vec<LogEntry> {
+    RECENT_LOGS
+        .lock()
+        .map(|q| q.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// Clear the in-memory log buffer (used by the Debug Console's Clear button).
+pub fn clear_recent_logs() {
+    if let Ok(mut q) = RECENT_LOGS.lock() {
+        q.clear();
+    }
+}
+
+struct RingBufferLayer;
+
+struct MessageVisitor {
+    message: String,
+    fields: Vec<String>,
+}
+
+impl tracing::field::Visit for MessageVisitor {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.message = format!("{value:?}");
+        } else {
+            self.fields.push(format!("{}={value:?}", field.name()));
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.message = value.to_string();
+        } else {
+            self.fields.push(format!("{}={value}", field.name()));
+        }
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RingBufferLayer {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let meta = event.metadata();
+        let mut visitor = MessageVisitor {
+            message: String::new(),
+            fields: Vec::new(),
+        };
+        event.record(&mut visitor);
+
+        let full_msg = if visitor.fields.is_empty() {
+            visitor.message
+        } else if visitor.message.is_empty() {
+            visitor.fields.join(" ")
+        } else {
+            format!("{} ({})", visitor.message, visitor.fields.join(", "))
+        };
+
+        let entry = LogEntry {
+            timestamp: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
+            level: meta.level().as_str().to_string(),
+            target: meta.target().to_string(),
+            message: full_msg,
+        };
+
+        if let Ok(mut q) = RECENT_LOGS.lock() {
+            if q.len() >= RING_CAP {
+                q.pop_front();
+            }
+            q.push_back(entry.clone());
+        }
+
+        if let Some(rt) = AppRuntime::global() {
+            rt.emit(AppEvent::Log(entry));
+        }
+    }
+}
 
 /// Maximum log file size in bytes (10 MB).
 const MAX_FILE_SIZE_BYTES: u64 = 10 * 1024 * 1024;
@@ -85,6 +176,7 @@ pub fn init_logging(log_dir: &Path) -> Result<(), String> {
         .with(env_filter)
         .with(file_layer)
         .with(console_layer)
+        .with(RingBufferLayer)
         .init();
 
     Ok(())
