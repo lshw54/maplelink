@@ -100,13 +100,17 @@ fn cleanup_webview_data_on_update() {
 
 /// Initialise and run the pure native GPUI MapleLink application.
 pub fn run() {
-    // 1. Subprocess mode: `--client-vpn` helper worker.
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|a| a == "--client-vpn")
-    {
-        commands::client::vpn::worker();
-        return;
+    // 1. Subprocess modes: `--client-vpn` downloader worker & `--vpn-proxy` MapleStory.exe proxy.
+    match std::env::args_os().nth(1).as_deref() {
+        Some(a) if a == "--client-vpn" => {
+            commands::client::vpn::worker();
+            return;
+        }
+        Some(a) if a == "--vpn-proxy" => {
+            services::local_proxy::worker();
+            return;
+        }
+        _ => {}
     }
 
     // 2. Subprocess mode: Beanfun web-launch game interception (headless).
@@ -221,10 +225,16 @@ pub fn run() {
             }
         });
 
-        // 7c. Auto-enable local proxy workaround once for China-IP accelerator users.
+        // 7c. Auto-enable unified VPN/accelerator mode once for China-IP users,
+        // and pre-warm the MapleStory.exe loopback proxy if VPN mode is enabled.
         let rt_proxy = rt.clone();
         rt.spawn(async move {
             services::local_proxy::enable_for_china_once(&rt_proxy.state).await;
+            let enabled = rt_proxy.state.config.read().await.webview_via_proxy;
+            if enabled {
+                let _ = services::prefs::set(&rt_proxy.dirs.data_dir, "client.gaming_vpn", "1");
+                let _ = services::local_proxy::start().await;
+            }
         });
 
         // 7d. 60-second backend keep-alive ping loop across all active sessions.
