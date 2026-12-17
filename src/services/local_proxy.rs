@@ -25,7 +25,7 @@
 //!   borrowed to reach `127.0.0.1` or LAN-only services.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
@@ -37,6 +37,11 @@ static PROXY_PORT: AtomicU16 = AtomicU16::new(0);
 /// Active background proxy handle (either the spawned `MapleStory.exe` helper
 /// or an in-process fallback task).
 static RUNNING_PROXY: OnceLock<tokio::sync::Mutex<Option<RunningProxy>>> = OnceLock::new();
+
+/// Set while the real `MapleStory.exe` is launching or running so we never keep
+/// a second unsigned `MapleStory.exe` helper alive alongside Nexon Game Security
+/// (BlackCipher) / MapleStory's single-instance checks.
+static HELPER_SUSPENDED: AtomicBool = AtomicBool::new(false);
 
 /// PIDs of helper processes disguised as `MapleStory.exe` (`--vpn-proxy` and
 /// `--client-vpn`), so game-running detection and `kill_game` never mistake
@@ -154,9 +159,24 @@ async fn accept_loop(listener: TcpListener) {
     }
 }
 
+fn cleanup_stale_temp_dirs() {
+    let tmp = std::env::temp_dir();
+    let Ok(entries) = std::fs::read_dir(&tmp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(s) = name.to_str() else { continue };
+        if s.starts_with("MapleLink-VPN-") {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 async fn spawn_helper_proxy() -> std::io::Result<RunningProxy> {
     use std::process::Stdio;
 
+    cleanup_stale_temp_dirs();
     let work = tempfile::Builder::new().prefix("MapleLink-VPN-").tempdir()?;
     let exe = work.path().join("MapleStory.exe");
     tokio::fs::copy(std::env::current_exe()?, &exe).await?;
@@ -232,18 +252,20 @@ pub async fn start() -> Option<u16> {
         }
     }
 
-    match spawn_helper_proxy().await {
-        Ok(running) => {
-            let port = running.port;
-            PROXY_PORT.store(port, Ordering::Release);
-            *guard = Some(running);
-            tracing::info!("VPN helper proxy (MapleStory.exe) listening on 127.0.0.1:{port}");
-            return Some(port);
-        }
-        Err(e) => {
-            tracing::warn!(
-                "VPN helper proxy spawn failed ({e}); falling back to in-process loopback proxy"
-            );
+    if !HELPER_SUSPENDED.load(Ordering::Acquire) {
+        match spawn_helper_proxy().await {
+            Ok(running) => {
+                let port = running.port;
+                PROXY_PORT.store(port, Ordering::Release);
+                *guard = Some(running);
+                tracing::info!("VPN helper proxy (MapleStory.exe) listening on 127.0.0.1:{port}");
+                return Some(port);
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "VPN helper proxy spawn failed ({e}); falling back to in-process loopback proxy"
+                );
+            }
         }
     }
 
@@ -263,6 +285,72 @@ pub async fn start() -> Option<u16> {
     });
     tracing::info!("in-process loopback proxy listening on 127.0.0.1:{bound}");
     Some(bound)
+}
+
+/// Temporarily stop the disguised `MapleStory.exe --vpn-proxy` helper before
+/// launching the real game client so Nexon Game Security (BlackCipher) and
+/// MapleStory's own process checks never see a second unsigned `MapleStory.exe`.
+///
+/// Keeps an in-process loopback proxy running if VPN mode was active.
+pub async fn suspend_helper_for_game() {
+    HELPER_SUSPENDED.store(true, Ordering::Release);
+    let Some(slot) = RUNNING_PROXY.get() else {
+        return;
+    };
+    let mut guard = slot.lock().await;
+    let is_helper = matches!(
+        guard.as_ref().map(|r| &r.kind),
+        Some(ProxyKind::Helper { .. })
+    );
+    if !is_helper {
+        return;
+    }
+    if let Some(old) = guard.take() {
+        PROXY_PORT.store(0, Ordering::Release);
+        cleanup_running(old).await;
+    }
+    // Keep loopback proxy alive in-process while the real game is running.
+    if let Ok(listener) = TcpListener::bind("127.0.0.1:0").await {
+        if let Ok(addr) = listener.local_addr() {
+            let bound = addr.port();
+            let task = tokio::spawn(accept_loop(listener));
+            PROXY_PORT.store(bound, Ordering::Release);
+            *guard = Some(RunningProxy {
+                port: bound,
+                kind: ProxyKind::InProcess { task },
+            });
+            tracing::info!(
+                "VPN helper (MapleStory.exe) suspended for game launch; switched to in-process proxy on 127.0.0.1:{bound}"
+            );
+        }
+    }
+}
+
+/// Re-enable the `MapleStory.exe --vpn-proxy` helper after the real game exits
+/// (only if the proxy is still active in suspended in-process mode).
+pub async fn resume_helper_after_game() {
+    HELPER_SUSPENDED.store(false, Ordering::Release);
+    let should_restart = {
+        let Some(slot) = RUNNING_PROXY.get() else {
+            return;
+        };
+        let mut guard = slot.lock().await;
+        if matches!(
+            guard.as_ref().map(|r| &r.kind),
+            Some(ProxyKind::InProcess { .. })
+        ) {
+            if let Some(old) = guard.take() {
+                PROXY_PORT.store(0, Ordering::Release);
+                cleanup_running(old).await;
+            }
+            true
+        } else {
+            false
+        }
+    };
+    if should_restart {
+        let _ = start().await;
+    }
 }
 
 /// Stop the running VPN/accelerator helper proxy (if any) and clean up its temp
