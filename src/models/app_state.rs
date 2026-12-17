@@ -55,9 +55,21 @@ impl AppState {
     }
 
     /// Create a new session and return its ID.
+    ///
+    /// When the unified VPN/accelerator mode (`webview_via_proxy`) is active,
+    /// routes this session's Beanfun HTTP traffic through the background
+    /// `MapleStory.exe` loopback proxy so game accelerators cover sign-in too.
     pub async fn create_session(&self) -> (SessionId, Arc<SessionState>) {
+        let use_vpn = self.config.read().await.webview_via_proxy;
+        let proxy_url = if use_vpn {
+            crate::services::local_proxy::start()
+                .await
+                .map(|port| format!("http://127.0.0.1:{port}"))
+        } else {
+            None
+        };
         let id = uuid::Uuid::new_v4().to_string();
-        let session_state = Arc::new(SessionState::new());
+        let session_state = Arc::new(SessionState::new_with_proxy(proxy_url.as_deref()));
         self.sessions
             .write()
             .await
