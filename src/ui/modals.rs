@@ -1,0 +1,1900 @@
+//! Global toasts & modal stack for `MapleLinkApp`.
+
+use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
+
+use crate::commands::{
+    account as acct_cmd, auth as auth_cmd, launcher as launch_cmd, system as sys_cmd,
+    update as upd_cmd,
+};
+use crate::i18n::{t, tf};
+use crate::ui::app::MapleLinkApp;
+use crate::ui::state::*;
+use crate::ui::theme::Palette;
+use crate::ui::widgets::{checkbox, danger_btn, modal_backdrop, primary_btn, secondary_btn};
+
+impl MapleLinkApp {
+    pub fn render_toasts(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        if self.toasts.is_empty() {
+            return div();
+        }
+        div()
+            .absolute()
+            .bottom(px(34.0))
+            .left(px(12.0))
+            .right(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .children(self.toasts.iter().map(|toast| {
+                let id = toast.id;
+                let (bg, border, fg, icon) = match toast.kind {
+                    ToastKind::Success => (p.surface, p.success, p.success, "✓"),
+                    ToastKind::Error => (p.surface, p.danger, p.danger, "✕"),
+                    ToastKind::Loading => (p.surface, p.accent, p.accent, "⏳"),
+                    ToastKind::Info => (p.surface, p.border, p.text, "ℹ"),
+                };
+                crate::ui::anim::toast_enter(
+                    div()
+                        .id(SharedString::from(format!("toast-{id}")))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .shadow_md()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.dismiss_toast(id, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_size(px(12.0)).text_color(fg).child(icon))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(px(11.5))
+                                        .text_color(p.text)
+                                        .child(toast.message.clone()),
+                                ),
+                        )
+                        .child(div().text_size(px(11.0)).text_color(p.text_faint).child("×")),
+                    ("toast-anim", id),
+                )
+            }))
+    }
+
+    pub fn render_modals(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out: Vec<AnyElement> = Vec::new();
+
+        if self.announcement_open {
+            out.push(self.render_announcement_modal(p, cx).into_any_element());
+        }
+        if self.onboarding_open {
+            out.push(self.render_onboarding_modal(p, cx).into_any_element());
+        }
+        if self.close_prompt {
+            out.push(self.render_close_dialog(p, cx).into_any_element());
+        }
+        if self.update.dialog_open && self.update.available.is_some() {
+            out.push(self.render_update_dialog(p, cx).into_any_element());
+        }
+        if self.rename_check.is_some() {
+            out.push(self.render_beanfun_rename_dialog(p, cx).into_any_element());
+        }
+        if self.patcher_info.is_some() {
+            out.push(self.render_patcher_killed_modal(p, cx).into_any_element());
+        }
+        if self.classic_accounts.is_some() {
+            out.push(self.render_classic_accounts_modal(p, cx).into_any_element());
+        }
+        if self.classic_status != ClassicStatus::Idle {
+            out.push(self.render_classic_status_modal(p, cx).into_any_element());
+        }
+        if self.show_classic_check_modal {
+            out.push(self.render_classic_check_modal(p, cx).into_any_element());
+        }
+        if self.show_relaunch_confirm {
+            out.push(self.render_relaunch_confirm_modal(p, cx).into_any_element());
+        }
+        if self.show_logout_confirm {
+            out.push(self.render_logout_confirm_modal(p, cx).into_any_element());
+        }
+        if self.show_cafe_confirm {
+            out.push(self.render_cafe_confirm_modal(p, cx).into_any_element());
+        }
+        if self.show_add_account_dialog {
+            out.push(self.render_add_account_modal(p, cx).into_any_element());
+        }
+        if self.account_rename_modal.is_some() {
+            out.push(self.render_account_rename_modal(p, cx).into_any_element());
+        }
+        if self.account_detail_modal.is_some() {
+            out.push(self.render_account_detail_modal(p, cx).into_any_element());
+        }
+        if self.auth_email_modal.is_some() {
+            out.push(self.render_auth_email_modal(p, cx).into_any_element());
+        }
+        if self.show_enter_prompt {
+            out.push(self.render_enter_prompt_modal(p, cx).into_any_element());
+        }
+        if self.transfer.export_open {
+            out.push(self.render_export_modal(p, cx).into_any_element());
+        }
+        if self.transfer.import_path.is_some() {
+            out.push(self.render_import_modal(p, cx).into_any_element());
+        }
+        if self.toolbox.confirm_cache_cleanup {
+            out.push(self.render_cleanup_confirm_modal(p, cx).into_any_element());
+        }
+        if self.toolbox.confirm_reset_webview {
+            out.push(self.render_reset_webview_confirm_modal(p, cx).into_any_element());
+        }
+
+        out
+    }
+
+    fn modal_card(p: &Palette, max_w: f32) -> gpui::Div {
+        div()
+            .w_full()
+            .max_w(px(max_w))
+            .max_h(px(520.0))
+            .p(px(16.0))
+            .rounded(px(12.0))
+            .bg(p.tb_card)
+            .border_1()
+            .border_color(p.tb_border)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+    }
+
+    // -----------------------------------------------------------------------
+    // 1. Announcement Modal
+    // -----------------------------------------------------------------------
+    fn render_announcement_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let locked = self.announcement_forced && self.announcement_countdown > 0;
+        let btn_label = if locked {
+            tf(
+                lang,
+                "announcement.reading",
+                &[("seconds", &self.announcement_countdown.to_string())],
+            )
+        } else {
+            t(lang, "announcement.dismiss")
+        };
+
+        modal_backdrop("modal-announcement").child(
+            Self::modal_card(p, 480.0)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(p.accent)
+                                .child(t(lang, "announcement.download_source.title")),
+                        )
+                        .when(!locked, |d| {
+                            d.child(
+                                div()
+                                    .id("ann-x")
+                                    .cursor_pointer()
+                                    .text_color(p.text_dim)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_announcement_modal(window, cx);
+                                    }))
+                                    .child("✕"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id("ann-body")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .text_size(px(12.0))
+                        .text_color(p.text)
+                        .child(t(lang, "announcement.download_source.intro"))
+                        .child(t(lang, "announcement.download_source.rule"))
+                        .child(t(lang, "announcement.download_source.tell"))
+                        .child(t(lang, "announcement.download_source.act"))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .mt(px(4.0))
+                                .child(
+                                    secondary_btn("ann-site", "maplelink.app", p).on_click(
+                                        cx.listener(|_, _, _, _| {
+                                            let _ = sys_cmd::open_external("https://maplelink.app");
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    secondary_btn("ann-gh", "GitHub", p).on_click(cx.listener(
+                                        |_, _, _, _| {
+                                            let _ = sys_cmd::open_external(
+                                                "https://github.com/st40404/maplelink",
+                                            );
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            primary_btn("ann-confirm", btn_label, p, locked).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    if !locked {
+                                        this.close_announcement_modal(window, cx);
+                                    }
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    fn close_announcement_modal(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let rt = self.rt.clone();
+        self.announcement_open = false;
+        self.announcement_forced = false;
+        self.announcement_countdown = 0;
+        let _ = sys_cmd::announcement_mark_seen(ANNOUNCEMENT_ID, &rt);
+        if self.onboarding_pending {
+            self.onboarding_pending = false;
+            self.onboarding_open = true;
+            self.onboarding_step = 0;
+        }
+        self.sync_window_size(window);
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Onboarding Guide Modal
+    // -----------------------------------------------------------------------
+    fn render_onboarding_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let total = ONBOARDING_PAGES.len();
+        let step = self.onboarding_step.min(total - 1);
+        let (key, icon) = ONBOARDING_PAGES[step];
+        let title = t(lang, &format!("onboarding.{key}_title"));
+        let desc = t(lang, &format!("onboarding.{key}_body"));
+
+        modal_backdrop("modal-onboarding").child(
+            Self::modal_card(p, 380.0)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(p.accent)
+                                .child(format!("{icon} {title}")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(p.text_faint)
+                                .child(format!("{}/{total}", step + 1)),
+                        ),
+                )
+                .child(div().text_size(px(12.0)).text_color(p.text).child(desc))
+                // Progress dots
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(5.0))
+                        .children((0..total).map(|i| {
+                            div()
+                                .w(if i == step { px(16.0) } else { px(6.0) })
+                                .h(px(6.0))
+                                .rounded(px(99.0))
+                                .bg(if i == step { p.accent } else { p.border })
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            secondary_btn("ob-skip", t(lang, "onboarding.skip"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.finish_onboarding(cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(6.0))
+                                .when(step > 0, |d| {
+                                    d.child(
+                                        secondary_btn("ob-prev", t(lang, "onboarding.back"), p)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.onboarding_step =
+                                                    this.onboarding_step.saturating_sub(1);
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    primary_btn(
+                                        "ob-next",
+                                        if step + 1 < total {
+                                            t(lang, "onboarding.next")
+                                        } else {
+                                            t(lang, "onboarding.done")
+                                        },
+                                        p,
+                                        false,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if step + 1 < total {
+                                            this.onboarding_step += 1;
+                                            cx.notify();
+                                        } else {
+                                            this.finish_onboarding(cx);
+                                        }
+                                    })),
+                                ),
+                        ),
+                ),
+        )
+    }
+
+    fn finish_onboarding(&mut self, cx: &mut Context<Self>) {
+        self.onboarding_open = false;
+        let _ = sys_cmd::onboarding_mark_seen(ONBOARDING_ID, &self.rt);
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. Close Confirmation Dialog
+    // -----------------------------------------------------------------------
+    fn render_close_dialog(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        modal_backdrop("modal-close").child(
+            Self::modal_card(p, 320.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(t(lang, "close_dialog.title")),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_dim)
+                        .child(t(lang, "close_dialog.message")),
+                )
+                .child(
+                    checkbox(
+                        "close-remember",
+                        t(lang, "close_dialog.remember"),
+                        self.close_remember,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_remember = !this.close_remember;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn("close-cancel", t(lang, "common.cancel"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.close_prompt = false;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            secondary_btn("close-tray", t(lang, "close_dialog.tray"), p)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.close_remember {
+                                        this.set_config_field("closeBehavior", "tray", cx);
+                                    }
+                                    this.close_prompt = false;
+                                    window.minimize_window();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            danger_btn("close-quit", t(lang, "close_dialog.quit"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    if this.close_remember {
+                                        this.set_config_field("closeBehavior", "quit", cx);
+                                    }
+                                    this.close_prompt = false;
+                                    this.rt.prepare_quit();
+                                    cx.quit();
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. Update Dialog
+    // -----------------------------------------------------------------------
+    fn render_update_dialog(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let info = self.update.available.as_ref().unwrap();
+        let ver = info.version.clone();
+        let notes = info.changelog.clone();
+        let url = info.download_url.clone();
+        let downloading = self.update.status == UpdateStatus::Downloading;
+        let done = self.update.status == UpdateStatus::Done;
+        let pct = if self.update.total > 0 {
+            ((self.update.downloaded as f64 / self.update.total as f64) * 100.0).min(100.0)
+        } else {
+            0.0
+        };
+
+        modal_backdrop("modal-update").child(
+            Self::modal_card(p, 400.0)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(p.accent)
+                                .child(format!("{} v{ver}", t(lang, "update.title"))),
+                        )
+                        .child(
+                            div()
+                                .id("upd-x")
+                                .cursor_pointer()
+                                .text_color(p.text_dim)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.update.dialog_open = false;
+                                    this.sync_window_size(window);
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("upd-notes")
+                        .max_h(px(200.0))
+                        .overflow_y_scroll()
+                        .p(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(p.bg)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_size(px(11.5))
+                        .text_color(p.text_dim)
+                        .child(if notes.is_empty() {
+                            t(lang, "update.new_version_available")
+                        } else {
+                            notes
+                        }),
+                )
+                .child(
+                    checkbox(
+                        "upd-proxy",
+                        t(lang, "update.use_mirror"),
+                        self.update.use_proxy,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update.use_proxy = !this.update.use_proxy;
+                        cx.notify();
+                    })),
+                )
+                .when(downloading, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(6.0))
+                                    .rounded(px(99.0))
+                                    .bg(p.bg)
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative((pct / 100.0) as f32))
+                                            .bg(p.accent),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_size(px(10.5))
+                                    .text_color(p.text_dim)
+                                    .child(format!("{pct:.1}%"))
+                                    .child(format!("{} KB/s", self.update.speed / 1024)),
+                            ),
+                    )
+                })
+                .when_some(self.update.error.clone(), |d, err| {
+                    d.child(
+                        div()
+                            .p(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(p.danger_soft)
+                            .text_size(px(11.0))
+                            .text_color(p.danger)
+                            .child(err),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn(
+                                "upd-later",
+                                if downloading {
+                                    t(lang, "update.background")
+                                } else {
+                                    t(lang, "update.skip")
+                                },
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update.dialog_open = false;
+                                this.sync_window_size(window);
+                                cx.notify();
+                            })),
+                        )
+                        .when(done, |d| {
+                            d.child(
+                                primary_btn("upd-restart", t(lang, "update.restart"), p, false)
+                                    .on_click(cx.listener(|this, _, _, _| {
+                                        let rt = this.rt.clone();
+                                        rt.spawn(async move {
+                                            let _ = upd_cmd::restart_app().await;
+                                        });
+                                    })),
+                            )
+                        })
+                        .when(!done, |d| {
+                            d.child(
+                                primary_btn(
+                                    "upd-download",
+                                    if downloading {
+                                        t(lang, "client.downloading")
+                                    } else {
+                                        t(lang, "update.download")
+                                    },
+                                    p,
+                                    downloading,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.update.status == UpdateStatus::Downloading {
+                                        return;
+                                    }
+                                    this.update.status = UpdateStatus::Downloading;
+                                    this.update.downloaded = 0;
+                                    this.update.total = 0;
+                                    this.update.error = None;
+                                    cx.notify();
+
+                                    let rt = this.rt.clone();
+                                    let u = url.clone();
+                                    let proxy = this.update.use_proxy;
+                                    cx.spawn(async move |this, cx| {
+                                        let rt2 = rt.clone();
+                                        let res = rt
+                                            .spawn(async move {
+                                                upd_cmd::apply_update(rt2, u, Some(proxy)).await
+                                            })
+                                            .await;
+                                        let _ = this.update(cx, |app, cx| match res {
+                                            Ok(Ok(_)) => {
+                                                app.update.status = UpdateStatus::Done;
+                                                cx.notify();
+                                            }
+                                            Ok(Err(e)) => {
+                                                app.update.status = UpdateStatus::Error;
+                                                app.update.error = Some(e.message);
+                                                cx.notify();
+                                            }
+                                            Err(_) => {
+                                                app.update.status = UpdateStatus::Error;
+                                                app.update.error = Some("Task panicked".into());
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                                    .detach();
+                                })),
+                            )
+                        }),
+                ),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. Beanfun.exe Rename Dialog (China-IP accelerator)
+    // -----------------------------------------------------------------------
+    fn render_beanfun_rename_dialog(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let check = self.rename_check.as_ref().unwrap();
+        let desc = tf(
+            lang,
+            "beanfun_rename.message",
+            &[
+                ("current", &check.current_name),
+                ("target", &check.target_name),
+            ],
+        );
+
+        modal_backdrop("modal-rename-exe").child(
+            Self::modal_card(p, 350.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(t(lang, "beanfun_rename.title")),
+                )
+                .child(div().text_size(px(12.0)).text_color(p.text).child(desc))
+                .child(
+                    checkbox(
+                        "rn-dont-ask",
+                        t(lang, "beanfun_rename.dont_ask"),
+                        self.rename_dont_ask,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.rename_dont_ask = !this.rename_dont_ask;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn("rn-later", t(lang, "common.cancel"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    if this.rename_dont_ask {
+                                        this.set_config_field(
+                                            "beanfunRenameDismissed",
+                                            "true",
+                                            cx,
+                                        );
+                                    }
+                                    this.rename_check = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            primary_btn("rn-apply", t(lang, "beanfun_rename.confirm"), p, false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let rt = this.rt.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let res = rt
+                                            .spawn(async move { sys_cmd::apply_beanfun_rename() })
+                                            .await;
+                                        if let Ok(Err(e)) = res {
+                                            let _ = this.update(cx, |app, cx| {
+                                                app.push_toast(e.message, ToastKind::Error, cx);
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                })),
+                        ),
+                ),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // 6. Patcher Killed Modal
+    // -----------------------------------------------------------------------
+    fn render_patcher_killed_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let info = self.patcher_info.as_ref().unwrap();
+        let body = format!(
+            "{}\n{}: {} · {}: {}",
+            t(lang, "launcher.patcher_killed"),
+            t(lang, "launcher.patcher_client_ver"),
+            info.client_version,
+            t(lang, "launcher.patcher_server_ver"),
+            info.server_version,
+        );
+
+        modal_backdrop("modal-patcher").child(
+            Self::modal_card(p, 350.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(t(lang, "launcher.patcher_title")),
+                )
+                .child(div().text_size(px(12.0)).text_color(p.text).child(body))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn("patcher-ok", t(lang, "common.ok"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.patcher_info = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            primary_btn(
+                                "patcher-cm",
+                                t(lang, "toolbox.tools.client_manager"),
+                                p,
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.patcher_info = None;
+                                crate::ui::open_client_manager_gpui_window(this.rt.clone(), cx);
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // 7. Classic World Account Picker & Status
+    // -----------------------------------------------------------------------
+    fn render_classic_accounts_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let accounts = self.classic_accounts.clone().unwrap_or_default();
+
+        modal_backdrop("modal-classic-accts").child(
+            Self::modal_card(p, 340.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(t(lang, "login.classic_pick_account_title")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .children(accounts.into_iter().enumerate().map(|(idx, acc)| {
+                            let val = acc.value.clone();
+                            div()
+                                .id(SharedString::from(format!("cl-acc-{idx}")))
+                                .p(px(8.0))
+                                .rounded(px(8.0))
+                                .bg(p.bg)
+                                .border_1()
+                                .border_color(p.border)
+                                .cursor_pointer()
+                                .hover(|s| s.border_color(p.accent).bg(p.accent_soft))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.classic_accounts = None;
+                                    this.classic_status = ClassicStatus::Launching;
+                                    cx.notify();
+                                    let _ = auth_cmd::classic_pick_account(val.clone());
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child(acc.label),
+                                )
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            secondary_btn("cl-acc-cancel", t(lang, "common.cancel"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.classic_accounts = None;
+                                    this.classic_status = ClassicStatus::Idle;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    fn render_classic_status_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let (title, msg, is_err) = match self.classic_status {
+            ClassicStatus::Launching => (
+                t(lang, "launcher.game_classic_title"),
+                t(lang, "login.classic_launching"),
+                false,
+            ),
+            ClassicStatus::Launched => (
+                t(lang, "launcher.game_classic_title"),
+                t(lang, "login.classic_launched"),
+                false,
+            ),
+            ClassicStatus::NeedsLogin => (
+                t(lang, "login.classic_needs_login_title"),
+                t(lang, "login.classic_needs_login"),
+                true,
+            ),
+            ClassicStatus::Failed => (
+                t(lang, "login.classic_failed_title"),
+                t(lang, "login.classic_launch_failed"),
+                true,
+            ),
+            ClassicStatus::Idle => (String::new(), String::new(), false),
+        };
+
+        modal_backdrop("modal-classic-status").child(
+            Self::modal_card(p, 320.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(if is_err { p.danger } else { p.accent })
+                        .child(title),
+                )
+                .child(div().text_size(px(12.0)).text_color(p.text_dim).child(msg))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            primary_btn("cl-st-ok", t(lang, "common.ok"), p, false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.classic_status = ClassicStatus::Idle;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    fn render_classic_check_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let check = self.classic_check.as_ref();
+        let ngm_ok = check.map(|c| c.ngm_registered && c.ngm_exe_exists).unwrap_or(false);
+        let exe_ok = check.and_then(|c| c.game_exe.as_ref()).is_some();
+
+        modal_backdrop("modal-classic-check").child(
+            Self::modal_card(p, 360.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(t(lang, "login.classic_check_title")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .text_size(px(12.0))
+                        .child(format!(
+                            "{} {}",
+                            if ngm_ok { "✓" } else { "✗" },
+                            t(lang, "login.check_ngm")
+                        ))
+                        .child(format!(
+                            "{} {}",
+                            if exe_ok { "✓" } else { "✗" },
+                            t(lang, "login.check_classic_game")
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .when(!ngm_ok, |d| {
+                            d.child(
+                                secondary_btn("cl-dl-ngm", t(lang, "login.classic_download"), p)
+                                    .on_click(cx.listener(|_, _, _, _| {
+                                        let _ = sys_cmd::open_external("https://tw.beanfun.com/");
+                                    })),
+                            )
+                        })
+                        .child(
+                            secondary_btn("cl-recheck", t(lang, "login.classic_check"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.run_classic_self_check(cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            primary_btn("cl-chk-close", t(lang, "common.close"), p, false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_classic_check_modal = false;
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // 8. Relaunch / Logout / Café Confirm Modals
+    // -----------------------------------------------------------------------
+    fn render_relaunch_confirm_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        modal_backdrop("modal-relaunch").child(
+            Self::modal_card(p, 320.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(t(lang, "launcher.relaunch_title")),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_dim)
+                        .child(t(lang, "launcher.relaunch_message")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn("rl-cancel", t(lang, "common.cancel"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.show_relaunch_confirm = false;
+                                    this.pending_launch_id = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            danger_btn("rl-confirm", t(lang, "launcher.relaunch_confirm"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.show_relaunch_confirm = false;
+                                    let target = this.pending_launch_id.take();
+                                    let rt = this.rt.clone();
+                                    cx.notify();
+                                    cx.spawn(async move |this, cx| {
+                                        let state = rt.state.clone();
+                                        let _ = rt
+                                            .spawn(async move { launch_cmd::kill_game(&state).await })
+                                            .await;
+                                        let _ = this.update(cx, |app, cx| {
+                                            if let Some(acc_id) = target {
+                                                app.launch_for_account(acc_id, cx);
+                                            } else {
+                                                app.do_direct_launch(cx);
+                                            }
+                                        });
+                                    })
+                                    .detach();
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    fn render_logout_confirm_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        modal_backdrop("modal-logout").child(
+            Self::modal_card(p, 300.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(t(lang, "launcher.logout")),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_dim)
+                        .child(t(lang, "launcher.logout_confirm_message")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn("lo-cancel", t(lang, "common.cancel"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.show_logout_confirm = false;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            danger_btn("lo-yes", t(lang, "launcher.logout"), p).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.show_logout_confirm = false;
+                                    if let Some(sid) = this.active_session_id.clone() {
+                                        this.remove_session_tab(&sid, cx);
+                                    }
+                                    this.sync_window_size(window);
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    fn render_cafe_confirm_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        modal_backdrop("modal-cafe").child(
+            Self::modal_card(p, 340.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.danger)
+                        .child(t(lang, "login.cafe_confirm_title")),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_dim)
+                        .child(t(lang, "login.cafe_confirm_body")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn("cafe-no", t(lang, "common.cancel"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.show_cafe_confirm = false;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            danger_btn("cafe-yes", t(lang, "login.cafe_confirm_enable"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.show_cafe_confirm = false;
+                                    this.set_config_field("cafeMode", "true", cx);
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // 9. Add Service Account / Rename / Detail / Auth Email / Enter Prompt
+    // -----------------------------------------------------------------------
+    fn render_add_account_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let disabled = self.add_account_busy || !self.add_account_agreed;
+
+        modal_backdrop("modal-add-acct").child(
+            Self::modal_card(p, 360.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(t(lang, "launcher.add_account.title")),
+                )
+                .child(self.add_account_input.clone())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            checkbox(
+                                "add-agree",
+                                t(lang, "launcher.add_account.agree"),
+                                self.add_account_agreed,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.add_account_agreed = !this.add_account_agreed;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            secondary_btn("add-contract", t(lang, "launcher.add_account.terms"), p)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let Some(sid) = this.active_session_id.clone() else {
+                                        return;
+                                    };
+                                    let rt = this.rt.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let state = rt.state.clone();
+                                        let res = rt
+                                            .spawn(async move {
+                                                acct_cmd::get_service_contract(sid, &state).await
+                                            })
+                                            .await;
+                                        if let Ok(Ok(text)) = res {
+                                            let _ = this.update(cx, |app, cx| {
+                                                app.add_account_contract = Some(text);
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                })),
+                        ),
+                )
+                .when_some(self.add_account_contract.clone(), |d, text| {
+                    d.child(
+                        div()
+                            .id("add-contract-box")
+                            .max_h(px(120.0))
+                            .overflow_y_scroll()
+                            .p(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(p.bg)
+                            .border_1()
+                            .border_color(p.border)
+                            .text_size(px(10.5))
+                            .text_color(p.text_dim)
+                            .child(text),
+                    )
+                })
+                .when_some(self.add_account_error.clone(), |d, err| {
+                    d.child(div().text_size(px(11.0)).text_color(p.danger).child(err))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn("add-cancel", t(lang, "common.cancel"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.show_add_account_dialog = false;
+                                    this.add_account_contract = None;
+                                    this.add_account_error = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            primary_btn("add-create", t(lang, "common.confirm"), p, disabled)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if disabled {
+                                        return;
+                                    }
+                                    let Some(sid) = this.active_session_id.clone() else {
+                                        return;
+                                    };
+                                    let name = this.add_account_input.read(cx).text().trim().to_string();
+                                    if name.is_empty() {
+                                        return;
+                                    }
+                                    this.add_account_busy = true;
+                                    this.add_account_error = None;
+                                    cx.notify();
+                                    let rt = this.rt.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let state = rt.state.clone();
+                                        let res = rt
+                                            .spawn(async move {
+                                                acct_cmd::add_service_account(sid, name, &state)
+                                                    .await
+                                            })
+                                            .await;
+                                        let _ = this.update(cx, |app, cx| {
+                                            app.add_account_busy = false;
+                                            match res {
+                                                Ok(Ok(_)) => {
+                                                    app.show_add_account_dialog = false;
+                                                    app.add_account_input
+                                                        .update(cx, |i, cx| i.set_text("", cx));
+                                                    app.refresh_active_accounts(cx);
+                                                }
+                                                Ok(Err(e)) => {
+                                                    app.add_account_error = Some(e.message);
+                                                }
+                                                Err(_) => {
+                                                    app.add_account_error = Some("Failed".into());
+                                                }
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                })),
+                        ),
+                ),
+        )
+    }
+
+    fn render_account_rename_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let modal = self.account_rename_modal.as_ref().unwrap().clone();
+        let is_tw = self
+            .active_session()
+            .map(|s| s.session.region == "TW")
+            .unwrap_or(false);
+
+        modal_backdrop("modal-acct-rename").child(
+            Self::modal_card(p, 330.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(t(lang, "launcher.context.edit_account")),
+                )
+                .child(self.rename_input.clone())
+                .when(is_tw, |d| {
+                    d.child(
+                        checkbox(
+                            "rn-sync-tw",
+                            t(lang, "launcher.context.edit_sync"),
+                            modal.sync_server,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(m) = this.account_rename_modal.as_mut() {
+                                m.sync_server = !m.sync_server;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn("arn-cancel", t(lang, "common.cancel"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.account_rename_modal = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            primary_btn("arn-save", t(lang, "common.confirm"), p, false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    let Some(sid) = this.active_session_id.clone() else {
+                                        return;
+                                    };
+                                    let new_name =
+                                        this.rename_input.read(cx).text().trim().to_string();
+                                    let acc = modal.account.clone();
+                                    let sync = modal.sync_server && is_tw;
+                                    this.account_rename_modal = None;
+                                    cx.notify();
+
+                                    let rt = this.rt.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let state = rt.state.clone();
+                                        let res = rt
+                                            .spawn(async move {
+                                                if sync {
+                                                    acct_cmd::change_account_display_name(
+                                                        sid,
+                                                        acc.id,
+                                                        new_name,
+                                                        &state,
+                                                    )
+                                                    .await
+                                                    .map(|_| ())
+                                                } else {
+                                                    acct_cmd::set_display_override(
+                                                        acc.id,
+                                                        new_name,
+                                                        &state,
+                                                    )
+                                                    .await
+                                                }
+                                            })
+                                            .await;
+                                        let _ = this.update(cx, |app, cx| {
+                                            if let Ok(Err(e)) = res {
+                                                app.push_toast(e.message, ToastKind::Error, cx);
+                                            } else {
+                                                app.refresh_active_accounts(cx);
+                                            }
+                                        });
+                                    })
+                                    .detach();
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    fn render_account_detail_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let detail = self.account_detail_modal.as_ref().unwrap();
+        let acc = &detail.account;
+
+        modal_backdrop("modal-acct-detail").child(
+            Self::modal_card(p, 330.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(acc.display_name.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .text_size(px(12.0))
+                        .child(format!("ID: {}", acc.id))
+                        .child(format!("{}: {}", t(lang, "launcher.context.detail_sn"), acc.sn))
+                        .child(format!("{}: {}", t(lang, "launcher.context.detail_tag"), acc.status))
+                        .when_some(detail.create_time.clone(), |d, ct| {
+                            d.child(format!("{}: {ct}", t(lang, "launcher.context.detail_created")))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            primary_btn("adet-ok", t(lang, "common.close"), p, false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.account_detail_modal = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    fn render_auth_email_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let email = self.auth_email_modal.clone().unwrap_or_default();
+        let email_cp = email.clone();
+
+        modal_backdrop("modal-auth-email").child(
+            Self::modal_card(p, 320.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(t(lang, "launcher.context.email_result")),
+                )
+                .child(
+                    div()
+                        .p(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(p.bg)
+                        .text_size(px(12.5))
+                        .text_color(p.text)
+                        .child(email),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn("ae-copy", t(lang, "common.copy"), p).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    let _ = acct_cmd::copy_to_clipboard(email_cp.clone());
+                                    this.push_toast(
+                                        t(&this.config.language, "common.copied"),
+                                        ToastKind::Success,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                        .child(
+                            primary_btn("ae-close", t(lang, "common.close"), p, false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.auth_email_modal = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    fn render_enter_prompt_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        modal_backdrop("modal-enter-action").child(
+            Self::modal_card(p, 330.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(t(lang, "launcher.enter_prompt.title")),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_dim)
+                        .child(t(lang, "launcher.enter_prompt.body")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn("ea-copy", t(lang, "launcher.enter_prompt.copy"), p)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_enter_prompt = false;
+                                    this.set_config_field("enterAction", "copy", cx);
+                                    if let Some(id) = this.selected_account_id.clone() {
+                                        this.copy_one_time_credentials(id, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            primary_btn("ea-otp", t(lang, "launcher.get_otp"), p, false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.show_enter_prompt = false;
+                                    this.set_config_field("enterAction", "otp", cx);
+                                    this.fetch_otp(cx);
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // 10. Export / Import Data Modals
+    // -----------------------------------------------------------------------
+    fn render_export_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        modal_backdrop("modal-export").child(
+            Self::modal_card(p, 350.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(t(lang, "data.export_title")),
+                )
+                .child(
+                    checkbox(
+                        "exp-enc",
+                        t(lang, "data.export_encrypt"),
+                        self.transfer.export_encrypt,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.transfer.export_encrypt = !this.transfer.export_encrypt;
+                        cx.notify();
+                    })),
+                )
+                .when(self.transfer.export_encrypt, |d| {
+                    d.child(self.export_pass_input.clone())
+                })
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn("exp-cancel", t(lang, "common.cancel"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.transfer.export_open = false;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            primary_btn("exp-go", t(lang, "data.export_btn"), p, false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let pass = if this.transfer.export_encrypt {
+                                        let v = this.export_pass_input.read(cx).text().to_string();
+                                        if v.len() < 4 {
+                                            this.push_toast(
+                                                "Passphrase must be at least 4 characters".into(),
+                                                ToastKind::Error,
+                                                cx,
+                                            );
+                                            return;
+                                        }
+                                        Some(v)
+                                    } else {
+                                        None
+                                    };
+                                    let rt = this.rt.clone();
+                                    this.transfer.export_open = false;
+                                    cx.notify();
+
+                                    cx.spawn(async move |this, cx| {
+                                        let state = rt.state.clone();
+                                        let res = rt
+                                            .spawn(async move {
+                                                sys_cmd::export_data(pass, &state).await
+                                            })
+                                            .await;
+                                        let _ = this.update(cx, |app, cx| match res {
+                                            Ok(Ok(true)) => {
+                                                app.push_toast(
+                                                    "Exported successfully".into(),
+                                                    ToastKind::Success,
+                                                    cx,
+                                                );
+                                            }
+                                            Ok(Err(e)) => {
+                                                app.push_toast(e.message, ToastKind::Error, cx);
+                                            }
+                                            _ => {}
+                                        });
+                                    })
+                                    .detach();
+                                })),
+                        ),
+                ),
+        )
+    }
+
+    fn render_import_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        let path = self.transfer.import_path.clone().unwrap_or_default();
+
+        modal_backdrop("modal-import").child(
+            Self::modal_card(p, 360.0)
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.accent)
+                        .child(t(lang, "data.import_title")),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(p.text_dim)
+                        .child(path.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .children(["recycle", "delete", "keep"].into_iter().map(|opt| {
+                            let active = self.transfer.import_disposal == opt;
+                            let opt_s = opt.to_string();
+                            div()
+                                .id(SharedString::from(format!("imp-disp-{opt}")))
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .bg(if active { p.accent_soft } else { p.bg })
+                                .border_1()
+                                .border_color(if active { p.accent } else { p.border })
+                                .text_size(px(11.0))
+                                .text_color(if active { p.accent } else { p.text_dim })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.transfer.import_disposal = opt_s.clone();
+                                    cx.notify();
+                                }))
+                                .child(opt)
+                        })),
+                )
+                .when(self.transfer.import_needs_passphrase, |d| {
+                    d.child(self.import_pass_input.clone())
+                })
+                .when_some(self.transfer.import_error.clone(), |d, err| {
+                    d.child(div().text_size(px(11.0)).text_color(p.danger).child(err))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            secondary_btn("imp-cancel", t(lang, "common.cancel"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.transfer.import_path = None;
+                                    this.transfer.import_needs_passphrase = false;
+                                    this.transfer.import_error = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            primary_btn("imp-go", t(lang, "data.import_btn"), p, false)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let pth = path.clone();
+                                    let disp = this.transfer.import_disposal.clone();
+                                    let pass = if this.transfer.import_needs_passphrase {
+                                        let v = this.import_pass_input.read(cx).text().to_string();
+                                        (!v.is_empty()).then_some(v)
+                                    } else {
+                                        None
+                                    };
+                                    let rt = this.rt.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let state = rt.state.clone();
+                                        let res = rt
+                                            .spawn(async move {
+                                                sys_cmd::import_data(pth, pass, disp, &state).await
+                                            })
+                                            .await;
+                                        let _ = this.update(cx, |app, cx| match res {
+                                            Ok(Ok(count)) => {
+                                                app.transfer.import_path = None;
+                                                app.transfer.import_needs_passphrase = false;
+                                                app.transfer.import_error = None;
+                                                app.load_saved_accounts_for_region(cx);
+                                                app.load_toolbox_data(cx);
+                                                let msg = tf(
+                                                    &app.config.language,
+                                                    "data.import_done",
+                                                    &[("count", &count.to_string())],
+                                                );
+                                                app.push_toast(msg, ToastKind::Success, cx);
+                                            }
+                                            Ok(Err(e)) => {
+                                                if e.message.contains("IMPORT_PASSPHRASE_REQUIRED")
+                                                    || e.message.contains("IMPORT_WRONG_PASSPHRASE")
+                                                {
+                                                    app.transfer.import_needs_passphrase = true;
+                                                }
+                                                app.transfer.import_error = Some(e.message);
+                                                cx.notify();
+                                            }
+                                            Err(_) => {
+                                                app.transfer.import_error =
+                                                    Some(t(&app.config.language, "data.import_failed"));
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                                    .detach();
+                                })),
+                        ),
+                ),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // 18. Cleanup Game Cache Confirm Modal (ToolsTab.tsx)
+    // -----------------------------------------------------------------------
+    fn render_cleanup_confirm_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        modal_backdrop("modal-cleanup-confirm").child(
+            Self::modal_card(p, 380.0)
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(t(lang, "toolbox.tools.cleanup")),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_dim)
+                        .child(t(lang, "toolbox.tools.cleanup_confirm")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            secondary_btn("cln-cancel", t(lang, "common.cancel"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.toolbox.confirm_cache_cleanup = false;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            primary_btn("cln-ok", t(lang, "common.confirm"), p, false)
+                                .h(px(32.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toolbox.confirm_cache_cleanup = false;
+                                    this.toolbox.cache_cleaning = true;
+                                    this.toolbox.cache_cleanup_msg = None;
+                                    let rt = this.rt.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let state = rt.state.clone();
+                                        let r = rt
+                                            .spawn(async move {
+                                                sys_cmd::cleanup_game_cache(&state).await
+                                            })
+                                            .await;
+                                        let _ = this.update(cx, |app, cx| {
+                                            app.toolbox.cache_cleaning = false;
+                                            let l = &app.config.language;
+                                            match r {
+                                                Ok(Ok(res)) => {
+                                                    let msg = if res == "nothing to clean" {
+                                                        t(l, "toolbox.tools.cleanup_nothing")
+                                                    } else {
+                                                        format!("✅ {}", t(l, "toolbox.tools.cleanup_done"))
+                                                    };
+                                                    app.toolbox.cache_cleanup_msg = Some(msg.clone());
+                                                    app.push_toast(msg, ToastKind::Success, cx);
+                                                }
+                                                Ok(Err(_)) | Err(_) => {
+                                                    let msg = format!("❌ {}", t(l, "toolbox.tools.cleanup_error"));
+                                                    app.toolbox.cache_cleanup_msg = Some(msg.clone());
+                                                    app.push_toast(msg, ToastKind::Error, cx);
+                                                }
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // 19. Reset WebView2 Confirm Modal (ToolsTab.tsx)
+    // -----------------------------------------------------------------------
+    fn render_reset_webview_confirm_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let lang = &self.config.language;
+        modal_backdrop("modal-reset-wv-confirm").child(
+            Self::modal_card(p, 390.0)
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(t(lang, "toolbox.tools.reset_webview")),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_dim)
+                        .child(t(lang, "toolbox.tools.reset_webview_confirm")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            secondary_btn("rwv-cancel", t(lang, "common.cancel"), p).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.toolbox.confirm_reset_webview = false;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            primary_btn(
+                                "rwv-ok",
+                                t(lang, "toolbox.tools.reset_webview_restart"),
+                                p,
+                                false,
+                            )
+                            .h(px(32.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toolbox.confirm_reset_webview = false;
+                                let _ = sys_cmd::reset_webview_data();
+                                let rt = this.rt.clone();
+                                rt.spawn(async move {
+                                    let _ = upd_cmd::restart_app().await;
+                                });
+                                cx.quit();
+                            })),
+                        ),
+                ),
+        )
+    }
+}
