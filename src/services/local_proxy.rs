@@ -24,30 +24,227 @@
 //! - It refuses to connect anywhere that isn't a public address, so it can't be
 //!   borrowed to reach `127.0.0.1` or LAN-only services.
 
-use std::sync::OnceLock;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Mutex, OnceLock};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-/// Port of the running proxy, once it has bound.
-static PROXY_PORT: OnceLock<u16> = OnceLock::new();
+/// Port of the running proxy (`0` when stopped).
+static PROXY_PORT: AtomicU16 = AtomicU16::new(0);
+
+/// Active background proxy handle (either the spawned `MapleStory.exe` helper
+/// or an in-process fallback task).
+static RUNNING_PROXY: OnceLock<tokio::sync::Mutex<Option<RunningProxy>>> = OnceLock::new();
+
+/// PIDs of helper processes disguised as `MapleStory.exe` (`--vpn-proxy` and
+/// `--client-vpn`), so game-running detection and `kill_game` never mistake
+/// our own network helpers for the real game client.
+static HELPER_PIDS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
+
+struct RunningProxy {
+    port: u16,
+    kind: ProxyKind,
+}
+
+enum ProxyKind {
+    Helper {
+        pid: u32,
+        _work: tempfile::TempDir,
+        _stdin: tokio::process::ChildStdin,
+        child: tokio::process::Child,
+    },
+    InProcess {
+        task: tokio::task::JoinHandle<()>,
+    },
+}
+
+fn helper_pids() -> &'static Mutex<HashSet<u32>> {
+    HELPER_PIDS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn register_helper_pid(pid: u32) {
+    if let Ok(mut set) = helper_pids().lock() {
+        set.insert(pid);
+    }
+}
+
+pub fn unregister_helper_pid(pid: u32) {
+    if let Ok(mut set) = helper_pids().lock() {
+        set.remove(&pid);
+    }
+}
+
+pub fn is_helper_pid(pid: u32) -> bool {
+    helper_pids()
+        .lock()
+        .map(|set| set.contains(&pid))
+        .unwrap_or(false)
+}
 
 /// Largest request head we'll buffer before giving up on a client.
 const MAX_HEAD: usize = 32 * 1024;
 
-/// The proxy's port, or `None` if it never started.
+/// The proxy's port, or `None` if it is not running.
 pub fn port() -> Option<u16> {
-    PROXY_PORT.get().copied()
+    let p = PROXY_PORT.load(Ordering::Acquire);
+    (p != 0).then_some(p)
 }
 
-/// Bind the proxy on a loopback port and serve it in the background.
+/// Headless `--vpn-proxy` entrypoint run inside the temp `MapleStory.exe` copy.
 ///
-/// Idempotent: later calls return the port already in use. Binding to port 0
-/// means the OS picks a free one, so nothing can clash with whatever else the
-/// machine is running.
+/// Binds `127.0.0.1:0`, prints the bound port to stdout so the parent knows
+/// where to connect, and exits automatically the moment the parent closes
+/// stdin or terminates (zero orphan processes).
+pub fn worker() {
+    use std::io::{self, Read, Write};
+
+    std::thread::spawn(|| {
+        let mut buf = [0u8; 64];
+        let mut stdin = io::stdin();
+        loop {
+            match stdin.read(&mut buf) {
+                Ok(0) | Err(_) => std::process::exit(0),
+                Ok(_) => {}
+            }
+        }
+    });
+
+    let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+
+    runtime.block_on(async move {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0").await else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        {
+            let mut out = io::stdout().lock();
+            if writeln!(out, "{}", addr.port()).is_err() || out.flush().is_err() {
+                return;
+            }
+        }
+        accept_loop(listener).await;
+    });
+}
+
+async fn accept_loop(listener: TcpListener) {
+    loop {
+        match listener.accept().await {
+            Ok((client, _)) => {
+                tokio::spawn(async move {
+                    if let Err(e) = serve(client).await {
+                        tracing::debug!("webview proxy: connection ended: {e}");
+                    }
+                });
+            }
+            Err(e) => {
+                tracing::warn!("webview proxy: accept failed, stopping: {e}");
+                break;
+            }
+        }
+    }
+}
+
+async fn spawn_helper_proxy() -> std::io::Result<RunningProxy> {
+    use std::process::Stdio;
+
+    let work = tempfile::Builder::new().prefix("MapleLink-VPN-").tempdir()?;
+    let exe = work.path().join("MapleStory.exe");
+    tokio::fs::copy(std::env::current_exe()?, &exe).await?;
+
+    let mut cmd = tokio::process::Command::new(&exe);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let mut child = cmd
+        .arg("--vpn-proxy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+
+    let pid = child.id().unwrap_or(0);
+    if pid != 0 {
+        register_helper_pid(pid);
+    }
+
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("missing helper stdin"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("missing helper stdout"))?;
+
+    let mut lines = tokio::io::BufReader::new(stdout).lines();
+    let line = tokio::time::timeout(std::time::Duration::from_secs(6), lines.next_line())
+        .await
+        .map_err(|_| std::io::Error::other("timed out waiting for MapleStory.exe proxy port"))??
+        .ok_or_else(|| std::io::Error::other("MapleStory.exe proxy exited before binding"))?;
+
+    let port: u16 = line
+        .trim()
+        .parse()
+        .map_err(|_| std::io::Error::other(format!("invalid helper proxy port: {line}")))?;
+
+    Ok(RunningProxy {
+        port,
+        kind: ProxyKind::Helper {
+            pid,
+            _work: work,
+            _stdin: stdin,
+            child,
+        },
+    })
+}
+
+/// Start the unified VPN/accelerator loopback proxy.
+///
+/// Spawns a headless `MapleStory.exe --vpn-proxy` helper so gaming accelerators
+/// (UU, 雷神, ExitLag, etc.) automatically route both Beanfun HTTP calls and
+/// WebView2 traffic through the game tunnel without renaming `MapleLink.exe`.
+/// Falls back to an in-process loopback listener if spawning the helper fails.
 pub async fn start() -> Option<u16> {
-    if let Some(existing) = port() {
-        return Some(existing);
+    let slot = RUNNING_PROXY.get_or_init(|| tokio::sync::Mutex::new(None));
+    let mut guard = slot.lock().await;
+
+    if let Some(running) = guard.as_mut() {
+        let alive = match &mut running.kind {
+            ProxyKind::Helper { child, .. } => child.try_wait().ok().flatten().is_none(),
+            ProxyKind::InProcess { task } => !task.is_finished(),
+        };
+        if alive {
+            PROXY_PORT.store(running.port, Ordering::Release);
+            return Some(running.port);
+        }
+        if let Some(old) = guard.take() {
+            cleanup_running(old).await;
+        }
+    }
+
+    match spawn_helper_proxy().await {
+        Ok(running) => {
+            let port = running.port;
+            PROXY_PORT.store(port, Ordering::Release);
+            *guard = Some(running);
+            tracing::info!("VPN helper proxy (MapleStory.exe) listening on 127.0.0.1:{port}");
+            return Some(port);
+        }
+        Err(e) => {
+            tracing::warn!(
+                "VPN helper proxy spawn failed ({e}); falling back to in-process loopback proxy"
+            );
+        }
     }
 
     let listener = match TcpListener::bind("127.0.0.1:0").await {
@@ -58,28 +255,50 @@ pub async fn start() -> Option<u16> {
         }
     };
     let bound = listener.local_addr().ok()?.port();
-    let _ = PROXY_PORT.set(bound);
-
-    tokio::spawn(async move {
-        loop {
-            match listener.accept().await {
-                Ok((client, _)) => {
-                    tokio::spawn(async move {
-                        if let Err(e) = serve(client).await {
-                            tracing::debug!("webview proxy: connection ended: {e}");
-                        }
-                    });
-                }
-                Err(e) => {
-                    tracing::warn!("webview proxy: accept failed, stopping: {e}");
-                    break;
-                }
-            }
-        }
+    let task = tokio::spawn(accept_loop(listener));
+    PROXY_PORT.store(bound, Ordering::Release);
+    *guard = Some(RunningProxy {
+        port: bound,
+        kind: ProxyKind::InProcess { task },
     });
-
-    tracing::info!("webview proxy listening on 127.0.0.1:{bound}");
+    tracing::info!("in-process loopback proxy listening on 127.0.0.1:{bound}");
     Some(bound)
+}
+
+/// Stop the running VPN/accelerator helper proxy (if any) and clean up its temp
+/// `MapleStory.exe` copy.
+pub async fn stop() {
+    PROXY_PORT.store(0, Ordering::Release);
+    if let Some(slot) = RUNNING_PROXY.get() {
+        let old = slot.lock().await.take();
+        if let Some(running) = old {
+            cleanup_running(running).await;
+        }
+    }
+}
+
+async fn cleanup_running(running: RunningProxy) {
+    match running.kind {
+        ProxyKind::Helper {
+            pid,
+            _stdin,
+            mut child,
+            _work,
+        } => {
+            drop(_stdin);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            if pid != 0 {
+                unregister_helper_pid(pid);
+            }
+            drop(_work);
+            tracing::info!("VPN helper proxy (MapleStory.exe, pid={pid}) stopped");
+        }
+        ProxyKind::InProcess { task } => {
+            task.abort();
+            tracing::info!("in-process loopback proxy stopped");
+        }
+    }
 }
 
 /// Turn the proxy on by itself for users who are behind an accelerator.
@@ -329,5 +548,15 @@ mod tests {
             Some(("tw.beanfun.com".into(), "/".into()))
         );
         assert_eq!(split_absolute_url("/relative"), None);
+    }
+
+    #[test]
+    fn helper_pid_registry_tracks_and_clears_entries() {
+        let fake_pid = 999_991;
+        assert!(!is_helper_pid(fake_pid));
+        register_helper_pid(fake_pid);
+        assert!(is_helper_pid(fake_pid));
+        unregister_helper_pid(fake_pid);
+        assert!(!is_helper_pid(fake_pid));
     }
 }
