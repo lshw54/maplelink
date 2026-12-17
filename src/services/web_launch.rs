@@ -501,13 +501,27 @@ async fn test_launch_gamania() -> &'static str {
     "ok"
 }
 
-/// Spawn the game through LR (non-zh-TW) or directly, capturing the child PID.
+/// Spawn the game through `rslocalehook_hook.dll` (non-zh-TW) or directly, capturing the child PID.
 #[cfg(target_os = "windows")]
 fn spawn_game_capture(game_path: &str, raw_args: &[String]) -> Option<u32> {
     let cwd = std::path::Path::new(game_path).parent();
     if !lr_service::is_system_locale_chinese_traditional() {
-        let lrproc = prepare_lr_for_web_launch()?;
-        return spawn_capture(&lrproc, &lr_game_args(game_path, raw_args), cwd);
+        let hook_dll = prepare_lr_for_web_launch()?;
+        let args_joined = join_windows_args(raw_args);
+        let cwd_str = cwd.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        return match lr_service::spawn_with_locale_hook(
+            game_path,
+            args_joined.as_deref(),
+            &cwd_str,
+            &hook_dll,
+            false,
+        ) {
+            Ok(pid) => Some(pid),
+            Err(e) => {
+                tracing::warn!("web-launch self-test: rslocalehook spawn failed: {e}");
+                None
+            }
+        };
     }
     spawn_capture(std::path::Path::new(game_path), raw_args, cwd)
 }
@@ -789,10 +803,30 @@ fn launch_game(game_path: &str, raw_args: &[String]) -> bool {
             tracing::error!("{error}");
             return false;
         }
-        let Some(lrproc) = prepare_lr_for_web_launch() else {
+        let Some(hook_dll) = prepare_lr_for_web_launch() else {
             return false;
         };
-        return spawn_game(&lrproc, &lr_game_args(game_path, raw_args), game_path, "LR");
+        let args_joined = join_windows_args(raw_args);
+        let cwd_str = std::path::Path::new(game_path)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return match lr_service::spawn_with_locale_hook(
+            game_path,
+            args_joined.as_deref(),
+            &cwd_str,
+            &hook_dll,
+            true,
+        ) {
+            Ok(pid) => {
+                tracing::info!("web-launch: launched game (rslocalehook) pid={pid}");
+                true
+            }
+            Err(e) => {
+                tracing::error!("web-launch: rslocalehook launch failed: {e}");
+                false
+            }
+        };
     }
     spawn_game(
         std::path::Path::new(game_path),
@@ -820,10 +854,23 @@ fn show_runtime_error(message: &str) {
     }
 }
 
-fn lr_game_args(game_path: &str, raw_args: &[String]) -> Vec<String> {
-    let mut args = vec![lr_service::LR_PROFILE_GUID.to_owned(), game_path.to_owned()];
-    args.extend_from_slice(raw_args);
-    args
+fn join_windows_args(raw_args: &[String]) -> Option<String> {
+    if raw_args.is_empty() {
+        return None;
+    }
+    Some(
+        raw_args
+            .iter()
+            .map(|a| {
+                if a.is_empty() || a.contains([' ', '\t', '"']) {
+                    format!("\"{}\"", a.replace('"', "\\\""))
+                } else {
+                    a.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 /// The web interceptor runs before Tauri starts and resolves app data without
