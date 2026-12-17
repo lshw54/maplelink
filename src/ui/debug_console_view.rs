@@ -583,6 +583,7 @@ impl DebugConsoleView {
         })
         .detach();
 
+        #[allow(unused_mut)]
         let mut view = Self {
             rt,
             entries,
