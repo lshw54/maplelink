@@ -512,6 +512,22 @@ pub struct Progress {
     pub space_limited: bool,
     #[serde(default)]
     pub space_shortfall: u64,
+    #[serde(default)]
+    pub patch_apply: Option<PatchApplyProgress>,
+}
+
+/// Progress while indexing or rebuilding files from a downloaded `.patch` archive.
+#[derive(Deserialize, Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchApplyProgress {
+    /// `true` while pre-scanning the compressed `.patch` to build the dependency index;
+    /// `false` while rebuilding and SHA-256 verifying target `.wz` files.
+    pub indexing: bool,
+    pub files_done: usize,
+    pub files_total: usize,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub current: String,
 }
 
 /// One file being fetched right now.
@@ -654,6 +670,7 @@ fn scan_blocking(
                 active: Vec::new(),
                 space_limited: false,
                 space_shortfall: 0,
+                patch_apply: None,
             });
         }
     }
@@ -744,6 +761,7 @@ fn hash_in_parallel(
                     active: Vec::new(),
                     space_limited: false,
                     space_shortfall: 0,
+                    patch_apply: None,
                 });
             });
         }
@@ -1083,6 +1101,80 @@ pub struct DownloadProgress {
     /// rest are not dropped, though: each carries its own byte count, which is
     /// what draws the bar on its row.
     active: std::sync::Mutex<Vec<InFlight>>,
+    patch_apply: std::sync::Mutex<Option<Arc<PatchApplyTracker>>>,
+}
+
+/// Shared atomic counters updated from the blocking patch index/rebuild worker.
+#[derive(Debug)]
+pub(super) struct PatchApplyTracker {
+    indexing: AtomicBool,
+    files_done: AtomicU64,
+    files_total: AtomicU64,
+    bytes_done: AtomicU64,
+    bytes_total: AtomicU64,
+    current: std::sync::Mutex<String>,
+}
+
+impl PatchApplyTracker {
+    pub(super) fn new(indexing: bool, files_total: usize, bytes_total: u64, current: &str) -> Self {
+        Self {
+            indexing: AtomicBool::new(indexing),
+            files_done: AtomicU64::new(0),
+            files_total: AtomicU64::new(files_total as u64),
+            bytes_done: AtomicU64::new(0),
+            bytes_total: AtomicU64::new(bytes_total),
+            current: std::sync::Mutex::new(current.to_string()),
+        }
+    }
+
+    pub(super) fn set_phase(
+        &self,
+        indexing: bool,
+        files_total: usize,
+        bytes_total: u64,
+        current: &str,
+    ) {
+        self.indexing.store(indexing, Ordering::Relaxed);
+        self.files_done.store(0, Ordering::Relaxed);
+        self.files_total.store(files_total as u64, Ordering::Relaxed);
+        self.bytes_done.store(0, Ordering::Relaxed);
+        self.bytes_total.store(bytes_total, Ordering::Relaxed);
+        if let Ok(mut cur) = self.current.lock() {
+            cur.clear();
+            cur.push_str(current);
+        }
+    }
+
+    pub(super) fn set_current(&self, path: &str) {
+        if let Ok(mut cur) = self.current.lock() {
+            cur.clear();
+            cur.push_str(path);
+        }
+    }
+
+    pub(super) fn add_bytes(&self, n: u64) {
+        self.bytes_done.fetch_add(n, Ordering::Relaxed);
+    }
+
+    pub(super) fn inc_files(&self) {
+        self.files_done.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn snapshot(&self) -> PatchApplyProgress {
+        let current = self
+            .current
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        PatchApplyProgress {
+            indexing: self.indexing.load(Ordering::Relaxed),
+            files_done: self.files_done.load(Ordering::Relaxed) as usize,
+            files_total: self.files_total.load(Ordering::Relaxed) as usize,
+            bytes_done: self.bytes_done.load(Ordering::Relaxed),
+            bytes_total: self.bytes_total.load(Ordering::Relaxed),
+            current,
+        }
+    }
 }
 
 /// A file being fetched, and the counter its own progress bar reads.
@@ -1115,8 +1207,35 @@ impl DownloadProgress {
         }
     }
 
+    pub(super) fn begin_patch_apply(
+        &self,
+        indexing: bool,
+        files_total: usize,
+        bytes_total: u64,
+        current: &str,
+    ) -> Arc<PatchApplyTracker> {
+        let tracker = Arc::new(PatchApplyTracker::new(
+            indexing,
+            files_total,
+            bytes_total,
+            current,
+        ));
+        *self.patch_apply.lock().expect("patch apply lock") = Some(tracker.clone());
+        tracker
+    }
+
+    pub(super) fn end_patch_apply(&self) {
+        *self.patch_apply.lock().expect("patch apply lock") = None;
+    }
+
     pub fn snapshot(&self) -> Progress {
         let active = self.active.lock().expect("download progress lock");
+        let patch_apply = self
+            .patch_apply
+            .lock()
+            .expect("patch apply lock")
+            .as_ref()
+            .map(|t| t.snapshot());
         Progress {
             done: self.files_done.load(Ordering::Relaxed) as usize,
             total: self.files_total.load(Ordering::Relaxed) as usize,
@@ -1133,6 +1252,7 @@ impl DownloadProgress {
                     total: f.total,
                 })
                 .collect(),
+            patch_apply,
         }
     }
 }
