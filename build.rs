@@ -1,8 +1,13 @@
 fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=crates/rslocalehook-hook/Cargo.toml");
+    println!("cargo:rerun-if-changed=crates/rslocalehook-hook/src/lib.rs");
+    println!("cargo:rerun-if-changed=crates/rslocalehook-hook/src/common.rs");
 
     #[cfg(target_os = "windows")]
     {
+        build_and_embed_locale_hook();
+
         // Note: `gpui` already embeds a Windows manifest (PerMonitorV2 DPI,
         // SegmentHeap, Common-Controls v6), so we only embed the app icon here
         // to avoid duplicate MANIFEST (ID 24) linker errors.
@@ -11,5 +16,56 @@ fn main() {
         if let Err(e) = res.compile() {
             println!("cargo:warning=winresource compile failed: {e}");
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn build_and_embed_locale_hook() {
+    use std::env;
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+
+    let hook_manifest = manifest_dir.join("crates/rslocalehook-hook/Cargo.toml");
+    let hook_target_dir = out_dir.join("rslocalehook-target");
+
+    let status = Command::new(&cargo)
+        .arg("build")
+        .arg("--manifest-path")
+        .arg(&hook_manifest)
+        .arg("--release")
+        .arg("--target-dir")
+        .arg(&hook_target_dir)
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("RUSTFLAGS")
+        .status()
+        .expect("failed to invoke cargo for crates/rslocalehook-hook");
+
+    assert!(
+        status.success(),
+        "building crates/rslocalehook-hook failed with {status}"
+    );
+
+    let dll_path = hook_target_dir.join("release/rslocalehook_hook.dll");
+    let dll_bytes = fs::read(&dll_path)
+        .unwrap_or_else(|e| panic!("failed to read built hook DLL {}: {e}", dll_path.display()));
+
+    let gz_path = out_dir.join("rslocalehook_hook.dll.gz");
+    let mut encoder =
+        flate2::write::GzEncoder::new(Vec::with_capacity(dll_bytes.len() / 2), flate2::Compression::best());
+    encoder
+        .write_all(&dll_bytes)
+        .expect("gzip compress rslocalehook_hook.dll");
+    let gz_bytes = encoder.finish().expect("finish gzip rslocalehook_hook.dll");
+
+    // Only rewrite if changed so incremental builds stay fast.
+    if fs::read(&gz_path).ok().as_deref() != Some(gz_bytes.as_slice()) {
+        fs::write(&gz_path, &gz_bytes)
+            .unwrap_or_else(|e| panic!("failed to write {}: {e}", gz_path.display()));
     }
 }
