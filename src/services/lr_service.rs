@@ -282,6 +282,35 @@ fn lr_proc_in(candidates: &[PathBuf]) -> Option<PathBuf> {
         .map(|dir| dir.join(HOOK_DLL_NAME))
 }
 
+/// Resolve an ASCII-safe temp directory for the locale-hooked child process.
+///
+/// On Simplified Chinese Windows with a Chinese username (e.g.
+/// `C:\Users\奶龙（管理员）\AppData\Local\Temp`), characters like `龙` / `员`
+/// cannot be encoded in Big5 (`CP 950`) and turn into `?` when converted via
+/// the hooked `CP_ACP`, breaking temp-file creation in the game and BlackCipher
+/// (NGS). Redirecting `TEMP` / `TMP` to an ASCII folder next to `hook_dll`
+/// (e.g. `C:\ProgramData\MapleLink\tmp`) prevents any code-page mangling.
+fn ascii_temp_dir_for_hook(current: &str, hook_dll: &Path) -> Option<String> {
+    if current.is_ascii() && !current.is_empty() {
+        return None;
+    }
+    if let Some(short) = ascii_path::ascii_safe(Path::new(current)) {
+        return Some(short.to_string_lossy().into_owned());
+    }
+    let candidate = hook_dll
+        .parent()
+        .and_then(|p| p.parent())
+        .or_else(|| hook_dll.parent())
+        .map(|base| base.join("tmp"))?;
+    if !ascii_path::is_ascii(&candidate) {
+        return None;
+    }
+    if fs::create_dir_all(&candidate).is_ok() {
+        return Some(candidate.to_string_lossy().into_owned());
+    }
+    None
+}
+
 /// Build the UTF-16 double-NUL-terminated environment block passed to
 /// `CreateProcessW(..., CREATE_UNICODE_ENVIRONMENT, ...)` for `rslocalehook`.
 ///
@@ -291,6 +320,19 @@ pub(crate) fn build_hook_env_block(hook_dll: &Path) -> Vec<u16> {
     let mut vars: BTreeMap<String, (String, String)> = BTreeMap::new();
     for (k, v) in std::env::vars() {
         vars.insert(k.to_ascii_uppercase(), (k, v));
+    }
+    for key in ["TEMP", "TMP"] {
+        if let Some((orig_k, orig_v)) = vars.get(key).cloned() {
+            if let Some(safe) = ascii_temp_dir_for_hook(&orig_v, hook_dll) {
+                tracing::info!(
+                    var = %orig_k,
+                    from = %orig_v,
+                    to = %safe,
+                    "redirected non-ASCII temp directory to ASCII path for rslocalehook"
+                );
+                vars.insert(key.to_string(), (orig_k, safe));
+            }
+        }
     }
     let no_hook = DEFAULT_ANTICHEAT.join("\n");
     let overrides = [
@@ -846,5 +888,25 @@ mod tests {
         let result = check_lr_dir(&junction);
         fs::remove_dir(&junction).unwrap();
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn non_ascii_temp_dir_redirects_to_ascii_sibling_of_hook_dll() {
+        let root = scratch();
+        let hook_dll = root.join("lr").join(HOOK_DLL_NAME);
+        fs::create_dir_all(hook_dll.parent().unwrap()).unwrap();
+
+        // Pure ASCII temp dir is left untouched.
+        assert_eq!(ascii_temp_dir_for_hook("C:\\Temp", &hook_dll), None);
+
+        // Non-ASCII zh-CN profile temp path (no 8.3 alias since it doesn't exist)
+        // redirects to the ASCII `tmp` folder beside `lr/`.
+        let redirected = ascii_temp_dir_for_hook(
+            r"C:\Users\奶龙（管理员）\AppData\Local\Temp",
+            &hook_dll,
+        )
+        .expect("should redirect non-ASCII temp path");
+        assert!(redirected.is_ascii(), "expected ASCII path, got {redirected}");
+        assert!(Path::new(&redirected).is_dir());
     }
 }
