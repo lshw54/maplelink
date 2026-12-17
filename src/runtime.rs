@@ -253,6 +253,7 @@ impl AppRuntime {
 
         let state = self.state.clone();
         self.tokio.block_on(async move {
+            crate::services::local_proxy::stop().await;
             state.clear_all_sessions().await;
             if !cafe {
                 let snapshot = state.config.read().await.clone();
