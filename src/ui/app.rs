@@ -347,7 +347,13 @@ impl MapleLinkApp {
         // Intercept OS close button (Alt+F4 / taskbar close) to honour close_behavior & cafe_mode
         let rt_close = rt.clone();
         let entity_weak = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_window, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
+            if let Some((x, y)) = crate::ui::win32_window::get_window_position(window) {
+                if let Ok(mut cfg_w) = rt_close.state.config.try_write() {
+                    cfg_w.window_x = Some(x);
+                    cfg_w.window_y = Some(y);
+                }
+            }
             let cfg = rt_close
                 .state
                 .config
@@ -360,6 +366,13 @@ impl MapleLinkApp {
                 return true;
             }
             if cfg.close_behavior == crate::models::config::CloseBehavior::Tray {
+                if let Some(ent) = entity_weak.upgrade() {
+                    ent.update(cx, |this, _| {
+                        this.hide_main_to_tray(window);
+                    });
+                } else {
+                    crate::ui::win32_window::hide_to_tray(window);
+                }
                 return false;
             }
             if let Some(ent) = entity_weak.upgrade() {
@@ -371,7 +384,24 @@ impl MapleLinkApp {
             false
         });
 
+        crate::ui::win32_window::apply_borderless_dwm(window);
         app.sync_window_size(window);
+        if let (Some(x), Some(y)) = (app.config.window_x, app.config.window_y) {
+            crate::ui::win32_window::restore_window_position(window, x, y);
+        }
+
+        // Re-apply DWM borderless attributes and track live physical position
+        // across drags, resizes, and focus changes (mirrors original lib.rs).
+        cx.observe_window_bounds(window, |this, window, _| {
+            crate::ui::win32_window::apply_borderless_dwm(window);
+            this.capture_window_position(window);
+        })
+        .detach();
+        cx.observe_window_activation(window, |_this, window, _| {
+            crate::ui::win32_window::apply_borderless_dwm(window);
+        })
+        .detach();
+
         app.start_background_loops(window, cx);
         app.load_saved_accounts_for_region(cx);
         if app.login_view == LoginView::Qr {
@@ -502,7 +532,46 @@ impl MapleLinkApp {
         if (w - self.last_window_size.0).abs() > 0.5 || (h - self.last_window_size.1).abs() > 0.5 {
             self.last_window_size = (w, h);
             window.resize(size(px(w), px(h)));
+            crate::ui::win32_window::keep_on_screen(window);
+            crate::ui::win32_window::apply_borderless_dwm(window);
         }
+    }
+
+    /// Snapshot the window's current visible physical position into in-memory
+    /// config so it can be persisted cleanly on hide-to-tray or quit without
+    /// hitting disk on every drag pixel.
+    pub fn capture_window_position(&mut self, window: &Window) {
+        if let Some((x, y)) = crate::ui::win32_window::get_window_position(window) {
+            self.config.window_x = Some(x);
+            self.config.window_y = Some(y);
+            if let Ok(mut cfg) = self.rt.state.config.try_write() {
+                cfg.window_x = Some(x);
+                cfg.window_y = Some(y);
+            }
+        }
+    }
+
+    /// Persist the current position (when not in café mode) and hide the main
+    /// window completely to the Windows system tray.
+    pub fn hide_main_to_tray(&mut self, window: &Window) {
+        self.capture_window_position(window);
+        if !self.config.cafe_mode {
+            let state = self.rt.state.clone();
+            self.rt.spawn(async move {
+                let snapshot = state.config.read().await.clone();
+                let _ = crate::services::config_service::save_config(&state.config_path, &snapshot)
+                    .await;
+            });
+        }
+        crate::ui::win32_window::hide_to_tray(window);
+    }
+
+    /// Capture the final visible window position, persist config / wipe café
+    /// data, stop background helpers, and exit GPUI cleanly.
+    pub fn quit_app(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.capture_window_position(window);
+        self.rt.prepare_quit();
+        cx.quit();
     }
 
     pub fn dismiss_popups(&mut self, cx: &mut Context<Self>) {
@@ -1145,10 +1214,20 @@ impl MapleLinkApp {
             }
             AppEvent::ShowMainWindow => {
                 let _ = win_handle.update(cx, |_, window, _| {
+                    crate::ui::win32_window::show_from_tray(window);
                     window.activate_window();
                 });
             }
             AppEvent::QuitRequested => {
+                let rt_pos = self.rt.clone();
+                let _ = win_handle.update(cx, |_, window, _| {
+                    if let Some((x, y)) = crate::ui::win32_window::get_window_position(window) {
+                        if let Ok(mut cfg) = rt_pos.state.config.try_write() {
+                            cfg.window_x = Some(x);
+                            cfg.window_y = Some(y);
+                        }
+                    }
+                });
                 self.rt.prepare_quit();
                 cx.quit();
             }
@@ -1394,12 +1473,11 @@ impl MapleLinkApp {
                                     || this.config.close_behavior
                                         == crate::models::config::CloseBehavior::Quit
                                 {
-                                    this.rt.prepare_quit();
-                                    cx.quit();
+                                    this.quit_app(window, cx);
                                 } else if this.config.close_behavior
                                     == crate::models::config::CloseBehavior::Tray
                                 {
-                                    window.minimize_window();
+                                    this.hide_main_to_tray(window);
                                 } else {
                                     this.close_prompt = true;
                                     cx.notify();
