@@ -58,7 +58,8 @@ enum ProxyKind {
         pid: u32,
         _work: tempfile::TempDir,
         _stdin: tokio::process::ChildStdin,
-        child: tokio::process::Child,
+        alive: std::sync::Arc<AtomicBool>,
+        stop_tx: Option<tokio::sync::oneshot::Sender<()>>,
     },
     InProcess {
         task: tokio::task::JoinHandle<()>,
@@ -217,13 +218,41 @@ async fn spawn_helper_proxy() -> std::io::Result<RunningProxy> {
         .parse()
         .map_err(|_| std::io::Error::other(format!("invalid helper proxy port: {line}")))?;
 
+    let alive = std::sync::Arc::new(AtomicBool::new(true));
+    let alive_watch = alive.clone();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = stop_rx => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
+            status = child.wait() => {
+                alive_watch.store(false, Ordering::Release);
+                // If the helper died unexpectedly, clear PROXY_PORT immediately so
+                // dynamic clients fall back cleanly instead of hitting a dead port.
+                let _ = PROXY_PORT.compare_exchange(port, 0, Ordering::AcqRel, Ordering::Acquire);
+                if pid != 0 {
+                    unregister_helper_pid(pid);
+                }
+                tracing::warn!(
+                    pid,
+                    port,
+                    ?status,
+                    "VPN helper proxy (MapleStory.exe) exited unexpectedly"
+                );
+            }
+        }
+    });
+
     Ok(RunningProxy {
         port,
         kind: ProxyKind::Helper {
             pid,
             _work: work,
             _stdin: stdin,
-            child,
+            alive,
+            stop_tx: Some(stop_tx),
         },
     })
 }
@@ -240,7 +269,7 @@ pub async fn start() -> Option<u16> {
 
     if let Some(running) = guard.as_mut() {
         let alive = match &mut running.kind {
-            ProxyKind::Helper { child, .. } => child.try_wait().ok().flatten().is_none(),
+            ProxyKind::Helper { alive, .. } => alive.load(Ordering::Acquire),
             ProxyKind::InProcess { task } => !task.is_finished(),
         };
         if alive {
@@ -370,12 +399,17 @@ async fn cleanup_running(running: RunningProxy) {
         ProxyKind::Helper {
             pid,
             _stdin,
-            mut child,
+            alive,
+            mut stop_tx,
             _work,
         } => {
+            alive.store(false, Ordering::Release);
             drop(_stdin);
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            if let Some(tx) = stop_tx.take() {
+                let _ = tx.send(());
+            }
+            // Give the helper process a brief moment to exit before cleaning tempdir.
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
             if pid != 0 {
                 unregister_helper_pid(pid);
             }
@@ -454,7 +488,17 @@ async fn serve(mut client: TcpStream) -> std::io::Result<()> {
 
     if method.eq_ignore_ascii_case("CONNECT") {
         // Tunnel: reply, then shuttle bytes in both directions untouched.
-        let mut server = connect_public(&with_default_port(target, 443)).await?;
+        let addr = with_default_port(target, 443);
+        let mut server = match connect_upstream(&addr, true).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("webview proxy: CONNECT {addr} failed: {e}");
+                let _ = client
+                    .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+                return Err(e);
+            }
+        };
         client
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await?;
@@ -467,7 +511,17 @@ async fn serve(mut client: TcpStream) -> std::io::Result<()> {
     let Some((authority, path)) = split_absolute_url(target) else {
         return Ok(());
     };
-    let mut server = connect_public(&with_default_port(&authority, 80)).await?;
+    let addr = with_default_port(&authority, 80);
+    let mut server = match connect_upstream(&addr, false).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("webview proxy: HTTP {addr} failed: {e}");
+            let _ = client
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .await;
+            return Err(e);
+        }
+    };
     let rewritten = text.replacen(target, &path, 1);
     server.write_all(rewritten.as_bytes()).await?;
     server.write_all(b"\r\n\r\n").await?;
@@ -479,6 +533,104 @@ async fn serve(mut client: TcpStream) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Connect to `authority` either via the Windows system HTTP proxy (if one is
+/// active and isn't ourselves) or directly to a verified public IP.
+///
+/// Chaining to a configured system proxy (e.g. Clash/V2Ray `127.0.0.1:7890`)
+/// ensures turning on VPN/accelerator mode doesn't break users who already use
+/// a system HTTP proxy, while gaming accelerators (which don't set a Windows
+/// proxy) continue taking the direct `connect_public` path through the
+/// `MapleStory.exe` helper socket.
+fn host_part(authority: &str) -> &str {
+    if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(authority)
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    }
+}
+
+async fn connect_upstream(authority: &str, is_connect: bool) -> std::io::Result<TcpStream> {
+    let host = host_part(authority);
+    if host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| !is_public(&ip))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing non-public target",
+        ));
+    }
+    let sys = crate::services::system_proxy::SystemProxy::read();
+    let probe_scheme = if is_connect { "https" } else { "http" };
+    if let Ok(url) = reqwest::Url::parse(&format!("{probe_scheme}://{authority}/")) {
+        if let Some(upstream_url) = sys.route(&url) {
+            let upstream_addr = upstream_url
+                .strip_prefix("http://")
+                .or_else(|| upstream_url.strip_prefix("https://"))
+                .unwrap_or(&upstream_url);
+            let self_port = port();
+            let is_self = self_port.is_some_and(|p| {
+                upstream_addr == format!("127.0.0.1:{p}")
+                    || upstream_addr.eq_ignore_ascii_case(&format!("localhost:{p}"))
+            });
+            if !is_self {
+                if let Ok(stream) = connect_via_http_proxy(upstream_addr, authority).await {
+                    return Ok(stream);
+                }
+            }
+        }
+    }
+    connect_public(authority).await
+}
+
+async fn connect_via_http_proxy(proxy_addr: &str, target: &str) -> std::io::Result<TcpStream> {
+    use std::io::{Error, ErrorKind};
+    let mut stream = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        TcpStream::connect(proxy_addr),
+    )
+    .await
+    .map_err(|_| Error::new(ErrorKind::TimedOut, "upstream proxy connect timed out"))??;
+
+    let req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n");
+    stream.write_all(req.as_bytes()).await?;
+
+    let mut head = Vec::with_capacity(256);
+    let mut buf = [0u8; 256];
+    let head_end = loop {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf))
+            .await
+            .map_err(|_| Error::new(ErrorKind::TimedOut, "upstream proxy handshake timed out"))??;
+        if n == 0 {
+            return Err(Error::new(
+                ErrorKind::UnexpectedEof,
+                "upstream proxy closed during CONNECT",
+            ));
+        }
+        head.extend_from_slice(&buf[..n]);
+        if let Some(end) = find_head_end(&head) {
+            break end;
+        }
+        if head.len() > 8192 {
+            return Err(Error::new(ErrorKind::InvalidData, "upstream proxy header too large"));
+        }
+    };
+    let status_line = String::from_utf8_lossy(&head[..head_end]);
+    let ok = status_line
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .is_some_and(|code| code.starts_with('2'));
+    if !ok {
+        return Err(Error::other(format!(
+            "upstream proxy refused CONNECT {target}: {}",
+            status_line.lines().next().unwrap_or("")
+        )));
+    }
+    Ok(stream)
+}
+
 /// Connect to `authority`, but only over a public address.
 ///
 /// The proxy is reachable by anything on this machine, so without this it could
@@ -487,15 +639,26 @@ async fn serve(mut client: TcpStream) -> std::io::Result<()> {
 async fn connect_public(authority: &str) -> std::io::Result<TcpStream> {
     use std::io::{Error, ErrorKind};
 
+    let mut addrs: Vec<std::net::SocketAddr> =
+        tokio::net::lookup_host(authority).await?.collect();
+    // Try IPv4 ahead of IPv6 so broken IPv6 routes don't stall for 20+ seconds.
+    addrs.sort_by_key(|a| a.is_ipv6());
+
     let mut last = None;
-    for addr in tokio::net::lookup_host(authority).await? {
+    for addr in addrs {
         if !is_public(&addr.ip()) {
             tracing::warn!("webview proxy: refusing non-public target {authority}");
             continue;
         }
-        match TcpStream::connect(addr).await {
-            Ok(stream) => return Ok(stream),
-            Err(e) => last = Some(e),
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            TcpStream::connect(addr),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(e)) => last = Some(e),
+            Err(_) => last = Some(Error::new(ErrorKind::TimedOut, "connect timed out")),
         }
     }
     Err(last.unwrap_or_else(|| Error::new(ErrorKind::PermissionDenied, "no public address")))
