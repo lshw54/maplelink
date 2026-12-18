@@ -61,13 +61,19 @@ pub fn start_tray(rt: Arc<AppRuntime>, lang: Language) {
                         }
                     }
                     while let Ok(ev) = tray_rx.try_recv() {
-                        if let TrayIconEvent::Click {
-                            button: MouseButton::Left,
-                            button_state: MouseButtonState::Up,
-                            ..
-                        } = ev
-                        {
-                            rt.emit(AppEvent::ShowMainWindow);
+                        match ev {
+                            TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                ..
+                            }
+                            | TrayIconEvent::DoubleClick {
+                                button: MouseButton::Left,
+                                ..
+                            } => {
+                                rt.emit(AppEvent::ShowMainWindow);
+                            }
+                            _ => {}
                         }
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
