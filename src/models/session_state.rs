@@ -59,13 +59,20 @@ impl Default for SessionState {
 
 impl SessionState {
     /// Create a new session state with a fresh HTTP client and cookie jar.
+    ///
+    /// Routes requests dynamically through the live `local_proxy` loopback port
+    /// whenever the unified VPN/accelerator mode is active, and directly when
+    /// it is off — so toggling VPN mode or suspending/restarting the
+    /// `MapleStory.exe --vpn-proxy` helper across game launches never leaves an
+    /// existing session stuck on a dead proxy port.
     pub fn new() -> Self {
         Self::new_with_proxy(None)
     }
 
-    /// Create a new session state, optionally routing all Beanfun HTTP calls
-    /// through the unified `MapleStory.exe` VPN/accelerator loopback proxy.
-    pub fn new_with_proxy(proxy_url: Option<&str>) -> Self {
+    /// Create a new session state. When `explicit_proxy` is `Some`, uses that
+    /// fixed proxy URL; otherwise follows `local_proxy::port()` dynamically on
+    /// every request.
+    pub fn new_with_proxy(explicit_proxy: Option<&str>) -> Self {
         let cookie_jar = Arc::new(reqwest::cookie::Jar::default());
         // Present as a current Chrome browser (UA + client hints) on every
         // request. These are constant for a browser so they're safe as
@@ -103,10 +110,16 @@ impl SessionState {
             .pool_max_idle_per_host(8)
             .timeout(Duration::from_secs(30));
 
-        if let Some(url) = proxy_url {
+        if let Some(url) = explicit_proxy {
             if let Ok(proxy) = reqwest::Proxy::all(url) {
                 builder = builder.proxy(proxy);
             }
+        } else {
+            let dynamic = reqwest::Proxy::custom(|_url| {
+                crate::services::local_proxy::port()
+                    .and_then(|port| format!("http://127.0.0.1:{port}").parse::<reqwest::Url>().ok())
+            });
+            builder = builder.proxy(dynamic);
         }
 
         let http_client = builder.build().expect("failed to build HTTP client");
