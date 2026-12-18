@@ -571,19 +571,18 @@ impl MapleLinkApp {
                                         this.set_config_field("closeBehavior", "tray", cx);
                                     }
                                     this.close_prompt = false;
-                                    window.minimize_window();
+                                    this.hide_main_to_tray(window);
                                     cx.notify();
                                 })),
                         )
                         .child(
                             danger_btn("close-quit", t(lang, "close_dialog.quit"), p).on_click(
-                                cx.listener(|this, _, _, cx| {
+                                cx.listener(|this, _, window, cx| {
                                     if this.close_remember {
                                         this.set_config_field("closeBehavior", "quit", cx);
                                     }
                                     this.close_prompt = false;
-                                    this.rt.prepare_quit();
-                                    cx.quit();
+                                    this.quit_app(window, cx);
                                 }),
                             ),
                         ),
