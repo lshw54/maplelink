@@ -258,24 +258,21 @@ mod win32 {
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-        PostMessageW, SetCursorPos, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        AllowSetForegroundWindow, BringWindowToTop, FindWindowW, GetClientRect, GetCursorPos,
+        GetForegroundWindow, IsIconic, PostMessageW, SetCursorPos, SetForegroundWindow,
+        ShowWindowAsync, ASFW_ANY, SW_RESTORE,
     };
 
     use super::sequence::{run_paste_sequence, PasteDriver, Point, Size};
-
-    extern "system" {
-        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
-    }
 
     // Windows message constants
     const WM_KEYDOWN: u32 = 0x0100;
     const WM_KEYUP: u32 = 0x0101;
     const WM_CHAR: u32 = 0x0102;
     const WM_LBUTTONDOWN: u32 = 0x0201;
+    const WM_LBUTTONUP: u32 = 0x0202;
 
     /// Known MapleStory window class names.
     const CLASS_NAMES: &[&str] = &[
@@ -372,8 +369,8 @@ mod win32 {
         }
 
         /// Move the cursor over the point (the game reads the cursor
-        /// position, not only the message), post `WM_LBUTTONDOWN`, let the
-        /// game process it, then put the cursor back.
+        /// position, not only the message), post `WM_LBUTTONDOWN` + `WM_LBUTTONUP`,
+        /// let the game process it, then put the cursor back.
         fn click(&mut self, point: Point) {
             let mut old_point = POINT { x: 0, y: 0 };
             unsafe { GetCursorPos(&mut old_point) };
@@ -382,7 +379,9 @@ mod win32 {
             unsafe { SetCursorPos(origin.x + point.x, origin.y + point.y) };
             let pos = ((point.y as LPARAM) << 16) | (point.x as LPARAM & 0xFFFF);
             unsafe { PostMessageW(self.hwnd, WM_LBUTTONDOWN, 1, pos) };
-            self.sleep_ms(200);
+            self.sleep_ms(20);
+            unsafe { PostMessageW(self.hwnd, WM_LBUTTONUP, 0, pos) };
+            self.sleep_ms(180);
 
             unsafe { SetCursorPos(old_point.x, old_point.y) };
         }
@@ -404,21 +403,19 @@ mod win32 {
             }
         };
 
-        // 可靠帶到最前面 (matches original: SetForegroundWindow + 100ms)
+        // Bring MapleStory to the foreground without AttachThreadInput or
+        // synchronous ShowWindow (which can deadlock cross-process with DirectX
+        // game windows when called from a background worker thread).
         unsafe {
-            let fg_hwnd = GetForegroundWindow();
-            let fg_thread = GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut());
-            let our_thread = GetCurrentThreadId();
-
-            if fg_thread != our_thread {
-                AttachThreadInput(our_thread, fg_thread, 1);
+            if IsIconic(hwnd) != 0 {
+                ShowWindowAsync(hwnd, SW_RESTORE);
             }
-
-            ShowWindow(hwnd, SW_RESTORE);
-            SetForegroundWindow(hwnd);
-
-            if fg_thread != our_thread {
-                AttachThreadInput(our_thread, fg_thread, 0);
+            if GetForegroundWindow() != hwnd {
+                AllowSetForegroundWindow(ASFW_ANY);
+                if SetForegroundWindow(hwnd) == 0 {
+                    BringWindowToTop(hwnd);
+                    SetForegroundWindow(hwnd);
+                }
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
