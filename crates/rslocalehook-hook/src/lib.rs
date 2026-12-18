@@ -95,11 +95,12 @@ use windows_sys::Win32::UI::Input::Ime::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CharNextA, CharNextExA, CharPrevA, CharPrevExA, CreateWindowExA, CreateWindowExW,
-    DefWindowProcA, DefWindowProcW, GetWindowTextA, IsWindowUnicode, MessageBoxA, MessageBoxW,
-    SendMessageA, SendMessageW, SetWindowTextA, CB_ADDSTRING, CB_DIR, CB_FINDSTRING,
-    CB_FINDSTRINGEXACT, CB_INSERTSTRING, CB_SELECTSTRING, LB_ADDSTRING, LB_DIR, LB_FINDSTRING,
-    LB_FINDSTRINGEXACT, LB_INSERTSTRING, LB_SELECTSTRING, WM_CHAR, WM_GETTEXT, WM_GETTEXTLENGTH,
-    WM_IME_CHAR, WM_IME_COMPOSITION, WM_SETTEXT, WM_SETTINGCHANGE,
+    DefWindowProcA, DefWindowProcW, GetWindowTextA, GetWindowTextLengthW, GetWindowTextW,
+    IsWindowUnicode, MessageBoxA, MessageBoxW, SendMessageA, SendMessageW, SetWindowTextA,
+    SetWindowTextW, CB_ADDSTRING, CB_DIR, CB_FINDSTRING, CB_FINDSTRINGEXACT, CB_INSERTSTRING,
+    CB_SELECTSTRING, LB_ADDSTRING, LB_DIR, LB_FINDSTRING, LB_FINDSTRINGEXACT, LB_INSERTSTRING,
+    LB_SELECTSTRING, WM_CHAR, WM_GETTEXT, WM_GETTEXTLENGTH, WM_IME_CHAR, WM_IME_COMPOSITION,
+    WM_SETTEXT, WM_SETTINGCHANGE,
 };
 
 const TIME_ZONE_ID_INVALID: u32 = 0xFFFF_FFFF;
@@ -959,12 +960,37 @@ unsafe extern "system" fn hook_message_box_a(
 
 unsafe extern "system" fn hook_set_window_text_a(hwnd: HWND, text: PCSTR) -> BOOL {
     bypass!(ORIG_SET_WINDOW_TEXT_A, FnSetWindowTextA, hwnd, text);
-    unsafe { SendMessageA(hwnd, WM_SETTEXT, 0, text as LPARAM) as BOOL }
+    let cp = config().codepage;
+    match unsafe { ansi_to_wide(text, cp) } {
+        Some(wide) => unsafe { SetWindowTextW(hwnd, wide.as_ptr()) },
+        None => unsafe { SetWindowTextW(hwnd, null()) },
+    }
 }
 
 unsafe extern "system" fn hook_get_window_text_a(hwnd: HWND, buf: PSTR, max_count: i32) -> i32 {
     bypass!(ORIG_GET_WINDOW_TEXT_A, FnGetWindowTextA, hwnd, buf, max_count);
-    unsafe { SendMessageA(hwnd, WM_GETTEXT, max_count as WPARAM, buf as LPARAM) as i32 }
+    if buf.is_null() || max_count <= 0 {
+        return 0;
+    }
+    let wlen = unsafe { GetWindowTextLengthW(hwnd) };
+    if wlen <= 0 {
+        unsafe { *buf = 0 };
+        return 0;
+    }
+    let mut wbuf = vec![0u16; wlen as usize + 1];
+    let got = unsafe { GetWindowTextW(hwnd, wbuf.as_mut_ptr(), wbuf.len() as i32) };
+    if got <= 0 {
+        unsafe { *buf = 0 };
+        return 0;
+    }
+    let cp = config().codepage;
+    let ansi = unsafe { wide_slice_to_codepage_bytes(&wbuf[..got as usize], cp) };
+    let copy_len = ansi.len().min((max_count as usize).saturating_sub(1));
+    unsafe {
+        std::ptr::copy_nonoverlapping(ansi.as_ptr(), buf, copy_len);
+        *buf.add(copy_len) = 0;
+    }
+    copy_len as i32
 }
 
 unsafe extern "system" fn hook_send_message_a(
