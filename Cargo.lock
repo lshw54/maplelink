@@ -3140,6 +3140,7 @@ dependencies = [
  "open",
  "proptest",
  "rand 0.10.5",
+ "raw-window-handle",
  "regex",
  "reqwest",
  "rfd",
