@@ -17,6 +17,7 @@ pub mod theme;
 pub mod toolbox_view;
 pub mod tray;
 pub mod widgets;
+pub mod win32_window;
 
 use std::sync::Arc;
 
@@ -128,7 +129,20 @@ pub fn open_client_manager_gpui_window(rt: Arc<AppRuntime>, cx: &mut App) {
             show: true,
             ..Default::default()
         },
-        move |_window, cx| cx.new(|cx| ClientManagerView::new(rt, cx)),
+        move |window, cx| {
+            win32_window::apply_borderless_dwm(window);
+            cx.new(|cx| {
+                cx.observe_window_activation(window, |_, w, _| {
+                    win32_window::apply_borderless_dwm(w);
+                })
+                .detach();
+                cx.observe_window_bounds(window, |_, w, _| {
+                    win32_window::apply_borderless_dwm(w);
+                })
+                .detach();
+                ClientManagerView::new(rt, cx)
+            })
+        },
     )
     .detach();
 }
@@ -150,7 +164,20 @@ pub fn open_debug_console_gpui_window(rt: Arc<AppRuntime>, cx: &mut App) {
             show: true,
             ..Default::default()
         },
-        move |_window, cx| cx.new(|cx| DebugConsoleView::new(rt, cx)),
+        move |window, cx| {
+            win32_window::apply_borderless_dwm(window);
+            cx.new(|cx| {
+                cx.observe_window_activation(window, |_, w, _| {
+                    win32_window::apply_borderless_dwm(w);
+                })
+                .detach();
+                cx.observe_window_bounds(window, |_, w, _| {
+                    win32_window::apply_borderless_dwm(w);
+                })
+                .detach();
+                DebugConsoleView::new(rt, cx)
+            })
+        },
     )
     .detach();
 }
