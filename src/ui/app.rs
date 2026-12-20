@@ -135,6 +135,8 @@ pub struct MapleLinkApp {
     pub next_toast_id: u64,
     pub auto_login_attempted: bool,
     pub last_window_size: (f32, f32),
+    pub fg: gpui::ForegroundExecutor,
+    pub position_restored: bool,
 }
 
 impl MapleLinkApp {
@@ -242,6 +244,8 @@ impl MapleLinkApp {
                 (false, false, 0, !guide_seen, false)
             };
 
+        let position_restored = config.window_x.is_none() || config.window_y.is_none();
+
         let mut app = Self {
             rt: rt.clone(),
             config,
@@ -342,6 +346,8 @@ impl MapleLinkApp {
             next_toast_id: 1,
             auto_login_attempted: false,
             last_window_size: (0.0, 0.0),
+            fg: cx.foreground_executor().clone(),
+            position_restored,
         };
 
         // Intercept OS close button (Alt+F4 / taskbar close) to honour close_behavior & cafe_mode
@@ -370,8 +376,14 @@ impl MapleLinkApp {
                     ent.update(cx, |this, _| {
                         this.hide_main_to_tray(window);
                     });
-                } else {
-                    crate::ui::win32_window::hide_to_tray(window);
+                } else if let Some(raw_hwnd) =
+                    crate::ui::win32_window::raw_hwnd_from_window(window)
+                {
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            crate::ui::win32_window::hide_to_tray_hwnd(raw_hwnd);
+                        })
+                        .detach();
                 }
                 return false;
             }
@@ -386,8 +398,20 @@ impl MapleLinkApp {
 
         crate::ui::win32_window::apply_borderless_dwm(window);
         app.sync_window_size(window);
-        if let (Some(x), Some(y)) = (app.config.window_x, app.config.window_y) {
-            crate::ui::win32_window::restore_window_position(window, x, y);
+        if let (Some(x), Some(y), Some(raw_hwnd)) = (
+            app.config.window_x,
+            app.config.window_y,
+            crate::ui::win32_window::raw_hwnd_from_window(window),
+        ) {
+            // Defer SetWindowPos onto GPUI's foreground executor so WM_MOVE
+            // fires cleanly outside the active `App` RefCell borrow of `new()`.
+            cx.spawn(async move |this, cx| {
+                crate::ui::win32_window::restore_window_position_hwnd(raw_hwnd, x, y);
+                let _ = this.update(cx, |app, _| {
+                    app.position_restored = true;
+                });
+            })
+            .detach();
         }
 
         // Re-apply DWM borderless attributes and track live physical position
@@ -532,8 +556,16 @@ impl MapleLinkApp {
         if (w - self.last_window_size.0).abs() > 0.5 || (h - self.last_window_size.1).abs() > 0.5 {
             self.last_window_size = (w, h);
             window.resize(size(px(w), px(h)));
-            crate::ui::win32_window::keep_on_screen(window);
             crate::ui::win32_window::apply_borderless_dwm(window);
+            if self.position_restored {
+                if let Some(raw_hwnd) = crate::ui::win32_window::raw_hwnd_from_window(window) {
+                    self.fg
+                        .spawn(async move {
+                            crate::ui::win32_window::keep_on_screen_hwnd(raw_hwnd);
+                        })
+                        .detach();
+                }
+            }
         }
     }
 
@@ -541,6 +573,9 @@ impl MapleLinkApp {
     /// config so it can be persisted cleanly on hide-to-tray or quit without
     /// hitting disk on every drag pixel.
     pub fn capture_window_position(&mut self, window: &Window) {
+        if !self.position_restored {
+            return;
+        }
         if let Some((x, y)) = crate::ui::win32_window::get_window_position(window) {
             self.config.window_x = Some(x);
             self.config.window_y = Some(y);
@@ -563,7 +598,13 @@ impl MapleLinkApp {
                     .await;
             });
         }
-        crate::ui::win32_window::hide_to_tray(window);
+        if let Some(raw_hwnd) = crate::ui::win32_window::raw_hwnd_from_window(window) {
+            self.fg
+                .spawn(async move {
+                    crate::ui::win32_window::hide_to_tray_hwnd(raw_hwnd);
+                })
+                .detach();
+        }
     }
 
     /// Capture the final visible window position, persist config / wipe café
@@ -1213,10 +1254,26 @@ impl MapleLinkApp {
                 cx.notify();
             }
             AppEvent::ShowMainWindow => {
-                let _ = win_handle.update(cx, |_, window, _| {
-                    crate::ui::win32_window::show_from_tray(window);
-                    window.activate_window();
-                });
+                let raw_hwnd = win_handle
+                    .update(cx, |_, window, _| {
+                        crate::ui::win32_window::raw_hwnd_from_window(window)
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(raw_hwnd) = raw_hwnd {
+                    let wh = win_handle;
+                    cx.spawn(async move |_, cx| {
+                        crate::ui::win32_window::show_from_tray_hwnd(raw_hwnd);
+                        let _ = wh.update(cx, |_, window, _| {
+                            window.activate_window();
+                        });
+                    })
+                    .detach();
+                } else {
+                    let _ = win_handle.update(cx, |_, window, _| {
+                        window.activate_window();
+                    });
+                }
             }
             AppEvent::QuitRequested => {
                 let rt_pos = self.rt.clone();
