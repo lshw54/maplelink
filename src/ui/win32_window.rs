@@ -25,15 +25,29 @@ pub fn hwnd_from_window(window: &Window) -> Option<HWND> {
     }
 }
 
+/// Extract the underlying Win32 `HWND` as a `Send`-safe integer handle so
+/// callers can defer `SetWindowPos`/`ShowWindow` onto GPUI's foreground
+/// executor outside any active `App` `RefCell` borrow.
+#[cfg(target_os = "windows")]
+pub fn raw_hwnd_from_window(window: &Window) -> Option<usize> {
+    hwnd_from_window(window).map(|h| h as usize)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn raw_hwnd_from_window(_window: &Window) -> Option<usize> {
+    None
+}
+
 /// Remove the Windows 11 1px native DWM border hairline and apply rounded DWM
 /// corners so the OS shadow follows the borderless UI cleanly.
 ///
 /// Safe no-op on Windows 10 (where these attributes return `E_INVALIDARG`).
 #[cfg(target_os = "windows")]
-pub fn apply_borderless_dwm(window: &Window) {
-    let Some(hwnd) = hwnd_from_window(window) else {
+pub fn apply_borderless_dwm_hwnd(raw_hwnd: usize) {
+    if raw_hwnd == 0 {
         return;
-    };
+    }
+    let hwnd = raw_hwnd as HWND;
     unsafe {
         use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 
@@ -61,33 +75,42 @@ pub fn apply_borderless_dwm(window: &Window) {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn apply_borderless_dwm(_window: &Window) {}
+pub fn apply_borderless_dwm_hwnd(_raw_hwnd: usize) {}
 
-/// Hide the window completely from the taskbar so it remains resident only in
-/// the system tray.
 #[cfg(target_os = "windows")]
-pub fn hide_to_tray(window: &Window) {
-    let Some(hwnd) = hwnd_from_window(window) else {
-        return;
-    };
-    unsafe {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
-        ShowWindow(hwnd, SW_HIDE);
+pub fn apply_borderless_dwm(window: &Window) {
+    if let Some(raw) = raw_hwnd_from_window(window) {
+        apply_borderless_dwm_hwnd(raw);
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn hide_to_tray(window: &Window) {
-    window.minimize_window();
+pub fn apply_borderless_dwm(_window: &Window) {}
+
+/// Hide the window completely from the taskbar so it remains resident only in
+/// the system tray. Must be called outside any active GPUI `App` borrow.
+#[cfg(target_os = "windows")]
+pub fn hide_to_tray_hwnd(raw_hwnd: usize) {
+    if raw_hwnd == 0 {
+        return;
+    }
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        ShowWindow(raw_hwnd as HWND, SW_HIDE);
+    }
 }
 
+#[cfg(not(target_os = "windows"))]
+pub fn hide_to_tray_hwnd(_raw_hwnd: usize) {}
+
 /// Unhide, restore (if minimized), and bring the window to the foreground from
-/// the system tray.
+/// the system tray. Must be called outside any active GPUI `App` borrow.
 #[cfg(target_os = "windows")]
-pub fn show_from_tray(window: &Window) {
-    let Some(hwnd) = hwnd_from_window(window) else {
+pub fn show_from_tray_hwnd(raw_hwnd: usize) {
+    if raw_hwnd == 0 {
         return;
-    };
+    }
+    let hwnd = raw_hwnd as HWND;
     unsafe {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
@@ -98,11 +121,11 @@ pub fn show_from_tray(window: &Window) {
         }
         SetForegroundWindow(hwnd);
     }
-    apply_borderless_dwm(window);
+    apply_borderless_dwm_hwnd(raw_hwnd);
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn show_from_tray(_window: &Window) {}
+pub fn show_from_tray_hwnd(_raw_hwnd: usize) {}
 
 /// Read the window's current physical top-left position `(x, y)` on screen.
 ///
@@ -139,14 +162,14 @@ pub fn get_window_position(_window: &Window) -> Option<(i32, i32)> {
 }
 
 /// Restore the window to a previously saved physical `(x, y)` position,
-/// clamping it inside that monitor's work area. If the saved point is no longer
-/// on any connected monitor (e.g. secondary display unplugged), leaves the
-/// window where GPUI centered it.
+/// clamping it inside that monitor's work area. Must be called outside any
+/// active GPUI `App` borrow because `SetWindowPos` synchronously emits `WM_MOVE`.
 #[cfg(target_os = "windows")]
-pub fn restore_window_position(window: &Window, x: i32, y: i32) {
-    let Some(hwnd) = hwnd_from_window(window) else {
+pub fn restore_window_position_hwnd(raw_hwnd: usize, x: i32, y: i32) {
+    if raw_hwnd == 0 {
         return;
-    };
+    }
+    let hwnd = raw_hwnd as HWND;
     unsafe {
         use windows_sys::Win32::Foundation::{POINT, RECT};
         use windows_sys::Win32::Graphics::Gdi::{
@@ -200,15 +223,18 @@ pub fn restore_window_position(window: &Window, x: i32, y: i32) {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn restore_window_position(_window: &Window, _x: i32, _y: i32) {}
+pub fn restore_window_position_hwnd(_raw_hwnd: usize, _x: i32, _y: i32) {}
 
 /// Slide a visible window back inside its current monitor's work area if a
-/// dynamic resize pushed its bottom or right edge off-screen.
+/// dynamic resize pushed its bottom or right edge off-screen. Must be called
+/// outside any active GPUI `App` borrow because `SetWindowPos` synchronously
+/// emits `WM_MOVE`.
 #[cfg(target_os = "windows")]
-pub fn keep_on_screen(window: &Window) {
-    let Some(hwnd) = hwnd_from_window(window) else {
+pub fn keep_on_screen_hwnd(raw_hwnd: usize) {
+    if raw_hwnd == 0 {
         return;
-    };
+    }
+    let hwnd = raw_hwnd as HWND;
     unsafe {
         use windows_sys::Win32::Foundation::RECT;
         use windows_sys::Win32::Graphics::Gdi::{
@@ -262,4 +288,4 @@ pub fn keep_on_screen(window: &Window) {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn keep_on_screen(_window: &Window) {}
+pub fn keep_on_screen_hwnd(_raw_hwnd: usize) {}
