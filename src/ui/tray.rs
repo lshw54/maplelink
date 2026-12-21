@@ -27,7 +27,8 @@ pub fn start_tray(rt: Arc<AppRuntime>, lang: Language) {
 
             let mut builder = TrayIconBuilder::new()
                 .with_tooltip("MapleLink")
-                .with_menu(Box::new(menu));
+                .with_menu(Box::new(menu))
+                .with_menu_on_left_click(false);
 
             if let Some((rgba, w, h)) = crate::ui::assets::tray_icon_rgba() {
                 if let Ok(icon) = Icon::from_rgba(rgba, w, h) {
