@@ -5,17 +5,17 @@
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
-use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
 use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Memory::{
-    VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateRemoteThread, GetExitCodeThread, IsWow64Process, WaitForSingleObject, INFINITE,
-    LPTHREAD_START_ROUTINE,
+    CreateRemoteThread, GetExitCodeThread, INFINITE, IsWow64Process, LPTHREAD_START_ROUTINE,
+    WaitForSingleObject,
 };
+use windows_sys::core::BOOL;
 
 /// Environment variable names used to hand the configuration to MapleLE.
 pub mod env {
@@ -133,16 +133,12 @@ pub unsafe fn inject(process: *mut c_void, dll_path: &str) -> Result<(), String>
         }
 
         let mut written = 0usize;
-        if WriteProcessMemory(
-            process,
-            remote,
-            wide.as_ptr().cast(),
-            bytes,
-            &mut written,
-        ) == 0
-        {
+        if WriteProcessMemory(process, remote, wide.as_ptr().cast(), bytes, &mut written) == 0 {
             VirtualFreeEx(process, remote, 0, MEM_RELEASE);
-            return Err(format!("WriteProcessMemory failed (error {})", GetLastError()));
+            return Err(format!(
+                "WriteProcessMemory failed (error {})",
+                GetLastError()
+            ));
         }
 
         let kernel32 = GetModuleHandleW(to_wide("kernel32.dll").as_ptr());
@@ -155,12 +151,18 @@ pub unsafe fn inject(process: *mut c_void, dll_path: &str) -> Result<(), String>
             VirtualFreeEx(process, remote, 0, MEM_RELEASE);
             return Err("GetProcAddress(LoadLibraryW) failed".to_string());
         };
-        let start: LPTHREAD_START_ROUTINE = Some(std::mem::transmute(load_library_fn));
+        let start: LPTHREAD_START_ROUTINE = Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            unsafe extern "system" fn(*mut c_void) -> u32,
+        >(load_library_fn));
 
         let thread = CreateRemoteThread(process, null(), 0, start, remote, 0, null_mut());
         if thread.is_null() {
             VirtualFreeEx(process, remote, 0, MEM_RELEASE);
-            return Err(format!("CreateRemoteThread failed (error {})", GetLastError()));
+            return Err(format!(
+                "CreateRemoteThread failed (error {})",
+                GetLastError()
+            ));
         }
 
         WaitForSingleObject(thread, INFINITE);

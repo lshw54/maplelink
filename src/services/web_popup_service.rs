@@ -99,7 +99,10 @@ pub fn build_auto_fit_script(min_w: i32, max_w: i32, min_h: i32, max_h: i32) -> 
 /// (never global `config.region`, which may belong to another logged-in tab).
 pub fn web_token_from_jar(cookie_jar: &Arc<reqwest::cookie::Jar>, region: &Region) -> String {
     let host = super::beanfun_service::url_host(region);
-    let origins = [format!("https://{host}/"), "https://beanfun.com/".to_string()];
+    let origins = [
+        format!("https://{host}/"),
+        "https://beanfun.com/".to_string(),
+    ];
     for origin in &origins {
         let Ok(jar_url) = origin.parse::<url::Url>() else {
             continue;
@@ -137,11 +140,7 @@ pub async fn session_web_token(ss: &SessionState, region: &Region) -> String {
 
 /// Ensure `bfWebToken` is present in `cookies` for both the region host and
 /// `.beanfun.com` when we have a non-empty token.
-pub fn ensure_token_cookies(
-    cookies: &mut Vec<cookie_native::SeedCookie>,
-    host: &str,
-    token: &str,
-) {
+pub fn ensure_token_cookies(cookies: &mut Vec<cookie_native::SeedCookie>, host: &str, token: &str) {
     if token.is_empty() {
         return;
     }
@@ -321,7 +320,10 @@ pub async fn open_gash_popup(session_id: String, rt: Arc<AppRuntime>) -> Result<
     Ok(())
 }
 
-pub async fn open_customer_service(session_id: String, rt: Arc<AppRuntime>) -> Result<(), ErrorDto> {
+pub async fn open_customer_service(
+    session_id: String,
+    rt: Arc<AppRuntime>,
+) -> Result<(), ErrorDto> {
     let state = &rt.state;
     let region = match state.get_session(&session_id).await {
         Some(ss) => session_region(&ss, state).await,
@@ -473,12 +475,18 @@ mod tests {
         let hk_jar = Arc::new(reqwest::cookie::Jar::default());
         let tw_jar = Arc::new(reqwest::cookie::Jar::default());
 
-        let hk_url: url::Url = format!("https://{}/", crate::services::beanfun_service::url_host(&Region::HK))
-            .parse()
-            .unwrap();
-        let tw_url: url::Url = format!("https://{}/", crate::services::beanfun_service::url_host(&Region::TW))
-            .parse()
-            .unwrap();
+        let hk_url: url::Url = format!(
+            "https://{}/",
+            crate::services::beanfun_service::url_host(&Region::HK)
+        )
+        .parse()
+        .unwrap();
+        let tw_url: url::Url = format!(
+            "https://{}/",
+            crate::services::beanfun_service::url_host(&Region::TW)
+        )
+        .parse()
+        .unwrap();
 
         hk_jar.add_cookie_str("bfWebToken=HK_TOKEN_123; Path=/", &hk_url);
         tw_jar.add_cookie_str("bfWebToken=TW_TOKEN_456; Path=/", &tw_url);

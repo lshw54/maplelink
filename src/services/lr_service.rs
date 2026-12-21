@@ -100,8 +100,7 @@ const VC_RUNTIME_DLL: &str = "VCRUNTIME140.dll";
 /// Gzip-compressed x64 `maple_le.dll` compiled from in-tree source
 /// (`crates/maplelink-le`) by `build.rs` and embedded into `maplelink.exe`.
 #[cfg(target_os = "windows")]
-const EMBEDDED_HOOK_DLL_GZ: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/maple_le.dll.gz"));
+const EMBEDDED_HOOK_DLL_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/maple_le.dll.gz"));
 
 #[cfg(not(target_os = "windows"))]
 const EMBEDDED_HOOK_DLL_GZ: &[u8] = &[];
@@ -246,10 +245,7 @@ fn prepare_lr_from_candidates(
     let reason = if failures.is_empty() {
         "No absolute ASCII directory is available for MapleLE".to_owned()
     } else {
-        format!(
-            "Failed to prepare MapleLE: {}",
-            failures.join("; ")
-        )
+        format!("Failed to prepare MapleLE: {}", failures.join("; "))
     };
     Err(ProcessError::SpawnFailed {
         path: primary.display().to_string(),
@@ -282,7 +278,9 @@ fn lr_proc_in(candidates: &[PathBuf]) -> Option<PathBuf> {
     let expected = hook_dll_bytes();
     candidates
         .iter()
-        .find(|dir| check_lr_dir(dir).is_ok() && lr_file_matches(&dir.join(HOOK_DLL_NAME), expected))
+        .find(|dir| {
+            check_lr_dir(dir).is_ok() && lr_file_matches(&dir.join(HOOK_DLL_NAME), expected)
+        })
         .map(|dir| dir.join(HOOK_DLL_NAME))
 }
 
@@ -386,9 +384,9 @@ pub fn spawn_with_locale_hook(
     };
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, CreateRemoteThread, GetExitCodeThread, ResumeThread, TerminateProcess,
-        WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP,
-        CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, INFINITE, LPTHREAD_START_ROUTINE,
-        PROCESS_INFORMATION, STARTUPINFOW,
+        WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED,
+        CREATE_UNICODE_ENVIRONMENT, INFINITE, LPTHREAD_START_ROUTINE, PROCESS_INFORMATION,
+        STARTUPINFOW,
     };
 
     fn to_wide_null(s: &str) -> Vec<u16> {
@@ -405,11 +403,17 @@ pub fn spawn_with_locale_hook(
         let kernel32_name = to_wide_null("kernel32.dll");
         let kernel32 = GetModuleHandleW(kernel32_name.as_ptr());
         if kernel32.is_null() {
-            return Err(format!("GetModuleHandleW(kernel32) failed ({})", GetLastError()));
+            return Err(format!(
+                "GetModuleHandleW(kernel32) failed ({})",
+                GetLastError()
+            ));
         }
         let load_library = GetProcAddress(kernel32, c"LoadLibraryW".as_ptr() as *const u8);
         let Some(load_library_fn) = load_library else {
-            return Err(format!("GetProcAddress(LoadLibraryW) failed ({})", GetLastError()));
+            return Err(format!(
+                "GetProcAddress(LoadLibraryW) failed ({})",
+                GetLastError()
+            ));
         };
 
         let remote = VirtualAllocEx(
@@ -436,7 +440,10 @@ pub fn spawn_with_locale_hook(
             return Err(format!("WriteProcessMemory failed ({err})"));
         }
 
-        let start: LPTHREAD_START_ROUTINE = Some(mem::transmute(load_library_fn));
+        let start: LPTHREAD_START_ROUTINE = Some(mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+        >(load_library_fn));
         let thread = CreateRemoteThread(process, null(), 0, start, remote, 0, null_mut());
         if thread.is_null() {
             let err = GetLastError();
@@ -905,12 +912,13 @@ mod tests {
 
         // Non-ASCII zh-CN profile temp path (no 8.3 alias since it doesn't exist)
         // redirects to the ASCII `tmp` folder beside `lr/`.
-        let redirected = ascii_temp_dir_for_hook(
-            r"C:\Users\奶龙（管理员）\AppData\Local\Temp",
-            &hook_dll,
-        )
-        .expect("should redirect non-ASCII temp path");
-        assert!(redirected.is_ascii(), "expected ASCII path, got {redirected}");
+        let redirected =
+            ascii_temp_dir_for_hook(r"C:\Users\奶龙（管理员）\AppData\Local\Temp", &hook_dll)
+                .expect("should redirect non-ASCII temp path");
+        assert!(
+            redirected.is_ascii(),
+            "expected ASCII path, got {redirected}"
+        );
         assert!(Path::new(&redirected).is_dir());
     }
 }

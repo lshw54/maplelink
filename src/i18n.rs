@@ -14,17 +14,14 @@ fn load_locale(gz_bytes: &[u8]) -> HashMap<String, String> {
     serde_json::from_reader(decoder).unwrap_or_default()
 }
 
-static EN_US: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-    load_locale(include_bytes!(concat!(env!("OUT_DIR"), "/en-US.json.gz")))
-});
+static EN_US: LazyLock<HashMap<String, String>> =
+    LazyLock::new(|| load_locale(include_bytes!(concat!(env!("OUT_DIR"), "/en-US.json.gz"))));
 
-static ZH_TW: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-    load_locale(include_bytes!(concat!(env!("OUT_DIR"), "/zh-TW.json.gz")))
-});
+static ZH_TW: LazyLock<HashMap<String, String>> =
+    LazyLock::new(|| load_locale(include_bytes!(concat!(env!("OUT_DIR"), "/zh-TW.json.gz"))));
 
-static ZH_CN: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-    load_locale(include_bytes!(concat!(env!("OUT_DIR"), "/zh-CN.json.gz")))
-});
+static ZH_CN: LazyLock<HashMap<String, String>> =
+    LazyLock::new(|| load_locale(include_bytes!(concat!(env!("OUT_DIR"), "/zh-CN.json.gz"))));
 
 /// Return whether a translation key exists in the embedded locale dictionaries.
 pub fn has_key(key: &str) -> bool {
@@ -156,7 +153,11 @@ fn localize_auth_reason(lang: &Language, reason: &str) -> String {
         } else {
             localize_error_text(lang, inner)
         };
-        return tf(lang, "errors.AUTH_OTP_FAILED", &[("reason", &localized_inner)]);
+        return tf(
+            lang,
+            "errors.AUTH_OTP_FAILED",
+            &[("reason", &localized_inner)],
+        );
     }
 
     if low.contains("captcha code incorrect") || low.contains("wrong captcha") {
@@ -238,9 +239,7 @@ pub fn localize_error_text(lang: &Language, raw: &str) -> String {
     if low.contains("timed out") || low.contains("timeout") {
         return t(lang, "errors.NET_TIMEOUT");
     }
-    if low.contains("dns error")
-        || low.contains("failed to lookup")
-        || low.contains("no such host")
+    if low.contains("dns error") || low.contains("failed to lookup") || low.contains("no such host")
     {
         return t(lang, "errors.NET_DNS_FAILED");
     }
@@ -256,9 +255,7 @@ pub fn localize_error_text(lang: &Language, raw: &str) -> String {
     {
         return t(lang, "errors.NET_CONNECTION_FAILED");
     }
-    if low.contains("not enough space")
-        || low.contains("disk full")
-        || low.contains("os error 112")
+    if low.contains("not enough space") || low.contains("disk full") || low.contains("os error 112")
     {
         return t(lang, "errors.FS_DISK_FULL");
     }
@@ -311,7 +308,11 @@ mod tests {
 
     #[test]
     fn interpolates_placeholders() {
-        let s = tf(&Language::EnUS, "app.update_banner", &[("version", "1.2.3")]);
+        let s = tf(
+            &Language::EnUS,
+            "app.update_banner",
+            &[("version", "1.2.3")],
+        );
         assert!(s.contains("1.2.3"), "got: {s}");
     }
 
@@ -338,7 +339,10 @@ mod tests {
             "AUTH_INVALID_CREDENTIALS",
             "Invalid credentials: 帳號或密碼錯誤",
         );
-        assert_eq!(localize_error(&Language::ZhTW, &server_zh), "帳號或密碼錯誤");
+        assert_eq!(
+            localize_error(&Language::ZhTW, &server_zh),
+            "帳號或密碼錯誤"
+        );
 
         let captcha = dto(
             "AUTH_INVALID_CREDENTIALS",

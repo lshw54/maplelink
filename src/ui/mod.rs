@@ -21,9 +21,7 @@ pub mod win32_window;
 
 use std::sync::Arc;
 
-use gpui::{
-    px, size, App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions,
-};
+use gpui::{px, size, App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 
 use crate::commands::system as sys_cmd;
 use crate::runtime::AppRuntime;
@@ -61,60 +59,58 @@ pub fn run_gpui(rt: Arc<AppRuntime>) {
     gpui_platform::application()
         .with_assets(icons::MapleAssets)
         .run(move |cx: &mut App| {
-        text_input::bind_keys(cx);
+            text_input::bind_keys(cx);
 
-        #[cfg(debug_assertions)]
-        if std::env::var("MAPLELINK_DEV_PREVIEW").ok().as_deref() == Some("debug_console") {
-            open_debug_console_gpui_window(rt.clone(), cx);
-            cx.activate(true);
-            return;
-        }
+            #[cfg(debug_assertions)]
+            if std::env::var("MAPLELINK_DEV_PREVIEW").ok().as_deref() == Some("debug_console") {
+                open_debug_console_gpui_window(rt.clone(), cx);
+                cx.activate(true);
+                return;
+            }
 
-        #[cfg(debug_assertions)]
-        if matches!(
-            std::env::var("MAPLELINK_DEV_PREVIEW").ok().as_deref(),
-            Some("client_manager")
-                | Some("client_manager_download")
-                | Some("client_manager_ok")
-                | Some("client_manager_warn")
-        ) {
-            open_client_manager_gpui_window(rt.clone(), cx);
-            cx.activate(true);
-            return;
-        }
+            #[cfg(debug_assertions)]
+            if matches!(
+                std::env::var("MAPLELINK_DEV_PREVIEW").ok().as_deref(),
+                Some("client_manager")
+                    | Some("client_manager_download")
+                    | Some("client_manager_ok")
+                    | Some("client_manager_warn")
+            ) {
+                open_client_manager_gpui_window(rt.clone(), cx);
+                cx.activate(true);
+                return;
+            }
 
-        let bounds = Bounds::centered(None, size(px(init_w), px(init_h)), cx);
-        let rt_main = rt.clone();
-        let open_task = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("MapleLink".into()),
-                    appears_transparent: true,
-                    traffic_light_position: None,
-                }),
-                is_resizable: false,
-                is_minimizable: true,
-                focus: true,
-                show: true,
-                ..Default::default()
-            },
-            move |window, cx| cx.new(|cx| MapleLinkApp::new(rt_main, window, cx)),
-        );
-        cx.spawn(async move |_| {
-            match open_task.await {
+            let bounds = Bounds::centered(None, size(px(init_w), px(init_h)), cx);
+            let rt_main = rt.clone();
+            let open_task = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("MapleLink".into()),
+                        appears_transparent: true,
+                        traffic_light_position: None,
+                    }),
+                    is_resizable: false,
+                    is_minimizable: true,
+                    focus: true,
+                    show: true,
+                    ..Default::default()
+                },
+                move |window, cx| cx.new(|cx| MapleLinkApp::new(rt_main, window, cx)),
+            );
+            cx.spawn(async move |_| match open_task.await {
                 Ok(_) => tracing::info!("main GPUI window opened"),
                 Err(e) => tracing::error!("failed to open main GPUI window: {e:#}"),
+            })
+            .detach();
+
+            if open_debug_on_start {
+                open_debug_console_gpui_window(rt.clone(), cx);
             }
-        })
-        .detach();
 
-        if open_debug_on_start {
-            open_debug_console_gpui_window(rt.clone(), cx);
-        }
-
-        cx.activate(true);
-    });
+            cx.activate(true);
+        });
 }
 
 /// Open the native GPUI Client Manager window (980×680, resizable).

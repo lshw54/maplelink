@@ -14,7 +14,10 @@ use crate::services::lr_service;
 /// Poll for the game's auto-updater `Patcher.exe` in `game_dir` and kill it as
 /// soon as it appears (blocks the game's forced update). When killed, emit a
 /// `patcher-killed` event with the detected client + server versions.
-pub async fn kill_patcher_loop(game_dir: &str, runtime: std::sync::Arc<crate::runtime::AppRuntime>) {
+pub async fn kill_patcher_loop(
+    game_dir: &str,
+    runtime: std::sync::Arc<crate::runtime::AppRuntime>,
+) {
     #[cfg(target_os = "windows")]
     {
         let patcher_path = std::path::Path::new(game_dir)

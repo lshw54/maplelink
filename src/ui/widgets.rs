@@ -314,7 +314,9 @@ pub fn tool_row(
         .gap(px(12.0))
         .px(px(14.0))
         .py(px(10.0))
-        .when(with_border_top, |d| d.border_t_1().border_color(p.tb_border));
+        .when(with_border_top, |d| {
+            d.border_t_1().border_color(p.tb_border)
+        });
 
     if disabled {
         row = row.opacity(0.5);
@@ -486,7 +488,9 @@ pub fn setting_row_with_badge(
         .gap(px(14.0))
         .px(px(14.0))
         .py(px(10.5))
-        .when(with_border_top, |d| d.border_t_1().border_color(p.tb_border))
+        .when(with_border_top, |d| {
+            d.border_t_1().border_color(p.tb_border)
+        })
         .child(
             div()
                 .flex()
@@ -507,9 +511,7 @@ pub fn setting_row_with_badge(
                                 .text_color(p.text)
                                 .child(label.into()),
                         )
-                        .when_some(badge, |d, (text, bg, fg)| {
-                            d.child(pill_badge(text, bg, fg))
-                        }),
+                        .when_some(badge, |d, (text, bg, fg)| d.child(pill_badge(text, bg, fg))),
                 )
                 .when_some(hint, |d, h| {
                     d.child(
@@ -559,7 +561,9 @@ pub fn path_setting_row(
         .gap(px(7.0))
         .px(px(14.0))
         .py(px(10.5))
-        .when(with_border_top, |d| d.border_t_1().border_color(p.tb_border))
+        .when(with_border_top, |d| {
+            d.border_t_1().border_color(p.tb_border)
+        })
         // Top row: title + status pill on left, action buttons on right
         .child(
             div()
@@ -670,8 +674,12 @@ pub fn popup_menu_item(
         .text_color(if danger { p.danger } else { p.text })
         .cursor_pointer()
         .hover(move |s| {
-            s.bg(if danger { p.danger_soft } else { p.surface_hover })
-                .text_color(if danger { p.danger } else { p.accent })
+            s.bg(if danger {
+                p.danger_soft
+            } else {
+                p.surface_hover
+            })
+            .text_color(if danger { p.danger } else { p.accent })
         })
         .child(icons::icon(icon_name, 13.0).text_color(icon_color))
         .child(label.into())

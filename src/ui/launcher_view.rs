@@ -2,7 +2,9 @@
 //! faithfully matching `MainPage.tsx`, `CompactMain.tsx`, `SessionTabs.tsx`,
 //! `AccountGrid.tsx`, `OtpPanel.tsx`, and `PopupMenus.tsx`.
 
-use gpui::{div, img, prelude::*, px, rgb, rgba, Context, MouseButton, SharedString, WindowControlArea};
+use gpui::{
+    div, img, prelude::*, px, rgb, rgba, Context, MouseButton, SharedString, WindowControlArea,
+};
 
 use crate::commands::{
     account as acct_cmd, auth as auth_cmd, browser as browser_cmd, launcher as launch_cmd,
@@ -139,7 +141,10 @@ impl MapleLinkApp {
             return;
         };
         let tid = self.push_toast(
-            t(&self.config.language, "launcher.context.credentials_loading"),
+            t(
+                &self.config.language,
+                "launcher.context.credentials_loading",
+            ),
             ToastKind::Loading,
             cx,
         );
@@ -235,9 +240,9 @@ impl MapleLinkApp {
         cx.spawn(async move |this, cx| {
             let rt2 = rt.clone();
             let res = rt
-                .spawn(async move {
-                    launch_cmd::launch_game(rt2, sid, account_id, cached_otp).await
-                })
+                .spawn(
+                    async move { launch_cmd::launch_game(rt2, sid, account_id, cached_otp).await },
+                )
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.launching = false;
@@ -940,62 +945,49 @@ impl MapleLinkApp {
                     // Wrap beans button in a non-hovering flex-1 container so the hover pill
                     // hugs ONLY the points text (`CompactMain.tsx`), not the empty gap.
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .id("cmp-beans")
-                                    .flex()
-                                    .items_center()
-                                    .max_w_full()
-                                    .gap(px(4.0))
-                                    .px(px(5.0))
-                                    .py(px(2.0))
-                                    .rounded(px(6.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(p.surface_hover))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.beans_menu_open = !this.beans_menu_open;
-                                        this.more_menu_open = false;
-                                        this.otp_menu_open = false;
-                                        this.context_menu = None;
-                                        if this.beans_menu_open {
-                                            this.popup_anim_gen =
-                                                this.popup_anim_gen.wrapping_add(1);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        div()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_size(px(11.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(p.accent)
-                                            .child(if region == "HK" && remain_point > 0 {
-                                                format!(
-                                                    "{} {remain_point} · {} {}",
-                                                    t(lang, "launcher.beans"),
-                                                    t(lang, "launcher.game_points"),
-                                                    (remain_point as f64 / 2.5).floor() as i32
-                                                )
-                                            } else {
-                                                format!(
-                                                    "{} {remain_point}",
-                                                    t(lang, "launcher.beans")
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        icons::icon("chevron-down", 9.0).text_color(p.text_faint),
-                                    ),
-                            ),
+                        div().flex().items_center().flex_1().min_w_0().child(
+                            div()
+                                .id("cmp-beans")
+                                .flex()
+                                .items_center()
+                                .max_w_full()
+                                .gap(px(4.0))
+                                .px(px(5.0))
+                                .py(px(2.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.surface_hover))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.beans_menu_open = !this.beans_menu_open;
+                                    this.more_menu_open = false;
+                                    this.otp_menu_open = false;
+                                    this.context_menu = None;
+                                    if this.beans_menu_open {
+                                        this.popup_anim_gen = this.popup_anim_gen.wrapping_add(1);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_size(px(11.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(p.accent)
+                                        .child(if region == "HK" && remain_point > 0 {
+                                            format!(
+                                                "{} {remain_point} · {} {}",
+                                                t(lang, "launcher.beans"),
+                                                t(lang, "launcher.game_points"),
+                                                (remain_point as f64 / 2.5).floor() as i32
+                                            )
+                                        } else {
+                                            format!("{} {remain_point}", t(lang, "launcher.beans"))
+                                        }),
+                                )
+                                .child(icons::icon("chevron-down", 9.0).text_color(p.text_faint)),
+                        ),
                     )
                     .child(
                         div()
@@ -1025,7 +1017,11 @@ impl MapleLinkApp {
                                 crate::ui::anim::spinner("cmp-play-spin", 10.0, p.on_accent)
                             } else {
                                 icons::icon(
-                                    if self.classic_game_tab { "maple" } else { "play" },
+                                    if self.classic_game_tab {
+                                        "maple"
+                                    } else {
+                                        "play"
+                                    },
                                     10.0,
                                 )
                                 .text_color(p.on_accent)
@@ -1088,76 +1084,73 @@ impl MapleLinkApp {
             )
             // Line 2: Compact Regular / Classic 2-col switch (`CompactMain.tsx`)
             .child(
-                div()
-                    .px(px(12.0))
-                    .pb(px(4.0))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(2.0))
-                            .p(px(2.0))
-                            .rounded(px(6.0))
-                            .bg(p.surface)
-                            .border_1()
-                            .border_color(p.border)
-                            .child(
-                                div()
-                                    .id("cmp-reg")
-                                    .flex_1()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .h(px(18.0))
-                                    .rounded(px(4.0))
-                                    .whitespace_nowrap()
-                                    .text_size(px(10.5))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .cursor_pointer()
-                                    .when(!self.classic_game_tab, |d| {
-                                        d.bg(p.play_gradient())
-                                            .shadow(p.accent_shadow(6.0, 1.0))
-                                            .text_color(p.on_accent)
-                                    })
-                                    .when(self.classic_game_tab, |d| {
-                                        d.text_color(p.text_dim).hover(|s| s.text_color(p.text))
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.classic_game_tab = false;
-                                        cx.notify();
-                                    }))
-                                    .child(t(lang, "launcher.game_regular")),
-                            )
-                            .child(
-                                div()
-                                    .id("cmp-cls")
-                                    .flex_1()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .h(px(18.0))
-                                    .rounded(px(4.0))
-                                    .whitespace_nowrap()
-                                    .text_size(px(10.5))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .cursor_pointer()
-                                    .when(self.classic_game_tab, |d| {
-                                        d.bg(p.play_gradient())
-                                            .shadow(p.accent_shadow(6.0, 1.0))
-                                            .text_color(p.on_accent)
-                                    })
-                                    .when(!self.classic_game_tab, |d| {
-                                        d.text_color(p.text_dim).hover(|s| s.text_color(p.text))
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.classic_game_tab = true;
-                                        if this.classic_check.is_none() {
-                                            this.run_classic_self_check(cx);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(t(lang, "launcher.game_classic")),
-                            ),
-                    ),
+                div().px(px(12.0)).pb(px(4.0)).child(
+                    div()
+                        .flex()
+                        .gap(px(2.0))
+                        .p(px(2.0))
+                        .rounded(px(6.0))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border)
+                        .child(
+                            div()
+                                .id("cmp-reg")
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .h(px(18.0))
+                                .rounded(px(4.0))
+                                .whitespace_nowrap()
+                                .text_size(px(10.5))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .cursor_pointer()
+                                .when(!self.classic_game_tab, |d| {
+                                    d.bg(p.play_gradient())
+                                        .shadow(p.accent_shadow(6.0, 1.0))
+                                        .text_color(p.on_accent)
+                                })
+                                .when(self.classic_game_tab, |d| {
+                                    d.text_color(p.text_dim).hover(|s| s.text_color(p.text))
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.classic_game_tab = false;
+                                    cx.notify();
+                                }))
+                                .child(t(lang, "launcher.game_regular")),
+                        )
+                        .child(
+                            div()
+                                .id("cmp-cls")
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .h(px(18.0))
+                                .rounded(px(4.0))
+                                .whitespace_nowrap()
+                                .text_size(px(10.5))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .cursor_pointer()
+                                .when(self.classic_game_tab, |d| {
+                                    d.bg(p.play_gradient())
+                                        .shadow(p.accent_shadow(6.0, 1.0))
+                                        .text_color(p.on_accent)
+                                })
+                                .when(!self.classic_game_tab, |d| {
+                                    d.text_color(p.text_dim).hover(|s| s.text_color(p.text))
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.classic_game_tab = true;
+                                    if this.classic_check.is_none() {
+                                        this.run_classic_self_check(cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(t(lang, "launcher.game_classic")),
+                        ),
+                ),
             )
             // Compact account list (scroll ONLY when > 5 sub-accounts; auto-fit & locked when <= 5)
             .child(
@@ -1181,31 +1174,23 @@ impl MapleLinkApp {
             // Floating Popup Menus (animated & deferred, zero layout shift)
             .when(self.beans_menu_open, |d| {
                 d.child(
-                    gpui::deferred(
-                        div()
-                            .absolute()
-                            .top(px(62.0))
-                            .left(px(10.0))
-                            .child(crate::ui::anim::popup_enter(
-                                self.render_beans_menu(true, p, cx),
-                                ("cmp-beans-pop", self.popup_anim_gen),
-                            )),
-                    )
+                    gpui::deferred(div().absolute().top(px(62.0)).left(px(10.0)).child(
+                        crate::ui::anim::popup_enter(
+                            self.render_beans_menu(true, p, cx),
+                            ("cmp-beans-pop", self.popup_anim_gen),
+                        ),
+                    ))
                     .with_priority(10),
                 )
             })
             .when(self.more_menu_open, |d| {
                 d.child(
-                    gpui::deferred(
-                        div()
-                            .absolute()
-                            .top(px(62.0))
-                            .right(px(10.0))
-                            .child(crate::ui::anim::popup_enter(
-                                self.render_more_menu(true, true, p, cx),
-                                ("cmp-more-pop", self.popup_anim_gen),
-                            )),
-                    )
+                    gpui::deferred(div().absolute().top(px(62.0)).right(px(10.0)).child(
+                        crate::ui::anim::popup_enter(
+                            self.render_more_menu(true, true, p, cx),
+                            ("cmp-more-pop", self.popup_anim_gen),
+                        ),
+                    ))
                     .with_priority(10),
                 )
             })
@@ -1439,7 +1424,9 @@ impl MapleLinkApp {
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.start_tab_rename(&sid_ren, window, cx);
                                         }))
-                                        .child(icons::icon("pencil", 11.0).text_color(p.text_faint)),
+                                        .child(
+                                            icons::icon("pencil", 11.0).text_color(p.text_faint),
+                                        ),
                                 )
                             })
                             .when(show_actions, |d| {
@@ -1540,12 +1527,7 @@ impl MapleLinkApp {
     // -----------------------------------------------------------------------
     // Account Grid (`AccountGrid.tsx` — True 2-col CardItem + ListItem w/ badge)
     // -----------------------------------------------------------------------
-    fn render_account_grid(
-        &self,
-        compact: bool,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    fn render_account_grid(&self, compact: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let lang = &self.config.language;
         let accounts = self
             .active_session()
@@ -1602,8 +1584,11 @@ impl MapleLinkApp {
                                             this.set_config_field("accountViewMode", next, cx);
                                         }))
                                         .child(
-                                            icons::icon(if is_list { "grid" } else { "list" }, 12.0)
-                                                .text_color(p.text_dim),
+                                            icons::icon(
+                                                if is_list { "grid" } else { "list" },
+                                                12.0,
+                                            )
+                                            .text_color(p.text_dim),
                                         ),
                                 )
                             }),
@@ -1652,7 +1637,11 @@ impl MapleLinkApp {
                                         this.refresh_active_accounts(cx);
                                     }))
                                     .child(if self.accounts_loading {
-                                        crate::ui::anim::spinner("acct-refresh-spin", 10.0, p.accent)
+                                        crate::ui::anim::spinner(
+                                            "acct-refresh-spin",
+                                            10.0,
+                                            p.accent,
+                                        )
                                     } else {
                                         icons::icon("refresh", 10.0)
                                             .text_color(p.text_dim)
@@ -1671,7 +1660,11 @@ impl MapleLinkApp {
                     .items_center()
                     .justify_center()
                     .gap(px(8.0))
-                    .child(crate::ui::anim::spinner("acct-grid-load-spin", 22.0, p.accent))
+                    .child(crate::ui::anim::spinner(
+                        "acct-grid-load-spin",
+                        22.0,
+                        p.accent,
+                    ))
                     .child(
                         div()
                             .text_size(px(11.5))
@@ -1688,12 +1681,8 @@ impl MapleLinkApp {
                     .child(t(lang, "launcher.no_accounts"))
             } else if !is_list {
                 // Card View: true CSS 2-column grid (zero wrapping or misalignment!)
-                div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap(px(8.0))
-                    .w_full()
-                    .children(accounts.iter().enumerate().map(|(idx, acct)| {
+                div().grid().grid_cols(2).gap(px(8.0)).w_full().children(
+                    accounts.iter().enumerate().map(|(idx, acct)| {
                         let selected =
                             self.selected_account_id.as_deref() == Some(acct.id.as_str());
                         let acct_id_sel = acct.id.clone();
@@ -1865,7 +1854,8 @@ impl MapleLinkApp {
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .child(name_shown),
                             )
-                    }))
+                    }),
+                )
             } else {
                 // List View (`AccountGrid.tsx` ListItem with 正常 / 封鎖 status badge — ZERO inline menu shift!)
                 div()
@@ -2189,7 +2179,13 @@ impl MapleLinkApp {
                     cx.notify();
                 })),
             )
-            .child(div().mx(px(10.0)).my(px(sep_my)).border_t_1().border_color(p.border))
+            .child(
+                div()
+                    .mx(px(10.0))
+                    .my(px(sep_my))
+                    .border_t_1()
+                    .border_color(p.border),
+            )
             .child(
                 widgets::popup_menu_item(
                     "ctx-member",
@@ -2243,7 +2239,9 @@ impl MapleLinkApp {
                         cx.spawn(async move |this, cx| {
                             let rt2 = rt.clone();
                             let res = rt
-                                .spawn(async move { sys_cmd::open_customer_service(sid, rt2).await })
+                                .spawn(
+                                    async move { sys_cmd::open_customer_service(sid, rt2).await },
+                                )
                                 .await;
                             let _ = this.update(cx, |app, cx| {
                                 app.dismiss_toast(tid, cx);
@@ -2295,7 +2293,13 @@ impl MapleLinkApp {
                     }
                 })),
             )
-            .child(div().mx(px(10.0)).my(px(sep_my)).border_t_1().border_color(p.border))
+            .child(
+                div()
+                    .mx(px(10.0))
+                    .my(px(sep_my))
+                    .border_t_1()
+                    .border_color(p.border),
+            )
             .child(
                 widgets::popup_menu_item(
                     "ctx-website",
@@ -2323,16 +2327,9 @@ impl MapleLinkApp {
                 })),
             );
 
-        gpui::deferred(
-            div()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .child(crate::ui::anim::popup_enter(
-                    menu,
-                    ("acct-ctx-pop", self.popup_anim_gen),
-                )),
-        )
+        gpui::deferred(div().absolute().left(px(left)).top(px(top)).child(
+            crate::ui::anim::popup_enter(menu, ("acct-ctx-pop", self.popup_anim_gen)),
+        ))
         .with_priority(20)
         .into_any_element()
     }
@@ -2356,7 +2353,12 @@ impl MapleLinkApp {
         let otp_text: String = raw_otp
             .chars()
             .enumerate()
-            .flat_map(|(i, c)| (i > 0).then_some('\u{200a}').into_iter().chain(std::iter::once(c)))
+            .flat_map(|(i, c)| {
+                (i > 0)
+                    .then_some('\u{200a}')
+                    .into_iter()
+                    .chain(std::iter::once(c))
+            })
             .collect();
         let otp_inset_shadow = vec![gpui::BoxShadow {
             color: gpui::rgba(0x00000030).into(),
@@ -2413,16 +2415,18 @@ impl MapleLinkApp {
                                     self.config.otp_auto_input,
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let next = !this.config.otp_auto_input;
-                                    this.config.otp_auto_input = next;
-                                    this.set_config_field(
-                                        "otpAutoInput",
-                                        if next { "true" } else { "false" },
-                                        cx,
-                                    );
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        let next = !this.config.otp_auto_input;
+                                        this.config.otp_auto_input = next;
+                                        this.set_config_field(
+                                            "otpAutoInput",
+                                            if next { "true" } else { "false" },
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -2482,17 +2486,14 @@ impl MapleLinkApp {
                                     .child(otp_text),
                             )
                             .child(
-                                div()
-                                    .absolute()
-                                    .right(px(10.0))
-                                    .child(
-                                        icons::icon(if copied { "check" } else { "copy" }, 14.0)
-                                            .text_color(if copied {
-                                                rgb(0x4ade80).into()
-                                            } else {
-                                                p.text_faint
-                                            }),
-                                    ),
+                                div().absolute().right(px(10.0)).child(
+                                    icons::icon(if copied { "check" } else { "copy" }, 14.0)
+                                        .text_color(if copied {
+                                            rgb(0x4ade80).into()
+                                        } else {
+                                            p.text_faint
+                                        }),
+                                ),
                             ),
                     )
                     // Unified gradient split button (`OtpPanel.tsx`: ↻ | ▾)
@@ -2552,23 +2553,21 @@ impl MapleLinkApp {
                                         }
                                         cx.notify();
                                     }))
-                                    .child(icons::icon("chevron-down", 10.0).text_color(p.on_accent)),
+                                    .child(
+                                        icons::icon("chevron-down", 10.0).text_color(p.on_accent),
+                                    ),
                             ),
                     ),
             )
             // Upward OtpMoreMenu (`OtpMoreMenu`, animated & deferred)
             .when(self.otp_menu_open, |d| {
                 d.child(
-                    gpui::deferred(
-                        div()
-                            .absolute()
-                            .bottom(px(62.0))
-                            .right(px(14.0))
-                            .child(crate::ui::anim::popup_enter(
-                                self.render_otp_more_menu(false, p, cx),
-                                ("otp-pop", self.popup_anim_gen),
-                            )),
-                    )
+                    gpui::deferred(div().absolute().bottom(px(62.0)).right(px(14.0)).child(
+                        crate::ui::anim::popup_enter(
+                            self.render_otp_more_menu(false, p, cx),
+                            ("otp-pop", self.popup_anim_gen),
+                        ),
+                    ))
                     .with_priority(10),
                 )
             })
@@ -2592,7 +2591,12 @@ impl MapleLinkApp {
         let otp_text: String = raw_otp
             .chars()
             .enumerate()
-            .flat_map(|(i, c)| (i > 0).then_some('\u{200a}').into_iter().chain(std::iter::once(c)))
+            .flat_map(|(i, c)| {
+                (i > 0)
+                    .then_some('\u{200a}')
+                    .into_iter()
+                    .chain(std::iter::once(c))
+            })
             .collect();
 
         div()
@@ -2649,19 +2653,15 @@ impl MapleLinkApp {
                             })
                             .child(otp_text),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .right(px(8.0))
-                            .child(
-                                icons::icon(if copied { "check" } else { "copy" }, 11.0)
-                                    .text_color(if copied {
-                                        rgb(0x4ade80).into()
-                                    } else {
-                                        p.text_faint
-                                    }),
-                            ),
-                    ),
+                    .child(div().absolute().right(px(8.0)).child(
+                        icons::icon(if copied { "check" } else { "copy" }, 11.0).text_color(
+                            if copied {
+                                rgb(0x4ade80).into()
+                            } else {
+                                p.text_faint
+                            },
+                        ),
+                    )),
             )
             .child(
                 div()
@@ -2689,16 +2689,18 @@ impl MapleLinkApp {
                                     self.config.otp_auto_input,
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let next = !this.config.otp_auto_input;
-                                    this.config.otp_auto_input = next;
-                                    this.set_config_field(
-                                        "otpAutoInput",
-                                        if next { "true" } else { "false" },
-                                        cx,
-                                    );
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        let next = !this.config.otp_auto_input;
+                                        this.config.otp_auto_input = next;
+                                        this.set_config_field(
+                                            "otpAutoInput",
+                                            if next { "true" } else { "false" },
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    },
+                                )),
                             ),
                     )
                     .child(
@@ -2764,16 +2766,12 @@ impl MapleLinkApp {
             )
             .when(self.otp_menu_open, |d| {
                 d.child(
-                    gpui::deferred(
-                        div()
-                            .absolute()
-                            .bottom(px(42.0))
-                            .right(px(12.0))
-                            .child(crate::ui::anim::popup_enter(
-                                self.render_otp_more_menu(true, p, cx),
-                                ("cmp-otp-pop", self.popup_anim_gen),
-                            )),
-                    )
+                    gpui::deferred(div().absolute().bottom(px(42.0)).right(px(12.0)).child(
+                        crate::ui::anim::popup_enter(
+                            self.render_otp_more_menu(true, p, cx),
+                            ("cmp-otp-pop", self.popup_anim_gen),
+                        ),
+                    ))
                     .with_priority(10),
                 )
             })
@@ -2947,7 +2945,9 @@ impl MapleLinkApp {
                         cx.spawn(async move |this, cx| {
                             let rt2 = rt.clone();
                             let res = rt
-                                .spawn(async move { sys_cmd::open_customer_service(sid, rt2).await })
+                                .spawn(
+                                    async move { sys_cmd::open_customer_service(sid, rt2).await },
+                                )
                                 .await;
                             let _ = this.update(cx, |app, cx| {
                                 app.dismiss_toast(tid, cx);
@@ -2963,22 +2963,28 @@ impl MapleLinkApp {
                 })),
             )
             .when(include_logout, |d| {
-                d.child(div().mx(px(10.0)).my(px(4.0)).border_t_1().border_color(p.border))
-                    .child(
-                        widgets::popup_menu_item(
-                            "mm-logout",
-                            "logout",
-                            t(lang, "launcher.logout"),
-                            true,
-                            compact,
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.more_menu_open = false;
-                            this.show_logout_confirm = true;
-                            cx.notify();
-                        })),
+                d.child(
+                    div()
+                        .mx(px(10.0))
+                        .my(px(4.0))
+                        .border_t_1()
+                        .border_color(p.border),
+                )
+                .child(
+                    widgets::popup_menu_item(
+                        "mm-logout",
+                        "logout",
+                        t(lang, "launcher.logout"),
+                        true,
+                        compact,
+                        p,
                     )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.more_menu_open = false;
+                        this.show_logout_confirm = true;
+                        cx.notify();
+                    })),
+                )
             })
     }
 

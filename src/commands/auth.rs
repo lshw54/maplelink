@@ -243,10 +243,7 @@ pub async fn tw_login_submit(
 }
 
 /// Start a QR-code login flow (TW region).
-pub async fn qr_login_start(
-    session_id: String,
-    state: &AppState,
-) -> Result<QrCodeData, ErrorDto> {
+pub async fn qr_login_start(session_id: String, state: &AppState) -> Result<QrCodeData, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
     let region = state.config.read().await.region.clone();
 
@@ -504,9 +501,7 @@ pub async fn get_saved_accounts(
 /// Return all saved accounts across all regions.
 ///
 /// Used by the Account Manager tab in the toolbox.
-pub async fn get_all_saved_accounts(
-    state: &AppState,
-) -> Result<Vec<SavedAccountDto>, ErrorDto> {
+pub async fn get_all_saved_accounts(state: &AppState) -> Result<Vec<SavedAccountDto>, ErrorDto> {
     let accounts = state.saved_accounts.read().await;
     let dtos = accounts
         .iter()

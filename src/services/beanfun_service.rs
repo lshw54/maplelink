@@ -13,7 +13,8 @@ use regex::Regex;
 
 macro_rules! cached_re {
     ($pat:expr) => {{
-        static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new($pat).expect("valid static regex"));
+        static RE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new($pat).expect("valid static regex"));
         &*RE
     }};
 }

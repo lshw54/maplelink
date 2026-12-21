@@ -401,7 +401,10 @@ pub async fn open_gash_popup(session_id: String, rt: Arc<AppRuntime>) -> Result<
     web_popup_service::open_gash_popup(session_id, rt).await
 }
 
-pub async fn open_customer_service(session_id: String, rt: Arc<AppRuntime>) -> Result<(), ErrorDto> {
+pub async fn open_customer_service(
+    session_id: String,
+    rt: Arc<AppRuntime>,
+) -> Result<(), ErrorDto> {
     web_popup_service::open_customer_service(session_id, rt).await
 }
 

@@ -60,18 +60,15 @@ impl MapleLinkApp {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.dismiss_toast(id, cx);
                         }))
-                        .child(
-                            div()
-                                .mt(px(1.5))
-                                .flex_shrink_0()
-                                .child(if matches!(toast.kind, ToastKind::Loading) {
-                                    crate::ui::anim::spinner(("toast-spin", id), 13.0, fg)
-                                } else {
-                                    crate::ui::icons::icon(icon_name, 13.0)
-                                        .text_color(fg)
-                                        .into_any_element()
-                                }),
-                        )
+                        .child(div().mt(px(1.5)).flex_shrink_0().child(
+                            if matches!(toast.kind, ToastKind::Loading) {
+                                crate::ui::anim::spinner(("toast-spin", id), 13.0, fg)
+                            } else {
+                                crate::ui::icons::icon(icon_name, 13.0)
+                                    .text_color(fg)
+                                    .into_any_element()
+                            },
+                        ))
                         .child(
                             div()
                                 .flex_1()
@@ -81,13 +78,9 @@ impl MapleLinkApp {
                                 .child(toast.message.clone()),
                         )
                         .child(
-                            div()
-                                .mt(px(2.0))
-                                .flex_shrink_0()
-                                .child(
-                                    crate::ui::icons::icon("close", 10.0)
-                                        .text_color(p.text_faint),
-                                ),
+                            div().mt(px(2.0)).flex_shrink_0().child(
+                                crate::ui::icons::icon("close", 10.0).text_color(p.text_faint),
+                            ),
                         ),
                     ("toast-anim", id),
                 )
@@ -158,7 +151,10 @@ impl MapleLinkApp {
             out.push(self.render_cleanup_confirm_modal(p, cx).into_any_element());
         }
         if self.toolbox.confirm_reset_webview {
-            out.push(self.render_reset_webview_confirm_modal(p, cx).into_any_element());
+            out.push(
+                self.render_reset_webview_confirm_modal(p, cx)
+                    .into_any_element(),
+            );
         }
 
         out
@@ -186,7 +182,11 @@ impl MapleLinkApp {
     // -----------------------------------------------------------------------
     // 1. Announcement Modal (`AnnouncementModal.tsx` + `AnnouncementBody.tsx`)
     // -----------------------------------------------------------------------
-    fn render_announcement_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_announcement_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
         let forced = self.announcement_forced;
         let locked = forced && self.announcement_countdown > 0;
@@ -270,9 +270,7 @@ impl MapleLinkApp {
                             .py(px(16.0))
                             .border_b_1()
                             .border_color(p.tb_border)
-                            .child(
-                                crate::ui::icons::icon("megaphone", 16.0).text_color(p.accent),
-                            )
+                            .child(crate::ui::icons::icon("megaphone", 16.0).text_color(p.accent))
                             .child(
                                 div()
                                     .flex_1()
@@ -418,7 +416,11 @@ impl MapleLinkApp {
     // -----------------------------------------------------------------------
     // 2. Onboarding Guide Modal
     // -----------------------------------------------------------------------
-    fn render_onboarding_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_onboarding_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
         let total = ONBOARDING_PAGES.len();
         let step = self.onboarding_step.min(total - 1);
@@ -500,14 +502,16 @@ impl MapleLinkApp {
                                         p,
                                         false,
                                     )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if step + 1 < total {
-                                            this.onboarding_step += 1;
-                                            cx.notify();
-                                        } else {
-                                            this.finish_onboarding(cx);
-                                        }
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if step + 1 < total {
+                                                this.onboarding_step += 1;
+                                                cx.notify();
+                                            } else {
+                                                this.finish_onboarding(cx);
+                                            }
+                                        },
+                                    )),
                                 ),
                         ),
                 ),
@@ -523,7 +527,11 @@ impl MapleLinkApp {
     // -----------------------------------------------------------------------
     // 3. Close Confirmation Dialog
     // -----------------------------------------------------------------------
-    fn render_close_dialog(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_close_dialog(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
         modal_backdrop("modal-close").child(
             Self::modal_card(p, 320.0)
@@ -565,15 +573,16 @@ impl MapleLinkApp {
                             ),
                         )
                         .child(
-                            secondary_btn("close-tray", t(lang, "close_dialog.tray"), p)
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            secondary_btn("close-tray", t(lang, "close_dialog.tray"), p).on_click(
+                                cx.listener(|this, _, window, cx| {
                                     if this.close_remember {
                                         this.set_config_field("closeBehavior", "tray", cx);
                                     }
                                     this.close_prompt = false;
                                     this.hide_main_to_tray(window);
                                     cx.notify();
-                                })),
+                                }),
+                            ),
                         )
                         .child(
                             danger_btn("close-quit", t(lang, "close_dialog.quit"), p).on_click(
@@ -593,7 +602,11 @@ impl MapleLinkApp {
     // -----------------------------------------------------------------------
     // 4. Update Dialog (`UpdateDialog.tsx`)
     // -----------------------------------------------------------------------
-    fn render_update_dialog(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_update_dialog(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
         let info = self.update.available.as_ref().unwrap();
         let ver = info.version.clone();
@@ -718,16 +731,13 @@ impl MapleLinkApp {
                                                 ))
                                             }),
                                     )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(p.text_dim)
-                                            .child(if done {
-                                                t(lang, "update.restart_required")
-                                            } else {
-                                                t(lang, "update.new_version_available")
-                                            }),
-                                    ),
+                                    .child(div().text_size(px(11.0)).text_color(p.text_dim).child(
+                                        if done {
+                                            t(lang, "update.restart_required")
+                                        } else {
+                                            t(lang, "update.new_version_available")
+                                        },
+                                    )),
                             ),
                     )
                     // Changelog (hidden during download / done, matching `UpdateDialog.tsx`)
@@ -829,20 +839,17 @@ impl MapleLinkApp {
                                             )
                                         }),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(p.text_faint)
-                                        .child(format!(
-                                            "{}: {}",
-                                            t(lang, "update.method"),
-                                            if self.update.use_proxy {
-                                                t(lang, "update.method_proxy")
-                                            } else {
-                                                t(lang, "update.method_direct")
-                                            }
-                                        )),
-                                ),
+                                .child(div().text_size(px(10.0)).text_color(p.text_faint).child(
+                                    format!(
+                                        "{}: {}",
+                                        t(lang, "update.method"),
+                                        if self.update.use_proxy {
+                                            t(lang, "update.method_proxy")
+                                        } else {
+                                            t(lang, "update.method_direct")
+                                        }
+                                    ),
+                                )),
                         )
                     })
                     // Error banner
@@ -890,11 +897,13 @@ impl MapleLinkApp {
                                     },
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.update.dialog_open = false;
-                                    this.sync_window_size(window);
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.update.dialog_open = false;
+                                        this.sync_window_size(window);
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .when(done, |d| {
                                 d.child(
@@ -916,54 +925,58 @@ impl MapleLinkApp {
                                         p,
                                         disabled,
                                     )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if url.is_empty()
-                                            || matches!(
-                                                this.update.status,
-                                                UpdateStatus::Probing | UpdateStatus::Downloading
-                                            )
-                                        {
-                                            return;
-                                        }
-                                        this.update.status = UpdateStatus::Probing;
-                                        this.update.downloaded = 0;
-                                        this.update.total = 0;
-                                        this.update.speed = 0;
-                                        this.update.error = None;
-                                        cx.notify();
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if url.is_empty()
+                                                || matches!(
+                                                    this.update.status,
+                                                    UpdateStatus::Probing
+                                                        | UpdateStatus::Downloading
+                                                )
+                                            {
+                                                return;
+                                            }
+                                            this.update.status = UpdateStatus::Probing;
+                                            this.update.downloaded = 0;
+                                            this.update.total = 0;
+                                            this.update.speed = 0;
+                                            this.update.error = None;
+                                            cx.notify();
 
-                                        let rt = this.rt.clone();
-                                        let u = url.clone();
-                                        let proxy = this.update.use_proxy;
-                                        cx.spawn(async move |this, cx| {
-                                            let rt2 = rt.clone();
-                                            let res = rt
-                                                .spawn(async move {
-                                                    upd_cmd::apply_update(rt2, u, Some(proxy)).await
-                                                })
-                                                .await;
-                                            let _ = this.update(cx, |app, cx| match res {
-                                                Ok(Ok(_)) => {
-                                                    app.update.status = UpdateStatus::Done;
-                                                    cx.notify();
-                                                }
-                                                Ok(Err(e)) => {
-                                                    app.update.status = UpdateStatus::Error;
-                                                    app.update.error = Some(app.err_msg(&e));
-                                                    cx.notify();
-                                                }
-                                                Err(_) => {
-                                                    app.update.status = UpdateStatus::Error;
-                                                    app.update.error = Some(t(
-                                                        &app.config.language,
-                                                        "errors.UPD_DOWNLOAD_FAILED",
-                                                    ));
-                                                    cx.notify();
-                                                }
-                                            });
-                                        })
-                                        .detach();
-                                    })),
+                                            let rt = this.rt.clone();
+                                            let u = url.clone();
+                                            let proxy = this.update.use_proxy;
+                                            cx.spawn(async move |this, cx| {
+                                                let rt2 = rt.clone();
+                                                let res = rt
+                                                    .spawn(async move {
+                                                        upd_cmd::apply_update(rt2, u, Some(proxy))
+                                                            .await
+                                                    })
+                                                    .await;
+                                                let _ = this.update(cx, |app, cx| match res {
+                                                    Ok(Ok(_)) => {
+                                                        app.update.status = UpdateStatus::Done;
+                                                        cx.notify();
+                                                    }
+                                                    Ok(Err(e)) => {
+                                                        app.update.status = UpdateStatus::Error;
+                                                        app.update.error = Some(app.err_msg(&e));
+                                                        cx.notify();
+                                                    }
+                                                    Err(_) => {
+                                                        app.update.status = UpdateStatus::Error;
+                                                        app.update.error = Some(t(
+                                                            &app.config.language,
+                                                            "errors.UPD_DOWNLOAD_FAILED",
+                                                        ));
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            })
+                                            .detach();
+                                        },
+                                    )),
                                 )
                             }),
                     ),
@@ -1020,11 +1033,7 @@ impl MapleLinkApp {
                             secondary_btn("rn-later", t(lang, "common.cancel"), p).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     if this.rename_dont_ask {
-                                        this.set_config_field(
-                                            "beanfunRenameDismissed",
-                                            "true",
-                                            cx,
-                                        );
+                                        this.set_config_field("beanfunRenameDismissed", "true", cx);
                                     }
                                     this.rename_check = None;
                                     cx.notify();
@@ -1132,50 +1141,41 @@ impl MapleLinkApp {
                         .text_color(p.accent)
                         .child(t(lang, "login.classic_pick_account_title")),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .children(accounts.into_iter().enumerate().map(|(idx, acc)| {
-                            let val = acc.value.clone();
-                            div()
-                                .id(SharedString::from(format!("cl-acc-{idx}")))
-                                .p(px(8.0))
-                                .rounded(px(8.0))
-                                .bg(p.bg)
-                                .border_1()
-                                .border_color(p.border)
-                                .cursor_pointer()
-                                .hover(|s| s.border_color(p.accent).bg(p.accent_soft))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.classic_accounts = None;
-                                    this.classic_status = ClassicStatus::Launching;
-                                    cx.notify();
-                                    let _ = auth_cmd::classic_pick_account(val.clone());
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .child(acc.label),
-                                )
-                        })),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .child(
-                            secondary_btn("cl-acc-cancel", t(lang, "common.cancel"), p).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.classic_accounts = None;
-                                    this.classic_status = ClassicStatus::Idle;
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                ),
+                .child(div().flex().flex_col().gap(px(6.0)).children(
+                    accounts.into_iter().enumerate().map(|(idx, acc)| {
+                        let val = acc.value.clone();
+                        div()
+                            .id(SharedString::from(format!("cl-acc-{idx}")))
+                            .p(px(8.0))
+                            .rounded(px(8.0))
+                            .bg(p.bg)
+                            .border_1()
+                            .border_color(p.border)
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(p.accent).bg(p.accent_soft))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.classic_accounts = None;
+                                this.classic_status = ClassicStatus::Launching;
+                                cx.notify();
+                                let _ = auth_cmd::classic_pick_account(val.clone());
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(acc.label),
+                            )
+                    }),
+                ))
+                .child(div().flex().justify_end().child(
+                    secondary_btn("cl-acc-cancel", t(lang, "common.cancel"), p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.classic_accounts = None;
+                            this.classic_status = ClassicStatus::Idle;
+                            cx.notify();
+                        }),
+                    ),
+                )),
         )
     }
 
@@ -1283,7 +1283,9 @@ impl MapleLinkApp {
     ) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
         let check = self.classic_check.as_ref();
-        let ngm_ok = check.map(|c| c.ngm_registered && c.ngm_exe_exists).unwrap_or(false);
+        let ngm_ok = check
+            .map(|c| c.ngm_registered && c.ngm_exe_exists)
+            .unwrap_or(false);
         let exe_ok = check.and_then(|c| c.game_exe.as_ref()).is_some();
 
         modal_backdrop("modal-classic-check").child(
@@ -1326,11 +1328,10 @@ impl MapleLinkApp {
                             )
                         })
                         .child(
-                            secondary_btn("cl-recheck", t(lang, "login.classic_check"), p).on_click(
-                                cx.listener(|this, _, _, cx| {
+                            secondary_btn("cl-recheck", t(lang, "login.classic_check"), p)
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.run_classic_self_check(cx);
-                                }),
-                            ),
+                                })),
                         )
                         .child(
                             primary_btn("cl-chk-close", t(lang, "common.close"), p, false)
@@ -1382,8 +1383,8 @@ impl MapleLinkApp {
                             ),
                         )
                         .child(
-                            danger_btn("rl-confirm", t(lang, "launcher.relaunch_confirm"), p).on_click(
-                                cx.listener(|this, _, _, cx| {
+                            danger_btn("rl-confirm", t(lang, "launcher.relaunch_confirm"), p)
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_relaunch_confirm = false;
                                     let target = this.pending_launch_id.take();
                                     let rt = this.rt.clone();
@@ -1391,7 +1392,9 @@ impl MapleLinkApp {
                                     cx.spawn(async move |this, cx| {
                                         let state = rt.state.clone();
                                         let _ = rt
-                                            .spawn(async move { launch_cmd::kill_game(&state).await })
+                                            .spawn(
+                                                async move { launch_cmd::kill_game(&state).await },
+                                            )
                                             .await;
                                         let _ = this.update(cx, |app, cx| {
                                             if let Some(acc_id) = target {
@@ -1402,8 +1405,7 @@ impl MapleLinkApp {
                                         });
                                     })
                                     .detach();
-                                }),
-                            ),
+                                })),
                         ),
                 ),
         )
@@ -1493,13 +1495,12 @@ impl MapleLinkApp {
                             ),
                         )
                         .child(
-                            danger_btn("cafe-yes", t(lang, "login.cafe_confirm_enable"), p).on_click(
-                                cx.listener(|this, _, _, cx| {
+                            danger_btn("cafe-yes", t(lang, "login.cafe_confirm_enable"), p)
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_cafe_confirm = false;
                                     this.set_config_field("cafeMode", "true", cx);
                                     cx.notify();
-                                }),
-                            ),
+                                })),
                         ),
                 ),
         )
@@ -1611,7 +1612,8 @@ impl MapleLinkApp {
                                     let Some(sid) = this.active_session_id.clone() else {
                                         return;
                                     };
-                                    let name = this.add_account_input.read(cx).text().trim().to_string();
+                                    let name =
+                                        this.add_account_input.read(cx).text().trim().to_string();
                                     if name.is_empty() {
                                         return;
                                     }
@@ -1727,18 +1729,13 @@ impl MapleLinkApp {
                                             .spawn(async move {
                                                 if sync {
                                                     acct_cmd::change_account_display_name(
-                                                        sid,
-                                                        acc.id,
-                                                        new_name,
-                                                        &state,
+                                                        sid, acc.id, new_name, &state,
                                                     )
                                                     .await
                                                     .map(|_| ())
                                                 } else {
                                                     acct_cmd::set_display_override(
-                                                        acc.id,
-                                                        new_name,
-                                                        &state,
+                                                        acc.id, new_name, &state,
                                                     )
                                                     .await
                                                 }
@@ -2124,7 +2121,11 @@ impl MapleLinkApp {
     // -----------------------------------------------------------------------
     // 10. Export / Import Data Modals
     // -----------------------------------------------------------------------
-    fn render_export_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_export_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
         modal_backdrop("modal-export").child(
             Self::modal_card(p, 350.0)
@@ -2164,8 +2165,8 @@ impl MapleLinkApp {
                             ),
                         )
                         .child(
-                            primary_btn("exp-go", t(lang, "data.export_btn"), p, false)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            primary_btn("exp-go", t(lang, "data.export_btn"), p, false).on_click(
+                                cx.listener(|this, _, _, cx| {
                                     let pass = if this.transfer.export_encrypt {
                                         let v = this.export_pass_input.read(cx).text().to_string();
                                         if v.len() < 4 {
@@ -2193,7 +2194,8 @@ impl MapleLinkApp {
                                             .await;
                                         let _ = this.update(cx, |app, cx| match res {
                                             Ok(Ok(true)) => {
-                                                let msg = t(&app.config.language, "data.export_done");
+                                                let msg =
+                                                    t(&app.config.language, "data.export_done");
                                                 app.push_toast(msg, ToastKind::Success, cx);
                                             }
                                             Ok(Err(e)) => {
@@ -2204,13 +2206,18 @@ impl MapleLinkApp {
                                         });
                                     })
                                     .detach();
-                                })),
+                                }),
+                            ),
                         ),
                 ),
         )
     }
 
-    fn render_import_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_import_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
         let path = self.transfer.import_path.clone().unwrap_or_default();
 
@@ -2229,31 +2236,28 @@ impl MapleLinkApp {
                         .text_color(p.text_dim)
                         .child(path.clone()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(6.0))
-                        .children(["recycle", "delete", "keep"].into_iter().map(|opt| {
-                            let active = self.transfer.import_disposal == opt;
-                            let opt_s = opt.to_string();
-                            div()
-                                .id(SharedString::from(format!("imp-disp-{opt}")))
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(6.0))
-                                .cursor_pointer()
-                                .bg(if active { p.accent_soft } else { p.bg })
-                                .border_1()
-                                .border_color(if active { p.accent } else { p.border })
-                                .text_size(px(11.0))
-                                .text_color(if active { p.accent } else { p.text_dim })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.transfer.import_disposal = opt_s.clone();
-                                    cx.notify();
-                                }))
-                                .child(opt)
-                        })),
-                )
+                .child(div().flex().gap(px(6.0)).children(
+                    ["recycle", "delete", "keep"].into_iter().map(|opt| {
+                        let active = self.transfer.import_disposal == opt;
+                        let opt_s = opt.to_string();
+                        div()
+                            .id(SharedString::from(format!("imp-disp-{opt}")))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .bg(if active { p.accent_soft } else { p.bg })
+                            .border_1()
+                            .border_color(if active { p.accent } else { p.border })
+                            .text_size(px(11.0))
+                            .text_color(if active { p.accent } else { p.text_dim })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.transfer.import_disposal = opt_s.clone();
+                                cx.notify();
+                            }))
+                            .child(opt)
+                    }),
+                ))
                 .when(self.transfer.import_needs_passphrase, |d| {
                     d.child(self.import_pass_input.clone())
                 })
@@ -2276,8 +2280,8 @@ impl MapleLinkApp {
                             ),
                         )
                         .child(
-                            primary_btn("imp-go", t(lang, "data.import_btn"), p, false)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            primary_btn("imp-go", t(lang, "data.import_btn"), p, false).on_click(
+                                cx.listener(move |this, _, _, cx| {
                                     let pth = path.clone();
                                     let disp = this.transfer.import_disposal.clone();
                                     let pass = if this.transfer.import_needs_passphrase {
@@ -2318,14 +2322,17 @@ impl MapleLinkApp {
                                                 cx.notify();
                                             }
                                             Err(_) => {
-                                                app.transfer.import_error =
-                                                    Some(t(&app.config.language, "data.import_failed"));
+                                                app.transfer.import_error = Some(t(
+                                                    &app.config.language,
+                                                    "data.import_failed",
+                                                ));
                                                 cx.notify();
                                             }
                                         });
                                     })
                                     .detach();
-                                })),
+                                }),
+                            ),
                         ),
                 ),
         )
@@ -2334,7 +2341,11 @@ impl MapleLinkApp {
     // -----------------------------------------------------------------------
     // 18. Cleanup Game Cache Confirm Modal (ToolsTab.tsx)
     // -----------------------------------------------------------------------
-    fn render_cleanup_confirm_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_cleanup_confirm_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
         modal_backdrop("modal-cleanup-confirm").child(
             Self::modal_card(p, 380.0)
@@ -2386,14 +2397,22 @@ impl MapleLinkApp {
                                                     let msg = if res == "nothing to clean" {
                                                         t(l, "toolbox.tools.cleanup_nothing")
                                                     } else {
-                                                        format!("✅ {}", t(l, "toolbox.tools.cleanup_done"))
+                                                        format!(
+                                                            "✅ {}",
+                                                            t(l, "toolbox.tools.cleanup_done")
+                                                        )
                                                     };
-                                                    app.toolbox.cache_cleanup_msg = Some(msg.clone());
+                                                    app.toolbox.cache_cleanup_msg =
+                                                        Some(msg.clone());
                                                     app.push_toast(msg, ToastKind::Success, cx);
                                                 }
                                                 Ok(Err(_)) | Err(_) => {
-                                                    let msg = format!("❌ {}", t(l, "toolbox.tools.cleanup_error"));
-                                                    app.toolbox.cache_cleanup_msg = Some(msg.clone());
+                                                    let msg = format!(
+                                                        "❌ {}",
+                                                        t(l, "toolbox.tools.cleanup_error")
+                                                    );
+                                                    app.toolbox.cache_cleanup_msg =
+                                                        Some(msg.clone());
                                                     app.push_toast(msg, ToastKind::Error, cx);
                                                 }
                                             }
@@ -2411,7 +2430,11 @@ impl MapleLinkApp {
     // -----------------------------------------------------------------------
     // 19. Reset WebView2 Confirm Modal (ToolsTab.tsx)
     // -----------------------------------------------------------------------
-    fn render_reset_webview_confirm_modal(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_reset_webview_confirm_modal(
+        &self,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let lang = &self.config.language;
         modal_backdrop("modal-reset-wv-confirm").child(
             Self::modal_card(p, 390.0)

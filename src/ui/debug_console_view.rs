@@ -18,10 +18,10 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use gpui::{
-    div, fill, point, prelude::*, px, rgb, rgba, size, Bounds, ClipboardItem, Context,
-    CursorStyle, ElementId, Entity, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollEvent,
-    ScrollHandle, ShapedLine, SharedString, Style, TextAlign, TextRun, Window, WindowControlArea,
+    div, fill, point, prelude::*, px, rgb, rgba, size, Bounds, ClipboardItem, Context, CursorStyle,
+    ElementId, Entity, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, Hsla, KeyDownEvent,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollEvent, ScrollHandle,
+    ShapedLine, SharedString, Style, TextAlign, TextRun, Window, WindowControlArea,
 };
 use regex::Regex;
 
@@ -221,32 +221,41 @@ impl FormattedLine {
         bold_font.weight = gpui::FontWeight::BOLD;
 
         let mut cursor = 0usize;
-        let push_span =
-            |runs: &mut Vec<TextRun>, cursor: &mut usize, range: &Range<usize>, color: Hsla, f: &gpui::Font| {
-                if range.start > *cursor {
-                    runs.push(TextRun {
-                        len: range.start - *cursor,
-                        font: font.clone(),
-                        color: rgb(FG_DIM).into(),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    });
-                }
-                if range.end > range.start {
-                    runs.push(TextRun {
-                        len: range.end - range.start,
-                        font: f.clone(),
-                        color,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    });
-                    *cursor = range.end;
-                }
-            };
+        let push_span = |runs: &mut Vec<TextRun>,
+                         cursor: &mut usize,
+                         range: &Range<usize>,
+                         color: Hsla,
+                         f: &gpui::Font| {
+            if range.start > *cursor {
+                runs.push(TextRun {
+                    len: range.start - *cursor,
+                    font: font.clone(),
+                    color: rgb(FG_DIM).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                });
+            }
+            if range.end > range.start {
+                runs.push(TextRun {
+                    len: range.end - range.start,
+                    font: f.clone(),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                });
+                *cursor = range.end;
+            }
+        };
 
-        push_span(&mut runs, &mut cursor, &self.ts_range, rgb(FG_TS).into(), font);
+        push_span(
+            &mut runs,
+            &mut cursor,
+            &self.ts_range,
+            rgb(FG_TS).into(),
+            font,
+        );
         let lvl_col: Hsla = rgb(level_color_hex(&self.level)).into();
         push_span(&mut runs, &mut cursor, &self.lvl_range, lvl_col, &bold_font);
         if self.target_range.end > self.target_range.start {
@@ -704,8 +713,8 @@ impl DebugConsoleView {
         let e_line = end.line.min(max_line);
 
         let mut parts = Vec::with_capacity(e_line - s_line + 1);
-        for idx in s_line..=e_line {
-            let line = &lines[idx].text;
+        for (idx, entry) in lines.iter().enumerate().take(e_line + 1).skip(s_line) {
+            let line = &entry.text;
             let from = if idx == s_line {
                 clamp_char_boundary(line, start.byte)
             } else {
@@ -1031,11 +1040,7 @@ impl Render for DebugConsoleView {
                                     .w(px(7.0))
                                     .h(px(7.0))
                                     .rounded_full()
-                                    .bg(rgb(if self.auto_scroll {
-                                        COL_INFO
-                                    } else {
-                                        COL_WARN
-                                    })),
+                                    .bg(rgb(if self.auto_scroll { COL_INFO } else { COL_WARN })),
                             )
                             .child(
                                 div()
@@ -1242,14 +1247,12 @@ impl Render for DebugConsoleView {
                                 }
                                 cx.notify();
                             }))
-                            .child(icons::icon("chevron-down", 10.0).text_color(rgb(
-                                if self.auto_scroll { COL_INFO } else { FG_DIM },
-                            )))
-                            .child(if self.auto_scroll {
-                                "Follow"
-                            } else {
-                                "Paused"
-                            }),
+                            .child(
+                                icons::icon("chevron-down", 10.0).text_color(rgb(
+                                    if self.auto_scroll { COL_INFO } else { FG_DIM },
+                                )),
+                            )
+                            .child(if self.auto_scroll { "Follow" } else { "Paused" }),
                     )
                     // Mask toggle
                     .child(
@@ -1274,11 +1277,7 @@ impl Render for DebugConsoleView {
                             })
                             .text_size(px(10.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(if self.mask_enabled {
-                                COL_DEBUG
-                            } else {
-                                FG_DIM
-                            }))
+                            .text_color(rgb(if self.mask_enabled { COL_DEBUG } else { FG_DIM }))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgba(0xffffff14)))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1286,11 +1285,9 @@ impl Render for DebugConsoleView {
                                 this.clear_selection();
                                 cx.notify();
                             }))
-                            .child(icons::icon("lock", 11.0).text_color(rgb(if self.mask_enabled {
-                                COL_DEBUG
-                            } else {
-                                FG_DIM
-                            })))
+                            .child(icons::icon("lock", 11.0).text_color(rgb(
+                                if self.mask_enabled { COL_DEBUG } else { FG_DIM },
+                            )))
                             .child(if self.mask_enabled { "Mask" } else { "Raw" }),
                     )
                     // Copy button (copies selection if any, else all filtered)
@@ -1578,9 +1575,7 @@ impl Render for DebugConsoleView {
                                 d.child(
                                     div()
                                         .text_color(rgb(COL_DEBUG))
-                                        .child(format!(
-                                            "Sel: {lines} ln, {chars} ch (Ctrl+C)"
-                                        )),
+                                        .child(format!("Sel: {lines} ln, {chars} ch (Ctrl+C)")),
                                 )
                             })
                             .child(format!("{filtered_count} / {total_count} lines")),

@@ -213,9 +213,21 @@ pub async fn open_gamepass_login_window(rt: Arc<AppRuntime>) -> Result<String, E
     let rt_msg = rt.clone();
     let on_msg: native_webview::MessageHandler = Arc::new(move |cmd, args| {
         if cmd == "gamepass_webview_done" {
-            let sid = args.get("sessionId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let wt = args.get("webToken").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let html = args.get("accountHtml").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let sid = args
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let wt = args
+                .get("webToken")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let html = args
+                .get("accountHtml")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let rt_c = rt_msg.clone();
             rt_msg.spawn(async move {
                 let _ = try_finalize_gamepass(&rt_c, &sid, &html, &wt).await;
@@ -502,7 +514,8 @@ async fn trigger_helper(
     })?;
 
     let host = gamepass_extensions::ExtensionHost::new(profile.clone(), browser_args, owner_label);
-    let _ = crate::services::cookie_native::register_native_popup_handler(label, Some(host.opener()));
+    let _ =
+        crate::services::cookie_native::register_native_popup_handler(label, Some(host.opener()));
     gamepass_extensions::ensure_loaded(
         label,
         &profile,

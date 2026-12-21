@@ -508,7 +508,9 @@ fn spawn_game_capture(game_path: &str, raw_args: &[String]) -> Option<u32> {
     if !lr_service::is_system_locale_chinese_traditional() {
         let hook_dll = prepare_lr_for_web_launch()?;
         let args_joined = join_windows_args(raw_args);
-        let cwd_str = cwd.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let cwd_str = cwd
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
         return match lr_service::spawn_with_locale_hook(
             game_path,
             args_joined.as_deref(),

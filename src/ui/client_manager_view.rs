@@ -353,92 +353,86 @@ impl ClientManagerView {
         };
 
         let mut rx = rt.subscribe();
-        cx.spawn(async move |this, cx| {
-            loop {
-                match rx.recv().await {
-                    Ok(AppEvent::ClientScanProgress(p))
-                    | Ok(AppEvent::ClientDownloadProgress(p)) => {
-                        if this
-                            .update(cx, |v, cx| {
-                                v.record_progress_sample(&p);
-                                v.progress = Some(p);
-                                cx.notify();
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
+        cx.spawn(async move |this, cx| loop {
+            match rx.recv().await {
+                Ok(AppEvent::ClientScanProgress(p)) | Ok(AppEvent::ClientDownloadProgress(p)) => {
+                    if this
+                        .update(cx, |v, cx| {
+                            v.record_progress_sample(&p);
+                            v.progress = Some(p);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
                     }
-                    Ok(AppEvent::ClientDownloadFile(fe)) => {
-                        if this
-                            .update(cx, |v, cx| {
-                                match fe.state {
-                                    crate::services::client_manager::FileState::Downloading => {
-                                        v.live_file_states.insert(fe.path, "downloading".into());
-                                    }
-                                    crate::services::client_manager::FileState::Done => {
-                                        v.live_file_states.insert(fe.path.clone(), "done".into());
-                                        v.apply_file_repaired(&fe.path);
-                                    }
-                                    crate::services::client_manager::FileState::Failed => {
-                                        let err = fe.error.unwrap_or_default();
-                                        v.live_file_states
-                                            .insert(fe.path.clone(), format!("failed:{err}"));
-                                        v.failed_paths.insert(fe.path);
-                                    }
+                }
+                Ok(AppEvent::ClientDownloadFile(fe)) => {
+                    if this
+                        .update(cx, |v, cx| {
+                            match fe.state {
+                                crate::services::client_manager::FileState::Downloading => {
+                                    v.live_file_states.insert(fe.path, "downloading".into());
                                 }
-                                cx.notify();
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
+                                crate::services::client_manager::FileState::Done => {
+                                    v.live_file_states.insert(fe.path.clone(), "done".into());
+                                    v.apply_file_repaired(&fe.path);
+                                }
+                                crate::services::client_manager::FileState::Failed => {
+                                    let err = fe.error.unwrap_or_default();
+                                    v.live_file_states
+                                        .insert(fe.path.clone(), format!("failed:{err}"));
+                                    v.failed_paths.insert(fe.path);
+                                }
+                            }
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
                     }
-                    Ok(AppEvent::ClientManifestAttempt(att)) => {
+                }
+                Ok(AppEvent::ClientManifestAttempt(att)) => {
+                    let _ = this.update(cx, |v, cx| {
+                        let src_key = match att.source {
+                            ManifestSource::Beanfun => "client.manifest_source_beanfun",
+                            ManifestSource::Catalog => "client.manifest_source_catalog",
+                        };
+                        let src_name = t(&v.config.language, src_key);
+                        v.manifest_attempt = Some(tf(
+                            &v.config.language,
+                            "client.loading_manifest_via",
+                            &[
+                                ("source", &src_name),
+                                ("attempt", &att.attempt.to_string()),
+                                ("attempts", &att.attempts.to_string()),
+                            ],
+                        ));
+                        cx.notify();
+                    });
+                }
+                Ok(AppEvent::ConfigChanged(_)) => {
+                    let rt_c = this.read_with(cx, |v, _| v.rt.clone()).ok();
+                    if let Some(rt_c) = rt_c {
+                        let cfg = rt_c
+                            .tokio
+                            .block_on(async { rt_c.state.config.read().await.clone() });
                         let _ = this.update(cx, |v, cx| {
-                            let src_key = match att.source {
-                                ManifestSource::Beanfun => "client.manifest_source_beanfun",
-                                ManifestSource::Catalog => "client.manifest_source_catalog",
-                            };
-                            let src_name = t(&v.config.language, src_key);
-                            v.manifest_attempt = Some(tf(
-                                &v.config.language,
-                                "client.loading_manifest_via",
-                                &[
-                                    ("source", &src_name),
-                                    ("attempt", &att.attempt.to_string()),
-                                    ("attempts", &att.attempts.to_string()),
-                                ],
-                            ));
+                            let pal =
+                                Palette::resolve(&cfg.theme, &cfg.accent_color, &cfg.font_size);
+                            v.search_input.update(cx, |inp, cx| {
+                                inp.apply_palette(&pal);
+                                cx.notify();
+                            });
+                            v.vpn_enabled = cfg.webview_via_proxy;
+                            v.config = cfg;
                             cx.notify();
                         });
                     }
-                    Ok(AppEvent::ConfigChanged(_)) => {
-                        let rt_c = this.read_with(cx, |v, _| v.rt.clone()).ok();
-                        if let Some(rt_c) = rt_c {
-                            let cfg = rt_c.tokio.block_on(async {
-                                rt_c.state.config.read().await.clone()
-                            });
-                            let _ = this.update(cx, |v, cx| {
-                                let pal = Palette::resolve(
-                                    &cfg.theme,
-                                    &cfg.accent_color,
-                                    &cfg.font_size,
-                                );
-                                v.search_input.update(cx, |inp, cx| {
-                                    inp.apply_palette(&pal);
-                                    cx.notify();
-                                });
-                                v.vpn_enabled = cfg.webview_via_proxy;
-                                v.config = cfg;
-                                cx.notify();
-                            });
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => break,
-                    _ => {}
                 }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+                _ => {}
             }
         })
         .detach();
@@ -503,7 +497,7 @@ impl ClientManagerView {
                     ok_files: 272,
                     files,
                     issue_count: 2,
-                    bytes_to_fetch: 81_507_741_696, // 75.91 GB
+                    bytes_to_fetch: 81_507_741_696,   // 75.91 GB
                     patch_bytes: Some(8_787_780_020), // 8.18 GB
                     extra_files: vec![],
                     cancelled: false,
@@ -654,7 +648,11 @@ impl ClientManagerView {
         cx.spawn(async move |this, cx| {
             let rt2 = rt.clone();
             let ns = rt
-                .spawn(async move { client_cmd::client_network_status(&rt2.client_jobs).await.ok() })
+                .spawn(async move {
+                    client_cmd::client_network_status(&rt2.client_jobs)
+                        .await
+                        .ok()
+                })
                 .await
                 .ok()
                 .flatten();
@@ -769,7 +767,9 @@ impl ClientManagerView {
                     } else {
                         None
                     };
-                    let ns = client_cmd::client_network_status(&rt2.client_jobs).await.ok();
+                    let ns = client_cmd::client_network_status(&rt2.client_jobs)
+                        .await
+                        .ok();
                     (lv, ns)
                 })
                 .await
@@ -1116,10 +1116,8 @@ impl ClientManagerView {
                         }
                         if let Some(report) = v.scan_report.as_mut() {
                             for path in &requested_paths {
-                                let done_live = v
-                                    .live_file_states
-                                    .get(path)
-                                    .is_some_and(|s| s == "done");
+                                let done_live =
+                                    v.live_file_states.get(path).is_some_and(|s| s == "done");
                                 let succeeded =
                                     (!rep.cancelled && !failed_set.contains(path)) || done_live;
                                 if succeeded {
@@ -1251,36 +1249,36 @@ impl Render for ClientManagerView {
             Some(_) => (t(lang, "client.update_available"), p.warning),
             None => (t(lang, "client.local_none"), p.text_faint),
         };
-        let local_sub = if let Some(lv) = self.local_version.as_ref().filter(|l| !l.matches_official)
-        {
-            let cands = if lv.candidates.is_empty() {
-                lv.marker.to_string()
-            } else {
-                let shown: Vec<String> = lv
-                    .candidates
-                    .iter()
-                    .take(3)
-                    .map(|v| format!("V{v}"))
-                    .collect();
-                if lv.candidates.len() > 3 {
-                    format!("{} ...", shown.join(" / "))
+        let local_sub =
+            if let Some(lv) = self.local_version.as_ref().filter(|l| !l.matches_official) {
+                let cands = if lv.candidates.is_empty() {
+                    lv.marker.to_string()
                 } else {
-                    shown.join(" / ")
-                }
+                    let shown: Vec<String> = lv
+                        .candidates
+                        .iter()
+                        .take(3)
+                        .map(|v| format!("V{v}"))
+                        .collect();
+                    if lv.candidates.len() > 3 {
+                        format!("{} ...", shown.join(" / "))
+                    } else {
+                        shown.join(" / ")
+                    }
+                };
+                tf(lang, "client.local_candidates", &[("candidates", &cands)])
+            } else if let Some(r) = &self.scan_report {
+                tf(
+                    lang,
+                    "client.local_files_ok",
+                    &[
+                        ("ok", &r.ok_files.to_string()),
+                        ("total", &r.total_files.to_string()),
+                    ],
+                )
+            } else {
+                t(lang, "client.local_not_checked")
             };
-            tf(lang, "client.local_candidates", &[("candidates", &cands)])
-        } else if let Some(r) = &self.scan_report {
-            tf(
-                lang,
-                "client.local_files_ok",
-                &[
-                    ("ok", &r.ok_files.to_string()),
-                    ("total", &r.total_files.to_string()),
-                ],
-            )
-        } else {
-            t(lang, "client.local_not_checked")
-        };
 
         let disk_caption = if self.dir.len() >= 2
             && self.dir.as_bytes()[0].is_ascii_alphabetic()
@@ -1377,12 +1375,15 @@ impl Render for ClientManagerView {
             .font_family(crate::ui::theme::ui_font_family(lang))
             .bg(p.bg)
             .text_color(p.text)
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
-                if this.manifest_menu_open {
-                    this.manifest_menu_open = false;
-                    cx.notify();
-                }
-            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.manifest_menu_open {
+                        this.manifest_menu_open = false;
+                        cx.notify();
+                    }
+                }),
+            )
             // Custom draggable titlebar
             .child(
                 div()
@@ -1622,31 +1623,34 @@ impl Render for ClientManagerView {
                                             self.vpn_enabled,
                                             &p,
                                         )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.busy || this.manifest_loading {
-                                                return;
-                                            }
-                                            let next = !this.vpn_enabled;
-                                            this.vpn_enabled = next;
-                                            this.config.webview_via_proxy = next;
-                                            let _ = client_cmd::pref_set(
-                                                "client.gaming_vpn",
-                                                if next { "1" } else { "0" },
-                                                &this.rt,
-                                            );
-                                            let rt = this.rt.clone();
-                                            let rt2 = rt.clone();
-                                            rt.spawn(async move {
-                                                let _ = crate::commands::config::set_config(
-                                                    "webviewViaProxy".to_string(),
-                                                    if next { "true" } else { "false" }.to_string(),
-                                                    &rt2,
-                                                )
-                                                .await;
-                                            });
-                                            this.reload_manifest(cx);
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                if this.busy || this.manifest_loading {
+                                                    return;
+                                                }
+                                                let next = !this.vpn_enabled;
+                                                this.vpn_enabled = next;
+                                                this.config.webview_via_proxy = next;
+                                                let _ = client_cmd::pref_set(
+                                                    "client.gaming_vpn",
+                                                    if next { "1" } else { "0" },
+                                                    &this.rt,
+                                                );
+                                                let rt = this.rt.clone();
+                                                let rt2 = rt.clone();
+                                                rt.spawn(async move {
+                                                    let _ = crate::commands::config::set_config(
+                                                        "webviewViaProxy".to_string(),
+                                                        if next { "true" } else { "false" }
+                                                            .to_string(),
+                                                        &rt2,
+                                                    )
+                                                    .await;
+                                                });
+                                                this.reload_manifest(cx);
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         widgets::checkbox(
@@ -1655,12 +1659,15 @@ impl Render for ClientManagerView {
                                             self.confirm_reset_net,
                                             &p,
                                         )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if !this.busy && !this.manifest_loading {
-                                                this.confirm_reset_net = !this.confirm_reset_net;
-                                                cx.notify();
-                                            }
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                if !this.busy && !this.manifest_loading {
+                                                    this.confirm_reset_net =
+                                                        !this.confirm_reset_net;
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ),
                                     ),
                             ),
                     )
@@ -1680,12 +1687,11 @@ impl Render for ClientManagerView {
                                 .border_color(gpui::rgba(0xeab30855))
                                 .text_size(px(11.0))
                                 .text_color(p.warning)
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(tf(lang, "client.offline_manifest", &[("at", &ts)])),
-                                )
+                                .child(div().flex_1().min_w_0().child(tf(
+                                    lang,
+                                    "client.offline_manifest",
+                                    &[("at", &ts)],
+                                )))
                                 .child(
                                     widgets::row_button(
                                         "cm-offline-refresh",
@@ -1694,9 +1700,11 @@ impl Render for ClientManagerView {
                                         self.manifest_loading || self.busy,
                                         &p,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.reload_manifest(cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.reload_manifest(cx);
+                                        },
+                                    )),
                                 ),
                         )
                     })
@@ -1725,12 +1733,14 @@ impl Render for ClientManagerView {
                                         false,
                                         &p,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.manifest_loading = true;
-                                        this.manifest_error = None;
-                                        this.bootstrap(cx);
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.manifest_loading = true;
+                                            this.manifest_error = None;
+                                            this.bootstrap(cx);
+                                            cx.notify();
+                                        },
+                                    )),
                                 ),
                         )
                     })
@@ -1792,10 +1802,12 @@ impl Render for ClientManagerView {
                                             t(lang, "client.cancel"),
                                             &p,
                                         )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.confirm_reset_net = false;
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.confirm_reset_net = false;
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         widgets::danger_btn(
@@ -1803,32 +1815,34 @@ impl Render for ClientManagerView {
                                             t(lang, "client.reset_yes"),
                                             &p,
                                         )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.confirm_reset_net = false;
-                                            let rt = this.rt.clone();
-                                            cx.spawn(async move |this, cx| {
-                                                let rt2 = rt.clone();
-                                                let r = rt
-                                                    .spawn(async move {
-                                                        client_cmd::client_reset_network(
-                                                            &rt2.client_jobs,
-                                                        )
-                                                        .await
-                                                    })
-                                                    .await;
-                                                let _ = this.update(cx, |v, cx| {
-                                                    let l = &v.config.language;
-                                                    v.banner_msg = Some(match r {
-                                                        Ok(Ok(())) => t(l, "client.reset_ok"),
-                                                        Ok(Err(e)) => e.to_string(),
-                                                        Err(e) => e.to_string(),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.confirm_reset_net = false;
+                                                let rt = this.rt.clone();
+                                                cx.spawn(async move |this, cx| {
+                                                    let rt2 = rt.clone();
+                                                    let r = rt
+                                                        .spawn(async move {
+                                                            client_cmd::client_reset_network(
+                                                                &rt2.client_jobs,
+                                                            )
+                                                            .await
+                                                        })
+                                                        .await;
+                                                    let _ = this.update(cx, |v, cx| {
+                                                        let l = &v.config.language;
+                                                        v.banner_msg = Some(match r {
+                                                            Ok(Ok(())) => t(l, "client.reset_ok"),
+                                                            Ok(Err(e)) => e.to_string(),
+                                                            Err(e) => e.to_string(),
+                                                        });
+                                                        cx.notify();
                                                     });
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .detach();
-                                            cx.notify();
-                                        })),
+                                                })
+                                                .detach();
+                                                cx.notify();
+                                            }),
+                                        ),
                                     ),
                             ),
                     ),
@@ -1853,7 +1867,11 @@ impl Render for ClientManagerView {
                                 div()
                                     .text_size(px(13.5))
                                     .font_weight(gpui::FontWeight::BOLD)
-                                    .child(tf(lang, "client.extra_confirm_title", &[("count", &count)])),
+                                    .child(tf(
+                                        lang,
+                                        "client.extra_confirm_title",
+                                        &[("count", &count)],
+                                    )),
                             )
                             .child(
                                 div()
@@ -1872,10 +1890,12 @@ impl Render for ClientManagerView {
                                             t(lang, "common.cancel"),
                                             &p,
                                         )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.confirm_remove_extra = false;
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.confirm_remove_extra = false;
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         widgets::danger_btn(
@@ -1883,43 +1903,53 @@ impl Render for ClientManagerView {
                                             t(lang, "client.extra_confirm_yes"),
                                             &p,
                                         )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.confirm_remove_extra = false;
-                                            let rt = this.rt.clone();
-                                            let dir = this.dir.clone();
-                                            let paths: Vec<String> =
-                                                this.selected_extra.iter().cloned().collect();
-                                            cx.spawn(async move |this, cx| {
-                                                let rt2 = rt.clone();
-                                                let res = rt
-                                                    .spawn(async move {
-                                                        client_cmd::client_remove_extra(
-                                                            dir,
-                                                            paths,
-                                                            &rt2.client_jobs,
-                                                        )
-                                                        .await
-                                                    })
-                                                    .await;
-                                                let _ = this.update(cx, |v, cx| {
-                                                    if let Ok(Ok(rep)) = res {
-                                                        v.banner_msg = Some(tf(
-                                                            &v.config.language,
-                                                            "client.extra_removed",
-                                                            &[
-                                                                ("count", &rep.removed.len().to_string()),
-                                                                ("size", &format_bytes(rep.bytes)),
-                                                            ],
-                                                        ));
-                                                        v.selected_extra.clear();
-                                                        v.start_scan(cx);
-                                                    }
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .detach();
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.confirm_remove_extra = false;
+                                                let rt = this.rt.clone();
+                                                let dir = this.dir.clone();
+                                                let paths: Vec<String> =
+                                                    this.selected_extra.iter().cloned().collect();
+                                                cx.spawn(async move |this, cx| {
+                                                    let rt2 = rt.clone();
+                                                    let res = rt
+                                                        .spawn(async move {
+                                                            client_cmd::client_remove_extra(
+                                                                dir,
+                                                                paths,
+                                                                &rt2.client_jobs,
+                                                            )
+                                                            .await
+                                                        })
+                                                        .await;
+                                                    let _ = this.update(cx, |v, cx| {
+                                                        if let Ok(Ok(rep)) = res {
+                                                            v.banner_msg = Some(tf(
+                                                                &v.config.language,
+                                                                "client.extra_removed",
+                                                                &[
+                                                                    (
+                                                                        "count",
+                                                                        &rep.removed
+                                                                            .len()
+                                                                            .to_string(),
+                                                                    ),
+                                                                    (
+                                                                        "size",
+                                                                        &format_bytes(rep.bytes),
+                                                                    ),
+                                                                ],
+                                                            ));
+                                                            v.selected_extra.clear();
+                                                            v.start_scan(cx);
+                                                        }
+                                                        cx.notify();
+                                                    });
+                                                })
+                                                .detach();
+                                                cx.notify();
+                                            }),
+                                        ),
                                     ),
                             ),
                     ),
@@ -1936,12 +1966,17 @@ impl ClientManagerView {
             .as_ref()
             .is_some_and(|lv| !lv.matches_official);
         let shortfall = if self.phase == ManagerPhase::Downloading {
-            self.progress.as_ref().map(|pr| pr.space_shortfall).unwrap_or(0)
+            self.progress
+                .as_ref()
+                .map(|pr| pr.space_shortfall)
+                .unwrap_or(0)
         } else {
             0
         };
         let patch_apply = if self.phase == ManagerPhase::Downloading {
-            self.progress.as_ref().and_then(|pr| pr.patch_apply.as_ref())
+            self.progress
+                .as_ref()
+                .and_then(|pr| pr.patch_apply.as_ref())
         } else {
             None
         };
@@ -2091,10 +2126,7 @@ impl ClientManagerView {
                     None,
                 )
             } else {
-                let space_limited = self
-                    .progress
-                    .as_ref()
-                    .is_some_and(|pr| pr.space_limited);
+                let space_limited = self.progress.as_ref().is_some_and(|pr| pr.space_limited);
                 let active_len = self
                     .progress
                     .as_ref()
@@ -2256,9 +2288,10 @@ impl ClientManagerView {
                         .and_then(|m| m.cached_patch)
                         .unwrap_or(0);
                     tf(lang, "client.preload_apply", &[("size", &format_bytes(sz))])
-                } else if let Some(pb) = rep.patch_bytes.filter(|&b| {
-                    b > 0 && self.selected_paths.len() == rep.issue_count
-                }) {
+                } else if let Some(pb) = rep
+                    .patch_bytes
+                    .filter(|&b| b > 0 && self.selected_paths.len() == rep.issue_count)
+                {
                     tf(
                         lang,
                         "client.patch_plan",
@@ -2354,7 +2387,14 @@ impl ClientManagerView {
         let (all_cnt, issue_cnt, ok_cnt, extra_cnt) = self
             .scan_report
             .as_ref()
-            .map(|r| (r.total_files, r.issue_count, r.ok_files, r.extra_files.len()))
+            .map(|r| {
+                (
+                    r.total_files,
+                    r.issue_count,
+                    r.ok_files,
+                    r.extra_files.len(),
+                )
+            })
             .unwrap_or((0, 0, 0, 0));
         let failed_cnt = self.failed_paths.len();
 
@@ -2371,82 +2411,86 @@ impl ClientManagerView {
             .unwrap_or(0);
         let has_work = issue_cnt > 0;
 
-        let rows: Vec<(String, String, u64, bool, bool, bool)> = match (&self.scan_report, self.filter)
-        {
-            (Some(rep), FileFilter::Extra) => rep
-                .extra_files
-                .iter()
-                .filter(|f| {
-                    self.search_query.is_empty()
-                        || f.to_lowercase().contains(&self.search_query)
-                })
-                .take(300)
-                .map(|f| {
-                    (
-                        f.clone(),
-                        t(lang, "client.filter_extra"),
-                        0u64,
-                        self.selected_extra.contains(f),
-                        true,
-                        false,
-                    )
-                })
-                .collect(),
-            (Some(rep), filter) => rep
-                .files
-                .iter()
-                .filter(|f| match filter {
-                    FileFilter::All => true,
-                    FileFilter::Issues => f.is_issue(),
-                    FileFilter::Ok => !f.is_issue(),
-                    FileFilter::Failed => self.failed_paths.contains(&f.path),
-                    FileFilter::Extra => false,
-                })
-                .filter(|f| {
-                    self.search_query.is_empty()
-                        || f.path.to_lowercase().contains(&self.search_query)
-                })
-                .take(300)
-                .map(|f| {
-                    let (st, is_err) = if let Some(live) = self.live_file_states.get(&f.path) {
-                        if live == "downloading" {
-                            (t(lang, "client.status_downloading"), false)
-                        } else if live == "done" {
-                            (t(lang, "client.status_repaired"), false)
+        let rows: Vec<(String, String, u64, bool, bool, bool)> =
+            match (&self.scan_report, self.filter) {
+                (Some(rep), FileFilter::Extra) => rep
+                    .extra_files
+                    .iter()
+                    .filter(|f| {
+                        self.search_query.is_empty()
+                            || f.to_lowercase().contains(&self.search_query)
+                    })
+                    .take(300)
+                    .map(|f| {
+                        (
+                            f.clone(),
+                            t(lang, "client.filter_extra"),
+                            0u64,
+                            self.selected_extra.contains(f),
+                            true,
+                            false,
+                        )
+                    })
+                    .collect(),
+                (Some(rep), filter) => rep
+                    .files
+                    .iter()
+                    .filter(|f| match filter {
+                        FileFilter::All => true,
+                        FileFilter::Issues => f.is_issue(),
+                        FileFilter::Ok => !f.is_issue(),
+                        FileFilter::Failed => self.failed_paths.contains(&f.path),
+                        FileFilter::Extra => false,
+                    })
+                    .filter(|f| {
+                        self.search_query.is_empty()
+                            || f.path.to_lowercase().contains(&self.search_query)
+                    })
+                    .take(300)
+                    .map(|f| {
+                        let (st, is_err) = if let Some(live) = self.live_file_states.get(&f.path) {
+                            if live == "downloading" {
+                                (t(lang, "client.status_downloading"), false)
+                            } else if live == "done" {
+                                (t(lang, "client.status_repaired"), false)
+                            } else {
+                                (t(lang, "client.status_failed"), true)
+                            }
                         } else {
-                            (t(lang, "client.status_failed"), true)
-                        }
-                    } else {
-                        match f.kind {
-                            None => (format!("✓ {}", t(lang, "client.status_ok")), false),
-                            Some(IssueKind::Missing) => (t(lang, "client.issue_missing"), true),
-                            Some(IssueKind::Unreadable) => (t(lang, "client.issue_unreadable"), true),
-                            Some(IssueKind::Outdated) => (t(lang, "client.issue_outdated"), true),
-                            Some(IssueKind::SizeMismatch) | Some(IssueKind::HashMismatch) => (
-                                t(
-                                    lang,
-                                    if outdated {
-                                        "client.issue_outdated"
-                                    } else {
-                                        "client.issue_damaged"
-                                    },
+                            match f.kind {
+                                None => (format!("✓ {}", t(lang, "client.status_ok")), false),
+                                Some(IssueKind::Missing) => (t(lang, "client.issue_missing"), true),
+                                Some(IssueKind::Unreadable) => {
+                                    (t(lang, "client.issue_unreadable"), true)
+                                }
+                                Some(IssueKind::Outdated) => {
+                                    (t(lang, "client.issue_outdated"), true)
+                                }
+                                Some(IssueKind::SizeMismatch) | Some(IssueKind::HashMismatch) => (
+                                    t(
+                                        lang,
+                                        if outdated {
+                                            "client.issue_outdated"
+                                        } else {
+                                            "client.issue_damaged"
+                                        },
+                                    ),
+                                    true,
                                 ),
-                                true,
-                            ),
-                        }
-                    };
-                    (
-                        f.path.clone(),
-                        st,
-                        f.expected_size,
-                        self.selected_paths.contains(&f.path),
-                        f.is_issue(),
-                        is_err,
-                    )
-                })
-                .collect(),
-            (None, _) => vec![],
-        };
+                            }
+                        };
+                        (
+                            f.path.clone(),
+                            st,
+                            f.expected_size,
+                            self.selected_paths.contains(&f.path),
+                            f.is_issue(),
+                            is_err,
+                        )
+                    })
+                    .collect(),
+                (None, _) => vec![],
+            };
 
         let preload_offer = self.manifest.as_ref().and_then(|m| m.preload.clone());
         let manifest_url = self
@@ -3946,7 +3990,9 @@ impl ClientManagerView {
         let patches: Vec<&GameDownloadItem> = self
             .download_list
             .iter()
-            .filter(|i| !i.kind.eq_ignore_ascii_case("game") && !i.kind.eq_ignore_ascii_case("full"))
+            .filter(|i| {
+                !i.kind.eq_ignore_ascii_case("game") && !i.kind.eq_ignore_ascii_case("full")
+            })
             .collect();
 
         div()
@@ -3993,10 +4039,8 @@ impl ClientManagerView {
                                                 / (1024.0 * 1024.0 * 1024.0)
                                         );
                                         d.child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(p.text_dim)
-                                                .child(format!(
+                                            div().text_size(px(11.0)).text_color(p.text_dim).child(
+                                                format!(
                                                     "{} · {}",
                                                     tf(
                                                         lang,
@@ -4011,7 +4055,8 @@ impl ClientManagerView {
                                                             ("count", &info.file_count.to_string()),
                                                         ],
                                                     ),
-                                                )),
+                                                ),
+                                            ),
                                         )
                                     }),
                             )
@@ -4028,31 +4073,35 @@ impl ClientManagerView {
                                             p,
                                         )
                                         .h(px(32.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.full_client_info.is_none() {
-                                                return;
-                                            }
-                                            let rt = this.rt.clone();
-                                            cx.spawn(async move |this, cx| {
-                                                let rt2 = rt.clone();
-                                                let r = rt
-                                                    .spawn(async move {
-                                                        sys_cmd::save_game_full_client_torrent(&rt2)
-                                                            .await
-                                                    })
-                                                    .await;
-                                                if let Ok(Ok(true)) = r {
-                                                    let _ = this.update(cx, |v, cx| {
-                                                        v.banner_msg = Some(t(
-                                                            &v.config.language,
-                                                            "toolbox.download.full.saved",
-                                                        ));
-                                                        cx.notify();
-                                                    });
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                if this.full_client_info.is_none() {
+                                                    return;
                                                 }
-                                            })
-                                            .detach();
-                                        })),
+                                                let rt = this.rt.clone();
+                                                cx.spawn(async move |this, cx| {
+                                                    let rt2 = rt.clone();
+                                                    let r = rt
+                                                        .spawn(async move {
+                                                            sys_cmd::save_game_full_client_torrent(
+                                                                &rt2,
+                                                            )
+                                                            .await
+                                                        })
+                                                        .await;
+                                                    if let Ok(Ok(true)) = r {
+                                                        let _ = this.update(cx, |v, cx| {
+                                                            v.banner_msg = Some(t(
+                                                                &v.config.language,
+                                                                "toolbox.download.full.saved",
+                                                            ));
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                })
+                                                .detach();
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         widgets::primary_btn(
@@ -4063,9 +4112,11 @@ impl ClientManagerView {
                                         )
                                         .h(px(32.0))
                                         .px(px(14.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.start_auto_install(cx);
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.start_auto_install(cx);
+                                            }),
+                                        ),
                                     ),
                             ),
                     )
@@ -4136,15 +4187,29 @@ impl ClientManagerView {
                                         .gap(px(3.0))
                                         .text_size(px(11.0))
                                         .text_color(p.text_dim)
-                                        .child(format!("1. {}", t(lang, "toolbox.download.full.step_1")))
-                                        .child(format!("2. {}", t(lang, "toolbox.download.full.step_2")))
+                                        .child(format!(
+                                            "1. {}",
+                                            t(lang, "toolbox.download.full.step_1")
+                                        ))
+                                        .child(format!(
+                                            "2. {}",
+                                            t(lang, "toolbox.download.full.step_2")
+                                        ))
                                         .child(format!(
                                             "3. {}",
-                                            tf(lang, "toolbox.download.full.step_3", &[("version", ver)])
+                                            tf(
+                                                lang,
+                                                "toolbox.download.full.step_3",
+                                                &[("version", ver)]
+                                            )
                                         ))
                                         .child(format!(
                                             "4. {}",
-                                            tf(lang, "toolbox.download.full.step_4", &[("exe", exe)])
+                                            tf(
+                                                lang,
+                                                "toolbox.download.full.step_4",
+                                                &[("exe", exe)]
+                                            )
                                         )),
                                 )
                             }),
@@ -4213,9 +4278,11 @@ impl ClientManagerView {
                                             false,
                                             p,
                                         )
-                                        .on_click(move |_, _, _| {
-                                            let _ = sys_cmd::open_external(&url);
-                                        }),
+                                        .on_click(
+                                            move |_, _, _| {
+                                                let _ = sys_cmd::open_external(&url);
+                                            },
+                                        ),
                                     ),
                             )
                         },

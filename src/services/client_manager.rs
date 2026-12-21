@@ -1136,7 +1136,8 @@ impl PatchApplyTracker {
     ) {
         self.indexing.store(indexing, Ordering::Relaxed);
         self.files_done.store(0, Ordering::Relaxed);
-        self.files_total.store(files_total as u64, Ordering::Relaxed);
+        self.files_total
+            .store(files_total as u64, Ordering::Relaxed);
         self.bytes_done.store(0, Ordering::Relaxed);
         self.bytes_total.store(bytes_total, Ordering::Relaxed);
         if let Ok(mut cur) = self.current.lock() {
@@ -1161,11 +1162,7 @@ impl PatchApplyTracker {
     }
 
     pub(super) fn snapshot(&self) -> PatchApplyProgress {
-        let current = self
-            .current
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default();
+        let current = self.current.lock().map(|s| s.clone()).unwrap_or_default();
         PatchApplyProgress {
             indexing: self.indexing.load(Ordering::Relaxed),
             files_done: self.files_done.load(Ordering::Relaxed) as usize,

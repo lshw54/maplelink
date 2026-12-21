@@ -150,7 +150,11 @@ impl TextInput {
         cx.notify();
     }
 
-    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         self.placeholder = placeholder.into();
         cx.notify();
     }
@@ -612,7 +616,10 @@ impl EntityInputHandler for TextInput {
         let end = self.content_to_display_offset(range.end);
         Some(Bounds::from_corners(
             point(bounds.left() + last_layout.x_for_index(start), bounds.top()),
-            point(bounds.left() + last_layout.x_for_index(end), bounds.bottom()),
+            point(
+                bounds.left() + last_layout.x_for_index(end),
+                bounds.bottom(),
+            ),
         ))
     }
 
@@ -783,15 +790,23 @@ impl Element for TextElement {
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_pos - scroll_offset, bounds.top() + px(1.0)),
-                        size(px(1.5), (bounds.bottom() - bounds.top() - px(2.0)).max(px(12.0))),
+                        point(
+                            bounds.left() + cursor_pos - scroll_offset,
+                            bounds.top() + px(1.0),
+                        ),
+                        size(
+                            px(1.5),
+                            (bounds.bottom() - bounds.top() - px(2.0)).max(px(12.0)),
+                        ),
                     ),
                     accent,
                 )),
             )
         } else {
-            let sx = (bounds.left() + line.x_for_index(sel_start) - scroll_offset).max(bounds.left());
-            let ex = (bounds.left() + line.x_for_index(sel_end) - scroll_offset).min(bounds.right());
+            let sx =
+                (bounds.left() + line.x_for_index(sel_start) - scroll_offset).max(bounds.left());
+            let ex =
+                (bounds.left() + line.x_for_index(sel_end) - scroll_offset).min(bounds.right());
             (
                 Some(fill(
                     Bounds::from_corners(point(sx, bounds.top()), point(ex, bounds.bottom())),

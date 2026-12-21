@@ -244,10 +244,7 @@ pub async fn refresh_accounts(
 ///
 /// Requires an active session. Non-blocking: skips if another operation
 /// is in progress.
-pub async fn ping_session(
-    session_id: String,
-    state: &AppState,
-) -> Result<bool, ErrorDto> {
+pub async fn ping_session(session_id: String, state: &AppState) -> Result<bool, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
 
     let region = {
@@ -272,10 +269,7 @@ pub async fn ping_session(
 ///
 /// Requires an active session. Delegates to
 /// [`beanfun_service::get_remain_point`].
-pub async fn get_remain_point(
-    session_id: String,
-    state: &AppState,
-) -> Result<i32, ErrorDto> {
+pub async fn get_remain_point(session_id: String, state: &AppState) -> Result<i32, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
 
     let _bf_lock = ss.bf_client_lock.lock().await;
@@ -540,10 +534,7 @@ pub async fn set_display_override(
 }
 
 /// Save custom account sort order (persisted to display_overrides).
-pub async fn set_account_order(
-    order: Vec<String>,
-    state: &AppState,
-) -> Result<(), ErrorDto> {
+pub async fn set_account_order(order: Vec<String>, state: &AppState) -> Result<(), ErrorDto> {
     let mut overrides = state.display_overrides.write().await;
     overrides.order = order;
     if let Err(e) =
@@ -560,10 +551,7 @@ pub async fn set_account_order(
 ///
 /// Delegates to [`beanfun_service::get_email`]. Returns an empty string
 /// for HK region (not supported by the platform).
-pub async fn get_auth_email(
-    session_id: String,
-    state: &AppState,
-) -> Result<String, ErrorDto> {
+pub async fn get_auth_email(session_id: String, state: &AppState) -> Result<String, ErrorDto> {
     let ss = state.require_session(&session_id).await?;
 
     let _bf_lock = ss.bf_client_lock.lock().await;

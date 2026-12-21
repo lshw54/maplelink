@@ -326,78 +326,79 @@ where
         }
     };
 
-    let result = crate::services::native_webview::with_controller_async(label, move |ctrl| unsafe {
-        let send = |r: Reply| deliver(&tx, r);
-        let tx_inner = tx.clone();
-        let core: ICoreWebView2 = match ctrl.CoreWebView2() {
-            Ok(c) => c,
-            Err(e) => return send(Err(format!("CoreWebView2: {e}"))),
-        };
-        let profile: ICoreWebView2Profile7 = match core
-            .cast::<ICoreWebView2_13>()
-            .and_then(|c| c.Profile())
-            .and_then(|p| p.cast::<ICoreWebView2Profile7>())
-        {
-            Ok(p) => p,
-            Err(e) => {
-                return send(Err(format!(
-                    "Profile7 unavailable (WebView2 runtime too old?): {e}"
-                )))
-            }
-        };
-        let profile_for_then = profile.clone();
-        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
-            move |hr, list| -> windows_core::Result<()> {
-                let mut present: Vec<Reported> = Vec::new();
-                if hr.is_ok() {
-                    if let Some(list) = list {
-                        let mut count = 0u32;
-                        let _ = list.Count(&mut count);
-                        for i in 0..count {
-                            if let Ok(ext) = list.GetValueAtIndex(i) {
-                                let d = describe(&ext);
-                                present.push(Reported {
-                                    id: d.id,
-                                    name: d.name,
-                                    enabled: d.enabled,
-                                    handle: Some(ext),
-                                });
+    let result =
+        crate::services::native_webview::with_controller_async(label, move |ctrl| unsafe {
+            let send = |r: Reply| deliver(&tx, r);
+            let tx_inner = tx.clone();
+            let core: ICoreWebView2 = match ctrl.CoreWebView2() {
+                Ok(c) => c,
+                Err(e) => return send(Err(format!("CoreWebView2: {e}"))),
+            };
+            let profile: ICoreWebView2Profile7 = match core
+                .cast::<ICoreWebView2_13>()
+                .and_then(|c| c.Profile())
+                .and_then(|p| p.cast::<ICoreWebView2Profile7>())
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    return send(Err(format!(
+                        "Profile7 unavailable (WebView2 runtime too old?): {e}"
+                    )))
+                }
+            };
+            let profile_for_then = profile.clone();
+            let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
+                move |hr, list| -> windows_core::Result<()> {
+                    let mut present: Vec<Reported> = Vec::new();
+                    if hr.is_ok() {
+                        if let Some(list) = list {
+                            let mut count = 0u32;
+                            let _ = list.Count(&mut count);
+                            for i in 0..count {
+                                if let Ok(ext) = list.GetValueAtIndex(i) {
+                                    let d = describe(&ext);
+                                    present.push(Reported {
+                                        id: d.id,
+                                        name: d.name,
+                                        enabled: d.enabled,
+                                        handle: Some(ext),
+                                    });
+                                }
                             }
                         }
+                    } else {
+                        tracing::warn!("GamePass extensions: GetBrowserExtensions failed: {hr:?}");
                     }
-                } else {
-                    tracing::warn!("GamePass extensions: GetBrowserExtensions failed: {hr:?}");
-                }
-                tracing::info!(
-                    "GamePass extensions: profile has {}: {:?}",
-                    present.len(),
-                    present
+                    tracing::info!(
+                        "GamePass extensions: profile has {}: {:?}",
+                        present.len(),
+                        present
+                            .iter()
+                            .map(|e| format!(
+                                "{} {} {}",
+                                e.id,
+                                e.name,
+                                if e.enabled { "on" } else { "OFF" }
+                            ))
+                            .collect::<Vec<_>>()
+                    );
+                    let listing: Vec<LoadedExtension> = present
                         .iter()
-                        .map(|e| format!(
-                            "{} {} {}",
-                            e.id,
-                            e.name,
-                            if e.enabled { "on" } else { "OFF" }
-                        ))
-                        .collect::<Vec<_>>()
-                );
-                let listing: Vec<LoadedExtension> = present
-                    .iter()
-                    .map(|e| LoadedExtension {
-                        id: e.id.clone(),
-                        name: e.name.clone(),
-                        enabled: e.enabled,
-                    })
-                    .collect();
-                let done: Done = Box::new(move || deliver(&tx_inner, Ok(listing)));
-                then(&profile_for_then, &present, done);
-                Ok(())
-            },
-        ));
-        if let Err(e) = profile.GetBrowserExtensions(&handler) {
-            send(Err(format!("GetBrowserExtensions call failed: {e}")));
-        }
-    });
+                        .map(|e| LoadedExtension {
+                            id: e.id.clone(),
+                            name: e.name.clone(),
+                            enabled: e.enabled,
+                        })
+                        .collect();
+                    let done: Done = Box::new(move || deliver(&tx_inner, Ok(listing)));
+                    then(&profile_for_then, &present, done);
+                    Ok(())
+                },
+            ));
+            if let Err(e) = profile.GetBrowserExtensions(&handler) {
+                send(Err(format!("GetBrowserExtensions call failed: {e}")));
+            }
+        });
     if result.is_err() {
         return Err("with_webview failed".to_string());
     }

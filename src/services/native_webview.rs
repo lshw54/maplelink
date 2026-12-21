@@ -119,6 +119,33 @@ mod win {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+    /// Convert `windows_sys::Win32::Foundation::RECT` to the ABI-identical
+    /// `windows::Win32::Foundation::RECT` expected by `webview2-com` without
+    /// adding `windows` as a direct dependency.
+    #[allow(clippy::missing_transmute_annotations)]
+    unsafe fn set_controller_bounds(controller: &ICoreWebView2Controller, rect: RECT) {
+        let _ = controller.SetBounds(std::mem::transmute(rect));
+    }
+
+    #[allow(clippy::missing_transmute_annotations)]
+    unsafe fn create_controller(
+        env: &ICoreWebView2Environment,
+        hwnd: HWND,
+        handler: &ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+    ) -> windows_core::Result<()> {
+        env.CreateCoreWebView2Controller(std::mem::transmute(hwnd), handler)
+    }
+
+    #[allow(clippy::missing_transmute_annotations)]
+    unsafe fn create_controller_with_options(
+        env10: &ICoreWebView2Environment10,
+        hwnd: HWND,
+        opts: &ICoreWebView2ControllerOptions,
+        handler: &ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+    ) -> windows_core::Result<()> {
+        env10.CreateCoreWebView2ControllerWithOptions(std::mem::transmute(hwnd), opts, handler)
+    }
+
     const WM_APP_DISPATCH: u32 = WM_APP + 1;
     const CLASS_NAME: &str = "MapleLinkNativeWebviewWindow";
     const DISPATCH_CLASS: &str = "MapleLinkWebviewDispatcher";
@@ -259,10 +286,12 @@ mod win {
                     RegisterClassW(&wc_disp);
 
                     // Register visible popup window class with MapleLink's embedded exe icon
+                    // (`MAKEINTRESOURCEW(1)` — resource ID 1, not a real pointer).
                     let win_class = to_wide(CLASS_NAME);
+                    let icon_res_id = std::ptr::without_provenance::<u16>(1);
                     let app_icon_big = LoadImageW(
                         hinstance,
-                        1usize as *const u16,
+                        icon_res_id,
                         IMAGE_ICON,
                         GetSystemMetrics(SM_CXICON),
                         GetSystemMetrics(SM_CYICON),
@@ -270,7 +299,7 @@ mod win {
                     ) as HICON;
                     let app_icon_small = LoadImageW(
                         hinstance,
-                        1usize as *const u16,
+                        icon_res_id,
                         IMAGE_ICON,
                         GetSystemMetrics(SM_CXSMICON),
                         GetSystemMetrics(SM_CYSMICON),
@@ -375,13 +404,7 @@ mod win {
                     GetClientRect(hwnd, &mut rect);
                     WINDOWS.with(|w| {
                         if let Some(entry) = w.borrow().get(&label) {
-                            let bounds = windows_sys::Win32::Foundation::RECT {
-                                left: rect.left,
-                                top: rect.top,
-                                right: rect.right,
-                                bottom: rect.bottom,
-                            };
-                            let _ = entry.controller.SetBounds(std::mem::transmute(bounds));
+                            set_controller_bounds(&entry.controller, rect);
                         }
                     });
                 }
@@ -521,7 +544,7 @@ mod win {
                             let controller = ctrl_opt.unwrap();
                             let mut rect: RECT = std::mem::zeroed();
                             GetClientRect(hwnd_win, &mut rect);
-                            let _ = controller.SetBounds(std::mem::transmute(rect));
+                            set_controller_bounds(&controller, rect);
                             let _ = controller.SetIsVisible(true);
 
                             let core = match controller.CoreWebView2() {
@@ -704,28 +727,20 @@ mod win {
                         if let Ok(env10) = env.cast::<ICoreWebView2Environment10>() {
                             if let Ok(ctrl_opts) = env10.CreateCoreWebView2ControllerOptions() {
                                 let _ = ctrl_opts.SetIsInPrivateModeEnabled(true);
-                                env10.CreateCoreWebView2ControllerWithOptions(
-                                    std::mem::transmute(hwnd_win),
+                                create_controller_with_options(
+                                    &env10,
+                                    hwnd_win,
                                     &ctrl_opts,
                                     &ctrl_handler,
                                 )
                             } else {
-                                env.CreateCoreWebView2Controller(
-                                    std::mem::transmute(hwnd_win),
-                                    &ctrl_handler,
-                                )
+                                create_controller(&env, hwnd_win, &ctrl_handler)
                             }
                         } else {
-                            env.CreateCoreWebView2Controller(
-                                std::mem::transmute(hwnd_win),
-                                &ctrl_handler,
-                            )
+                            create_controller(&env, hwnd_win, &ctrl_handler)
                         }
                     } else {
-                        env.CreateCoreWebView2Controller(
-                            std::mem::transmute(hwnd_win),
-                            &ctrl_handler,
-                        )
+                        create_controller(&env, hwnd_win, &ctrl_handler)
                     };
 
                     if let Err(e) = created {
@@ -877,7 +892,7 @@ mod win {
                     );
                     let mut rect: RECT = std::mem::zeroed();
                     GetClientRect(entry.hwnd, &mut rect);
-                    let _ = entry.controller.SetBounds(std::mem::transmute(rect));
+                    set_controller_bounds(&entry.controller, rect);
                 }
             });
         });

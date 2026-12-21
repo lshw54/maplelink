@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use gpui::{div, img, prelude::*, px, ClipboardItem, Context, SharedString};
 
-use crate::commands::{account as acct_cmd, auth as auth_cmd, launcher as launch_cmd, system as sys_cmd};
+use crate::commands::{
+    account as acct_cmd, auth as auth_cmd, launcher as launch_cmd, system as sys_cmd,
+};
 use crate::i18n::{t, tf};
 use crate::models::session::{Region, SessionDto};
 use crate::runtime::AppEvent;
@@ -199,9 +201,15 @@ impl MapleLinkApp {
             let outcome = rt
                 .spawn(async move {
                     let state = rt2.state.clone();
-                    let sid = auth_cmd::create_session(&state)
-                        .await
-                        .map_err(|e| (String::new(), account.clone(), password.clone(), remember, e))?;
+                    let sid = auth_cmd::create_session(&state).await.map_err(|e| {
+                        (
+                            String::new(),
+                            account.clone(),
+                            password.clone(),
+                            remember,
+                            e,
+                        )
+                    })?;
 
                     if region == Region::TW {
                         // Phase 1: CheckAccountType (with optional reCAPTCHA retry)
@@ -220,7 +228,13 @@ impl MapleLinkApp {
                                     let tok = await_recaptcha_token(rt2.clone(), "check")
                                         .await
                                         .map_err(|e| {
-                                            (sid.clone(), account.clone(), password.clone(), remember, e)
+                                            (
+                                                sid.clone(),
+                                                account.clone(),
+                                                password.clone(),
+                                                remember,
+                                                e,
+                                            )
                                         })?;
                                     check_token = Some(tok);
                                 }
@@ -252,7 +266,13 @@ impl MapleLinkApp {
                                     let tok = await_recaptcha_token(rt2.clone(), "login")
                                         .await
                                         .map_err(|e| {
-                                            (sid.clone(), account.clone(), password.clone(), remember, e)
+                                            (
+                                                sid.clone(),
+                                                account.clone(),
+                                                password.clone(),
+                                                remember,
+                                                e,
+                                            )
                                         })?;
                                     login_token = Some(tok);
                                 }
@@ -363,7 +383,11 @@ impl MapleLinkApp {
         // Paste 6-digit TOTP code (Ctrl+V / Cmd+V)
         if ctrl_or_cmd && key.eq_ignore_ascii_case("v") {
             if let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                let cleaned: Vec<char> = clip.chars().filter(|c| c.is_ascii_digit()).take(6).collect();
+                let cleaned: Vec<char> = clip
+                    .chars()
+                    .filter(|c| c.is_ascii_digit())
+                    .take(6)
+                    .collect();
                 if !cleaned.is_empty() {
                     for (i, ch) in cleaned.iter().enumerate() {
                         self.totp_digits[i] = ch.to_string();
@@ -491,7 +515,8 @@ impl MapleLinkApp {
         // Reset both inputs before fetching so a previous login's captcha code
         // or another account's verification info never lingers. Only the saved
         // phone/email (`verify_info`) is restored below; captcha always starts blank.
-        self.verify_auth_input.update(cx, |i, cx| i.set_text("", cx));
+        self.verify_auth_input
+            .update(cx, |i, cx| i.set_text("", cx));
         self.verify_captcha_input
             .update(cx, |i, cx| i.set_text("", cx));
         self.verify = VerifyUiState {
@@ -508,14 +533,11 @@ impl MapleLinkApp {
             let state = rt.state.clone();
             let (saved, res) = rt
                 .spawn(async move {
-                    let saved = auth_cmd::get_saved_account_detail(
-                        pending.account,
-                        Some(region),
-                        &state,
-                    )
-                    .await
-                    .ok()
-                    .flatten();
+                    let saved =
+                        auth_cmd::get_saved_account_detail(pending.account, Some(region), &state)
+                            .await
+                            .ok()
+                            .flatten();
                     let check = auth_cmd::get_advance_check(
                         pending.session_id,
                         (!url.is_empty()).then_some(url),
@@ -525,12 +547,15 @@ impl MapleLinkApp {
                     (saved, check)
                 })
                 .await
-                .unwrap_or((None, Err(crate::models::error::ErrorDto {
-                    code: "AUTH_ERR".into(),
-                    message: "Advance check failed".into(),
-                    category: crate::models::error::ErrorCategory::Authentication,
-                    details: None,
-                })));
+                .unwrap_or((
+                    None,
+                    Err(crate::models::error::ErrorDto {
+                        code: "AUTH_ERR".into(),
+                        message: "Advance check failed".into(),
+                        category: crate::models::error::ErrorCategory::Authentication,
+                        details: None,
+                    }),
+                ));
 
             let _ = this.update(cx, |app, cx| {
                 app.verify.loading = false;
@@ -657,7 +682,14 @@ impl MapleLinkApp {
                         };
                         bytes.and_then(|b| assets::image_from_data_uri_or_bytes(&b))
                     };
-                    Ok::<(String, crate::services::beanfun_service::QrCodeData, Option<std::sync::Arc<gpui::Image>>), crate::models::error::ErrorDto>((sid, qr, img))
+                    Ok::<
+                        (
+                            String,
+                            crate::services::beanfun_service::QrCodeData,
+                            Option<std::sync::Arc<gpui::Image>>,
+                        ),
+                        crate::models::error::ErrorDto,
+                    >((sid, qr, img))
                 })
                 .await;
 
@@ -705,7 +737,9 @@ impl MapleLinkApp {
                         let st_p = rt_p.state.clone();
                         let (s_c, k_c, v_c) = (sid.clone(), skey.clone(), vtok.clone());
                         let poll = rt_p
-                            .spawn(async move { auth_cmd::qr_login_poll(s_c, k_c, v_c, &st_p).await })
+                            .spawn(
+                                async move { auth_cmd::qr_login_poll(s_c, k_c, v_c, &st_p).await },
+                            )
                             .await;
                         match poll {
                             Ok(Ok(r)) => {
@@ -917,22 +951,23 @@ impl MapleLinkApp {
                     .px(px(28.0))
                     .py(px(if compact { 6.0 } else { 10.0 }))
                     .child(crate::ui::anim::fade_slide_in(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .w_full()
-                            .items_center()
-                            .child(match self.login_view {
-                                LoginView::Normal => self.render_normal_login(p, cx).into_any_element(),
+                        div().flex().flex_col().w_full().items_center().child(
+                            match self.login_view {
+                                LoginView::Normal => {
+                                    self.render_normal_login(p, cx).into_any_element()
+                                }
                                 LoginView::Qr => self.render_qr_login(p, cx).into_any_element(),
                                 LoginView::Totp => {
                                     self.render_totp_form(p, window, cx).into_any_element()
                                 }
-                                LoginView::Verify => self.render_verify_form(p, cx).into_any_element(),
+                                LoginView::Verify => {
+                                    self.render_verify_form(p, cx).into_any_element()
+                                }
                                 LoginView::GamePass => {
                                     self.render_gamepass_waiting(p, cx).into_any_element()
                                 }
-                            }),
+                            },
+                        ),
                         ("login-view-anim", self.login_anim_gen),
                         160,
                         5.0,
@@ -972,20 +1007,20 @@ impl MapleLinkApp {
                                 .child(icons::icon("play", 9.0).text_color(p.text_dim))
                                 .child(t(lang, "login.launch_game_direct")),
                         )
-                        .when(self.game_running || self.game_pid.is_some(), |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(p.accent)
-                                    .child(format!(
+                        .when(
+                            self.game_running || self.game_pid.is_some(),
+                            |d| {
+                                d.child(div().text_size(px(10.5)).text_color(p.accent).child(
+                                    format!(
                                         "{}{}",
                                         t(lang, "launcher.running"),
                                         self.game_pid
                                             .map(|pid| format!(" (PID: {pid})"))
                                             .unwrap_or_default()
-                                    )),
-                            )
-                        })
+                                    ),
+                                ))
+                            },
+                        )
                     })
                     .child(
                         div()
@@ -1754,11 +1789,15 @@ impl MapleLinkApp {
                                     false,
                                     p,
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                                    let msg = t(&this.config.language, "common.copied");
-                                    this.push_toast(msg, ToastKind::Success, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            link.clone(),
+                                        ));
+                                        let msg = t(&this.config.language, "common.copied");
+                                        this.push_toast(msg, ToastKind::Success, cx);
+                                    },
+                                )),
                             )
                         },
                     ),
@@ -1766,11 +1805,13 @@ impl MapleLinkApp {
             .child(
                 div()
                     .text_size(px(11.5))
-                    .text_color(if self.qr.status == "expired" || self.qr.status == "error" {
-                        p.danger
-                    } else {
-                        p.text_dim
-                    })
+                    .text_color(
+                        if self.qr.status == "expired" || self.qr.status == "error" {
+                            p.danger
+                        } else {
+                            p.text_dim
+                        },
+                    )
                     .child(match self.qr.status.as_str() {
                         "expired" => t(lang, "login.qr.expired"),
                         "error" => self
@@ -2025,7 +2066,11 @@ impl MapleLinkApp {
                 .w_full()
                 .py(px(48.0))
                 .gap(px(16.0))
-                .child(crate::ui::anim::spinner("verify-relog-spin", 24.0, p.accent))
+                .child(crate::ui::anim::spinner(
+                    "verify-relog-spin",
+                    24.0,
+                    p.accent,
+                ))
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -2219,8 +2264,7 @@ impl MapleLinkApp {
                                     .await
                                 {
                                     let _ = this.update(cx, |app, cx| {
-                                        app.verify.captcha_image =
-                                            assets::decode_data_uri(&uri);
+                                        app.verify.captcha_image = assets::decode_data_uri(&uri);
                                         app.verify_captcha_input
                                             .update(cx, |i, cx| i.set_text("", cx));
                                         cx.notify();
@@ -2336,7 +2380,12 @@ impl MapleLinkApp {
             .flex_col()
             .items_center()
             .gap(px(12.0))
-            .child(img(assets::app_logo()).w(px(44.0)).h(px(44.0)).rounded(px(11.0)))
+            .child(
+                img(assets::app_logo())
+                    .w(px(44.0))
+                    .h(px(44.0))
+                    .rounded(px(11.0)),
+            )
             .child(
                 div()
                     .text_size(px(14.0))
@@ -2349,17 +2398,13 @@ impl MapleLinkApp {
                     .text_color(p.text_dim)
                     .child(t(lang, "login.gamepass_instruction")),
             )
-            .child(
-                div()
-                    .mt(px(4.0))
-                    .child(crate::ui::anim::shimmer_bar(
-                        "gp-wait-shimmer",
-                        128.0,
-                        4.0,
-                        p.surface,
-                        p.accent,
-                    )),
-            )
+            .child(div().mt(px(4.0)).child(crate::ui::anim::shimmer_bar(
+                "gp-wait-shimmer",
+                128.0,
+                4.0,
+                p.surface,
+                p.accent,
+            )))
             .child(
                 widgets::secondary_btn("gp-back", t(lang, "login.back_normal"), p).on_click(
                     cx.listener(|this, _, _, cx| {

@@ -22,9 +22,8 @@ pub fn seed_cookies_native(label: &str, cookies: &[SeedCookie]) -> Result<(), St
             let core: ICoreWebView2 = controller
                 .CoreWebView2()
                 .map_err(|e| format!("CoreWebView2: {e}"))?;
-            let core2: ICoreWebView2_2 = core
-                .cast()
-                .map_err(|e| format!("ICoreWebView2_2: {e}"))?;
+            let core2: ICoreWebView2_2 =
+                core.cast().map_err(|e| format!("ICoreWebView2_2: {e}"))?;
             let cookie_manager: ICoreWebView2CookieManager = core2
                 .CookieManager()
                 .map_err(|e| format!("CookieManager: {e}"))?;
@@ -91,9 +90,8 @@ pub fn clear_and_seed_cookies_native(label: &str, cookies: &[SeedCookie]) -> Res
             let core: ICoreWebView2 = controller
                 .CoreWebView2()
                 .map_err(|e| format!("CoreWebView2: {e}"))?;
-            let core2: ICoreWebView2_2 = core
-                .cast()
-                .map_err(|e| format!("ICoreWebView2_2: {e}"))?;
+            let core2: ICoreWebView2_2 =
+                core.cast().map_err(|e| format!("ICoreWebView2_2: {e}"))?;
             let cookie_manager: ICoreWebView2CookieManager = core2
                 .CookieManager()
                 .map_err(|e| format!("CookieManager: {e}"))?;

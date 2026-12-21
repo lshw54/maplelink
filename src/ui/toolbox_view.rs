@@ -6,13 +6,10 @@ use chrono::Datelike;
 use gpui::{div, img, prelude::*, px, rgb, rgba, ClipboardItem, Context, Hsla, SharedString};
 
 use crate::commands::{
-    auth as auth_cmd, client as client_cmd, passkey as pk_cmd, system as sys_cmd,
-    update as upd_cmd,
+    auth as auth_cmd, client as client_cmd, passkey as pk_cmd, system as sys_cmd, update as upd_cmd,
 };
 use crate::i18n::{t, tf};
-use crate::models::config::{
-    CloseBehavior, DefaultLoginView, Language, Theme, UpdateChannel,
-};
+use crate::models::config::{CloseBehavior, DefaultLoginView, Language, Theme, UpdateChannel};
 use crate::models::session::Region;
 use crate::ui::app::MapleLinkApp;
 use crate::ui::assets;
@@ -70,7 +67,9 @@ impl MapleLinkApp {
         let lang = &self.config.language;
         let compact = self.config.compact_ui;
 
-        let nav_groups: &[(&str, &[(ToolboxTab, &str, &str)])] = &[
+        type NavItem = (ToolboxTab, &'static str, &'static str);
+        type NavGroup = (&'static str, &'static [NavItem]);
+        let nav_groups: &[NavGroup] = &[
             (
                 "toolbox.nav_group.general",
                 &[
@@ -188,9 +187,7 @@ impl MapleLinkApp {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .whitespace_nowrap()
                         .cursor_pointer()
-                        .when(!active, |d| {
-                            d.hover(|s| s.bg(p.surface).text_color(p.text))
-                        })
+                        .when(!active, |d| d.hover(|s| s.bg(p.surface).text_color(p.text)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.toolbox_tab != tab {
                                 this.tab_anim_gen = this.tab_anim_gen.wrapping_add(1);
@@ -203,12 +200,7 @@ impl MapleLinkApp {
                             cx.notify();
                         }))
                         .child(icons::icon(icon_name, 14.0).text_color(fg))
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(label),
-                        )
+                        .child(div().overflow_hidden().whitespace_nowrap().child(label))
                         .into_any_element(),
                 );
             }
@@ -328,9 +320,7 @@ impl MapleLinkApp {
                                         this.go_back(window, cx);
                                     }))
                                     .child(icons::icon("arrow-left", 12.0).text_color(p.text_dim))
-                                    .when(!compact, |d| {
-                                        d.child(t(lang, "shared.titlebar.back"))
-                                    }),
+                                    .when(!compact, |d| d.child(t(lang, "shared.titlebar.back"))),
                             ),
                     ),
             )
@@ -455,17 +445,13 @@ impl MapleLinkApp {
                             .w(px(if compact { 184.0 } else { 226.0 }))
                             .flex_shrink_0()
                             .child(self.settings_search_input.clone())
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(9.0))
-                                    .top(px(9.0))
-                                    .child(icons::icon("search", 12.0).text_color(if has_query {
-                                        p.accent
-                                    } else {
-                                        p.text_faint
-                                    })),
-                            )
+                            .child(div().absolute().left(px(9.0)).top(px(9.0)).child(
+                                icons::icon("search", 12.0).text_color(if has_query {
+                                    p.accent
+                                } else {
+                                    p.text_faint
+                                }),
+                            ))
                             .when(has_query, |d| {
                                 d.child(
                                     div()
@@ -773,7 +759,11 @@ impl MapleLinkApp {
                 .into_any_element()];
 
             if is_dual {
-                let proj_row = |dot: gpui::Hsla, name: &'static str, name_col: gpui::Hsla, tag: Option<String>, desc: String| {
+                let proj_row = |dot: gpui::Hsla,
+                                name: &'static str,
+                                name_col: gpui::Hsla,
+                                tag: Option<String>,
+                                desc: String| {
                     div()
                         .flex()
                         .flex_col()
@@ -806,12 +796,7 @@ impl MapleLinkApp {
                                     )
                                 }),
                         )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(p.text_dim)
-                                .child(desc),
-                        )
+                        .child(div().text_size(px(11.5)).text_color(p.text_dim).child(desc))
                 };
                 body_children.push(
                     proj_row(
@@ -849,7 +834,8 @@ impl MapleLinkApp {
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.8))
                                 .on_click(|_, _, _| {
-                                    let _ = sys_cmd::open_external("https://github.com/pungin/Beanfun");
+                                    let _ =
+                                        sys_cmd::open_external("https://github.com/pungin/Beanfun");
                                 })
                                 .child("Beanfun ↗"),
                         )
@@ -862,9 +848,14 @@ impl MapleLinkApp {
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.8))
                                 .on_click(|_, _, _| {
-                                    let _ = sys_cmd::open_external("https://github.com/pungin/Beanfun/issues/323");
+                                    let _ = sys_cmd::open_external(
+                                        "https://github.com/pungin/Beanfun/issues/323",
+                                    );
                                 })
-                                .child(format!("{} ↗", t(lang, "announcement.dual_track.more_info_link"))),
+                                .child(format!(
+                                    "{} ↗",
+                                    t(lang, "announcement.dual_track.more_info_link")
+                                )),
                         )
                         .into_any_element(),
                 );
@@ -880,7 +871,12 @@ impl MapleLinkApp {
                         .on_click(move |_, _, _| {
                             let _ = sys_cmd::open_external(url);
                         })
-                        .child(div().text_size(px(10.5)).text_color(p.text_faint).child(name))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(p.text_faint)
+                                .child(name),
+                        )
                         .child(
                             div()
                                 .text_size(px(11.5))
@@ -987,10 +983,7 @@ impl MapleLinkApp {
                                         .child(t(lang, &format!("{prefix}.title"))),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(p.text_dim)
-                                        .child(date),
+                                    div().text_size(px(11.0)).text_color(p.text_dim).child(date),
                                 ),
                         )
                         .child(
@@ -1024,12 +1017,10 @@ impl MapleLinkApp {
             .gap(px(12.0))
             // Kind filter pills (`AnnouncementsTab.tsx`)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .children([("notice", notice_count), ("update", update_count)].into_iter().map(
-                        |(id, cnt)| {
+                div().flex().items_center().gap(px(6.0)).children(
+                    [("notice", notice_count), ("update", update_count)]
+                        .into_iter()
+                        .map(|(id, cnt)| {
                             let active = kind == id;
                             div()
                                 .id(SharedString::from(format!("ann-kind-{id}")))
@@ -1064,8 +1055,8 @@ impl MapleLinkApp {
                                         .text_color(p.text_faint)
                                         .child(cnt.to_string()),
                                 )
-                        },
-                    )),
+                        }),
+                ),
             )
             // List or empty
             .child(if shown.is_empty() {
@@ -1525,7 +1516,11 @@ impl MapleLinkApp {
             let k_open = m.key.clone();
             let k_rem = m.key.clone();
             let status_hint = if let Some(inst) = &m.installed {
-                format!("{} · {}", inst.version, t(lang, "settings.passkey_installed"))
+                format!(
+                    "{} · {}",
+                    inst.version,
+                    t(lang, "settings.passkey_installed")
+                )
             } else if self.toolbox.passkey_busy {
                 t(lang, "settings.passkey_installing")
             } else {
@@ -1566,8 +1561,8 @@ impl MapleLinkApp {
                             let k = k_rem.clone();
                             cx.spawn(async move |this, cx| {
                                 let rt2 = rt.clone();
-                                if let Ok(Ok(dto)) = rt
-                                    .spawn(async move {
+                                if let Ok(Ok(dto)) =
+                                    rt.spawn(async move {
                                         pk_cmd::passkey_manager_remove(k, &rt2).await
                                     })
                                     .await
@@ -1585,7 +1580,10 @@ impl MapleLinkApp {
             } else {
                 div().into_any_element()
             };
-            rows.push(widgets::setting_row(m.name, Some(status_hint), actions, p, true).into_any_element());
+            rows.push(
+                widgets::setting_row(m.name, Some(status_hint), actions, p, true)
+                    .into_any_element(),
+            );
         }
 
         if pk.source != "windows" {
@@ -1626,7 +1624,11 @@ impl MapleLinkApp {
                     .text_color(p.text_dim)
                     .child(t(lang, "settings.passkey_source_desc")),
             )
-            .child(widgets::section_card(t(lang, "toolbox.tabs.gamapass"), p, rows))
+            .child(widgets::section_card(
+                t(lang, "toolbox.tabs.gamapass"),
+                p,
+                rows,
+            ))
     }
 
     // -----------------------------------------------------------------------
@@ -1972,44 +1974,48 @@ impl MapleLinkApp {
                                     detecting,
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.toolbox.detecting_game_path {
-                                        return;
-                                    }
-                                    this.toolbox.detecting_game_path = true;
-                                    cx.notify();
-                                    let rt = this.rt.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let state = rt.state.clone();
-                                        let found = rt
-                                            .spawn(async move {
-                                                sys_cmd::detect_game_path(&state).await
-                                            })
-                                            .await;
-                                        let _ = this.update(cx, |a, cx| {
-                                            a.toolbox.detecting_game_path = false;
-                                            match found {
-                                                Ok(Ok(Some(path))) if !path.trim().is_empty() => {
-                                                    a.set_config_field("game_path", &path, cx);
-                                                    let msg = t(
-                                                        &a.config.language,
-                                                        "settings.detect_found",
-                                                    );
-                                                    a.push_toast(msg, ToastKind::Success, cx);
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if this.toolbox.detecting_game_path {
+                                            return;
+                                        }
+                                        this.toolbox.detecting_game_path = true;
+                                        cx.notify();
+                                        let rt = this.rt.clone();
+                                        cx.spawn(async move |this, cx| {
+                                            let state = rt.state.clone();
+                                            let found = rt
+                                                .spawn(async move {
+                                                    sys_cmd::detect_game_path(&state).await
+                                                })
+                                                .await;
+                                            let _ = this.update(cx, |a, cx| {
+                                                a.toolbox.detecting_game_path = false;
+                                                match found {
+                                                    Ok(Ok(Some(path)))
+                                                        if !path.trim().is_empty() =>
+                                                    {
+                                                        a.set_config_field("game_path", &path, cx);
+                                                        let msg = t(
+                                                            &a.config.language,
+                                                            "settings.detect_found",
+                                                        );
+                                                        a.push_toast(msg, ToastKind::Success, cx);
+                                                    }
+                                                    _ => {
+                                                        let msg = t(
+                                                            &a.config.language,
+                                                            "settings.detect_not_found",
+                                                        );
+                                                        a.push_toast(msg, ToastKind::Info, cx);
+                                                    }
                                                 }
-                                                _ => {
-                                                    let msg = t(
-                                                        &a.config.language,
-                                                        "settings.detect_not_found",
-                                                    );
-                                                    a.push_toast(msg, ToastKind::Info, cx);
-                                                }
-                                            }
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
-                                })),
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    },
+                                )),
                             )
                             .child(
                                 widgets::row_button(
@@ -2019,25 +2025,27 @@ impl MapleLinkApp {
                                     false,
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let rt = this.rt.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let state = rt.state.clone();
-                                        let picked = rt
-                                            .spawn(async move {
-                                                sys_cmd::open_file_dialog(&state).await
-                                            })
-                                            .await
-                                            .ok()
-                                            .flatten();
-                                        if let Some(path) = picked {
-                                            let _ = this.update(cx, |a, cx| {
-                                                a.set_config_field("game_path", &path, cx);
-                                            });
-                                        }
-                                    })
-                                    .detach();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        let rt = this.rt.clone();
+                                        cx.spawn(async move |this, cx| {
+                                            let state = rt.state.clone();
+                                            let picked = rt
+                                                .spawn(async move {
+                                                    sys_cmd::open_file_dialog(&state).await
+                                                })
+                                                .await
+                                                .ok()
+                                                .flatten();
+                                            if let Some(path) = picked {
+                                                let _ = this.update(cx, |a, cx| {
+                                                    a.set_config_field("game_path", &path, cx);
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    },
+                                )),
                             )
                             .when(gp_custom, |d| {
                                 d.child(
@@ -2048,9 +2056,11 @@ impl MapleLinkApp {
                                         false,
                                         p,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_config_field("game_path", "", cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.set_config_field("game_path", "", cx);
+                                        },
+                                    )),
                                 )
                             })
                             .into_any_element(),
@@ -2104,24 +2114,26 @@ impl MapleLinkApp {
                                     false,
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let rt = this.rt.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let picked = rt
-                                            .spawn(async move {
-                                                client_cmd::client_pick_folder(None, None).await
-                                            })
-                                            .await
-                                            .ok()
-                                            .flatten();
-                                        if let Some(dir) = picked {
-                                            let _ = this.update(cx, |a, cx| {
-                                                a.set_config_field("lrFallbackDir", &dir, cx);
-                                            });
-                                        }
-                                    })
-                                    .detach();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        let rt = this.rt.clone();
+                                        cx.spawn(async move |this, cx| {
+                                            let picked = rt
+                                                .spawn(async move {
+                                                    client_cmd::client_pick_folder(None, None).await
+                                                })
+                                                .await
+                                                .ok()
+                                                .flatten();
+                                            if let Some(dir) = picked {
+                                                let _ = this.update(cx, |a, cx| {
+                                                    a.set_config_field("lrFallbackDir", &dir, cx);
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    },
+                                )),
                             )
                             .when(lr_custom, |d| {
                                 d.child(
@@ -2132,9 +2144,11 @@ impl MapleLinkApp {
                                         false,
                                         p,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_config_field("lrFallbackDir", "", cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.set_config_field("lrFallbackDir", "", cx);
+                                        },
+                                    )),
                                 )
                             })
                             .into_any_element(),
@@ -2188,25 +2202,27 @@ impl MapleLinkApp {
                                     false,
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let rt = this.rt.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let state = rt.state.clone();
-                                        let picked = rt
-                                            .spawn(async move {
-                                                sys_cmd::open_file_dialog(&state).await
-                                            })
-                                            .await
-                                            .ok()
-                                            .flatten();
-                                        if let Some(path) = picked {
-                                            let _ = this.update(cx, |a, cx| {
-                                                a.set_config_field("classicNgmPath", &path, cx);
-                                            });
-                                        }
-                                    })
-                                    .detach();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        let rt = this.rt.clone();
+                                        cx.spawn(async move |this, cx| {
+                                            let state = rt.state.clone();
+                                            let picked = rt
+                                                .spawn(async move {
+                                                    sys_cmd::open_file_dialog(&state).await
+                                                })
+                                                .await
+                                                .ok()
+                                                .flatten();
+                                            if let Some(path) = picked {
+                                                let _ = this.update(cx, |a, cx| {
+                                                    a.set_config_field("classicNgmPath", &path, cx);
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    },
+                                )),
                             )
                             .when(ngm_custom, |d| {
                                 d.child(
@@ -2217,9 +2233,11 @@ impl MapleLinkApp {
                                         false,
                                         p,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_config_field("classicNgmPath", "", cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.set_config_field("classicNgmPath", "", cx);
+                                        },
+                                    )),
                                 )
                             })
                             .into_any_element(),
@@ -2846,11 +2864,7 @@ impl MapleLinkApp {
                 );
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .children(sections)
+        div().flex().flex_col().gap(px(14.0)).children(sections)
     }
 
     // -----------------------------------------------------------------------
@@ -2973,8 +2987,8 @@ impl MapleLinkApp {
                             let rt = this.rt.clone();
                             cx.spawn(async move |this, cx| {
                                 let rt2 = rt.clone();
-                                let res = rt
-                                    .spawn(async move {
+                                let res =
+                                    rt.spawn(async move {
                                         upd_cmd::check_update(Some(true), &rt2).await
                                     })
                                     .await;
@@ -2988,10 +3002,8 @@ impl MapleLinkApp {
                                         }
                                         Ok(Ok(None)) => {
                                             app.toolbox.update_checked_none = true;
-                                            let msg = t(
-                                                &app.config.language,
-                                                "toolbox.about.no_update",
-                                            );
+                                            let msg =
+                                                t(&app.config.language, "toolbox.about.no_update");
                                             app.push_toast(msg, ToastKind::Success, cx);
                                         }
                                         Ok(Err(e)) => {
@@ -3159,13 +3171,15 @@ impl MapleLinkApp {
                                     QQ_CONTACT,
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        QQ_CONTACT.to_string(),
-                                    ));
-                                    let msg = t(&this.config.language, "common.copied");
-                                    this.push_toast(msg, ToastKind::Success, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            QQ_CONTACT.to_string(),
+                                        ));
+                                        let msg = t(&this.config.language, "common.copied");
+                                        this.push_toast(msg, ToastKind::Success, cx);
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -3184,17 +3198,13 @@ impl MapleLinkApp {
     // -----------------------------------------------------------------------
     // Standalone Web-Launch Page (`WebLaunchPage.tsx` + `WebLaunchTab.tsx`)
     // -----------------------------------------------------------------------
-    pub fn render_web_launch_page(
-        &self,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    pub fn render_web_launch_page(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let lang = &self.config.language;
         let st = self.toolbox.web_launch_status.clone();
         let registered = st.as_ref().is_some_and(|s| s.registered);
-        let all_ready = st.as_ref().is_some_and(|s| {
-            s.exe_name_ok && s.game_path_ok && s.lr_ready && s.gamania_installed
-        });
+        let all_ready = st
+            .as_ref()
+            .is_some_and(|s| s.exe_name_ok && s.game_path_ok && s.lr_ready && s.gamania_installed);
         let cfg = &self.config;
 
         let banner_text = if !all_ready {
@@ -3473,9 +3483,11 @@ impl MapleLinkApp {
                                         false,
                                         p,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.refresh_web_launch_status(cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.refresh_web_launch_status(cx);
+                                        },
+                                    )),
                                 )
                                 .child(
                                     widgets::primary_btn(
@@ -3489,34 +3501,37 @@ impl MapleLinkApp {
                                         self.toolbox.web_launch_testing,
                                     )
                                     .h(px(30.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toolbox.web_launch_testing = true;
-                                        let rt = this.rt.clone();
-                                        cx.spawn(async move |this, cx| {
-                                            let state = rt.state.clone();
-                                            let (g, gm) = rt
-                                                .spawn(async move {
-                                                    let a = sys_cmd::web_launch_test_game(&state)
-                                                        .await
-                                                        .unwrap_or_default();
-                                                    let b = sys_cmd::web_launch_test_gamania()
-                                                        .await
-                                                        .unwrap_or_default();
-                                                    (a, b)
-                                                })
-                                                .await
-                                                .unwrap_or_default();
-                                            let _ = this.update(cx, |app, cx| {
-                                                app.toolbox.web_launch_testing = false;
-                                                app.toolbox.web_launch_test_game = Some(g);
-                                                app.toolbox.web_launch_test_gamania = Some(gm);
-                                                app.refresh_web_launch_status(cx);
-                                                cx.notify();
-                                            });
-                                        })
-                                        .detach();
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.toolbox.web_launch_testing = true;
+                                            let rt = this.rt.clone();
+                                            cx.spawn(async move |this, cx| {
+                                                let state = rt.state.clone();
+                                                let (g, gm) = rt
+                                                    .spawn(async move {
+                                                        let a =
+                                                            sys_cmd::web_launch_test_game(&state)
+                                                                .await
+                                                                .unwrap_or_default();
+                                                        let b = sys_cmd::web_launch_test_gamania()
+                                                            .await
+                                                            .unwrap_or_default();
+                                                        (a, b)
+                                                    })
+                                                    .await
+                                                    .unwrap_or_default();
+                                                let _ = this.update(cx, |app, cx| {
+                                                    app.toolbox.web_launch_testing = false;
+                                                    app.toolbox.web_launch_test_game = Some(g);
+                                                    app.toolbox.web_launch_test_gamania = Some(gm);
+                                                    app.refresh_web_launch_status(cx);
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                                 .into_any_element(),
                             p,

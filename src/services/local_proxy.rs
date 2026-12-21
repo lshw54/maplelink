@@ -178,7 +178,9 @@ async fn spawn_helper_proxy() -> std::io::Result<RunningProxy> {
     use std::process::Stdio;
 
     cleanup_stale_temp_dirs();
-    let work = tempfile::Builder::new().prefix("MapleLink-VPN-").tempdir()?;
+    let work = tempfile::Builder::new()
+        .prefix("MapleLink-VPN-")
+        .tempdir()?;
     let exe = work.path().join("MapleStory.exe");
     tokio::fs::copy(std::env::current_exe()?, &exe).await?;
 
@@ -613,7 +615,10 @@ async fn connect_via_http_proxy(proxy_addr: &str, target: &str) -> std::io::Resu
             break end;
         }
         if head.len() > 8192 {
-            return Err(Error::new(ErrorKind::InvalidData, "upstream proxy header too large"));
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "upstream proxy header too large",
+            ));
         }
     };
     let status_line = String::from_utf8_lossy(&head[..head_end]);
@@ -639,8 +644,7 @@ async fn connect_via_http_proxy(proxy_addr: &str, target: &str) -> std::io::Resu
 async fn connect_public(authority: &str) -> std::io::Result<TcpStream> {
     use std::io::{Error, ErrorKind};
 
-    let mut addrs: Vec<std::net::SocketAddr> =
-        tokio::net::lookup_host(authority).await?.collect();
+    let mut addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host(authority).await?.collect();
     // Try IPv4 ahead of IPv6 so broken IPv6 routes don't stall for 20+ seconds.
     addrs.sort_by_key(|a| a.is_ipv6());
 
@@ -650,11 +654,8 @@ async fn connect_public(authority: &str) -> std::io::Result<TcpStream> {
             tracing::warn!("webview proxy: refusing non-public target {authority}");
             continue;
         }
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(6),
-            TcpStream::connect(addr),
-        )
-        .await
+        match tokio::time::timeout(std::time::Duration::from_secs(6), TcpStream::connect(addr))
+            .await
         {
             Ok(Ok(stream)) => return Ok(stream),
             Ok(Err(e)) => last = Some(e),

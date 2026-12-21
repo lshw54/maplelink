@@ -1,7 +1,9 @@
 //! Native GPUI color palette & theme engine — faithful port of `globals.css`
 //! and `accent.ts` (Dark / Light / System + WCAG-contrast custom accent tinting).
 
-use gpui::{hsla, linear_color_stop, linear_gradient, point, px, rgb, rgba, Background, BoxShadow, Hsla};
+use gpui::{
+    hsla, linear_color_stop, linear_gradient, point, px, rgb, rgba, Background, BoxShadow, Hsla,
+};
 
 use crate::models::config::{FontSize, Theme};
 
@@ -148,9 +150,24 @@ impl Palette {
             )
         };
 
-        let accent_glow = hsla(accent.h, accent.s, accent.l, if is_light { 0.14 } else { 0.16 });
-        let input_focus_ring = hsla(accent.h, accent.s, accent.l, if is_light { 0.14 } else { 0.10 });
-        let glow_bg = hsla(accent.h, accent.s, accent.l, if is_light { 0.018 } else { 0.025 });
+        let accent_glow = hsla(
+            accent.h,
+            accent.s,
+            accent.l,
+            if is_light { 0.14 } else { 0.16 },
+        );
+        let input_focus_ring = hsla(
+            accent.h,
+            accent.s,
+            accent.l,
+            if is_light { 0.14 } else { 0.10 },
+        );
+        let glow_bg = hsla(
+            accent.h,
+            accent.s,
+            accent.l,
+            if is_light { 0.018 } else { 0.025 },
+        );
 
         Self {
             is_light,

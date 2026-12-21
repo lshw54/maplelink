@@ -255,12 +255,9 @@ pub fn client_free_space(dir: &str) -> Option<u64> {
     client_manager::free_space(std::path::Path::new(dir))
 }
 
-pub async fn client_pick_folder(
-    start_in: Option<String>,
-    title: Option<String>,
-) -> Option<String> {
-    let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title(title.as_deref().unwrap_or("Select the game folder"));
+pub async fn client_pick_folder(start_in: Option<String>, title: Option<String>) -> Option<String> {
+    let mut dialog =
+        rfd::AsyncFileDialog::new().set_title(title.as_deref().unwrap_or("Select the game folder"));
     if let Some(dir) = start_in.filter(|d| !d.is_empty()) {
         dialog = dialog.set_directory(dir);
     }

@@ -133,8 +133,16 @@ fn parse_ipip_json(body: &str) -> Option<(String, String)> {
         .unwrap_or_default()
         .to_string();
     let loc = data.get("location")?.as_array()?;
-    let c0 = loc.first().and_then(|s| s.as_str()).unwrap_or_default().trim();
-    let c1 = loc.get(1).and_then(|s| s.as_str()).unwrap_or_default().trim();
+    let c0 = loc
+        .first()
+        .and_then(|s| s.as_str())
+        .unwrap_or_default()
+        .trim();
+    let c1 = loc
+        .get(1)
+        .and_then(|s| s.as_str())
+        .unwrap_or_default()
+        .trim();
 
     let code = if c0 == "中国" || c0 == "中國" {
         if c1.contains("香港") {
@@ -217,10 +225,11 @@ async fn fetch_text(client: &reqwest::Client, url: &str) -> Option<String> {
     crate::services::http_util::read_capped_text(resp, 64 * 1024).await
 }
 
+type GeoProbeFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<(String, String)>> + Send>>;
+
 /// Race a list of provider futures and return the first `Some((ip, country))`.
-async fn race_providers(
-    futs: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = Option<(String, String)>> + Send>>>,
-) -> Option<(String, String)> {
+async fn race_providers(futs: Vec<GeoProbeFuture>) -> Option<(String, String)> {
     let mut set = tokio::task::JoinSet::new();
     for f in futs {
         set.spawn(f);
@@ -246,9 +255,7 @@ async fn geo_lookup(client: &reqwest::Client) -> (String, String) {
     let c3 = client.clone();
     let c4 = client.clone();
     let c5 = client.clone();
-    let tier1: Vec<
-        std::pin::Pin<Box<dyn std::future::Future<Output = Option<(String, String)>> + Send>>,
-    > = vec![
+    let tier1: Vec<GeoProbeFuture> = vec![
         Box::pin(async move {
             let body = fetch_text(&c1, "https://www.cloudflare.com/cdn-cgi/trace").await?;
             parse_cloudflare_trace(&body)
@@ -266,8 +273,11 @@ async fn geo_lookup(client: &reqwest::Client) -> (String, String) {
             parse_json_country(&body)
         }),
         Box::pin(async move {
-            let body =
-                fetch_text(&c5, "http://ip-api.com/json/?fields=status,countryCode,query").await?;
+            let body = fetch_text(
+                &c5,
+                "http://ip-api.com/json/?fields=status,countryCode,query",
+            )
+            .await?;
             parse_json_country(&body)
         }),
     ];
@@ -281,9 +291,7 @@ async fn geo_lookup(client: &reqwest::Client) -> (String, String) {
     // overseas probes were blocked/dropped.
     let d1 = client.clone();
     let d2 = client.clone();
-    let tier2: Vec<
-        std::pin::Pin<Box<dyn std::future::Future<Output = Option<(String, String)>> + Send>>,
-    > = vec![
+    let tier2: Vec<GeoProbeFuture> = vec![
         Box::pin(async move {
             let body = fetch_text(&d1, "https://myip.ipip.net/json").await?;
             parse_ipip_json(&body)
@@ -387,15 +395,11 @@ mod tests {
             Some(("203.1.1.1".into(), "HK".into()))
         );
         assert_eq!(
-            parse_pconline_json(
-                r#"{"ip":"61.1.1.1","pro":"","proCode":"999999","addr":"台湾省"}"#
-            ),
+            parse_pconline_json(r#"{"ip":"61.1.1.1","pro":"","proCode":"999999","addr":"台湾省"}"#),
             Some(("61.1.1.1".into(), "TW".into()))
         );
         assert_eq!(
-            parse_pconline_json(
-                r#"{"ip":"8.8.8.8","pro":"","proCode":"999999","addr":"美国"}"#
-            ),
+            parse_pconline_json(r#"{"ip":"8.8.8.8","pro":"","proCode":"999999","addr":"美国"}"#),
             None
         );
     }

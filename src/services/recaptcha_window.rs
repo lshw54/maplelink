@@ -246,8 +246,16 @@ pub async fn open_recaptcha_helper_window(
     let rt_msg = rt.clone();
     let on_msg: native_webview::MessageHandler = Arc::new(move |cmd, args| {
         if cmd == "submit_login_token" {
-            let token = args.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let s = args.get("step").and_then(|v| v.as_str()).unwrap_or("login").to_string();
+            let token = args
+                .get("token")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let s = args
+                .get("step")
+                .and_then(|v| v.as_str())
+                .unwrap_or("login")
+                .to_string();
             if token.len() > 50 {
                 deliver_recaptcha_token(&rt_msg, token, s);
             }

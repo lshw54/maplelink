@@ -45,24 +45,23 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use common::{env as cfg_env, matches_any, Config};
+use common::{Config, env as cfg_env, matches_any};
 use retour::RawDetour;
 
-use windows_sys::core::{BOOL, PCSTR, PCWSTR, PSTR, PWSTR};
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND, HANDLE, HMODULE,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND, GetLastError, HANDLE, HMODULE,
     HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, RECT, TRUE, WPARAM,
 };
 use windows_sys::Win32::Globalization::{
-    lstrlenA, lstrlenW, GetACP, GetCPInfo, GetLocaleInfoA, GetLocaleInfoW, GetOEMCP,
+    CP_UTF7, CPINFO, GetACP, GetCPInfo, GetLocaleInfoA, GetLocaleInfoW, GetOEMCP,
     GetSystemDefaultLCID, GetSystemDefaultLangID, GetSystemDefaultUILanguage, GetThreadLocale,
     GetUserDefaultLCID, GetUserDefaultLangID, GetUserDefaultUILanguage, IsDBCSLeadByte,
-    IsDBCSLeadByteEx, LCMapStringW, MultiByteToWideChar, WideCharToMultiByte, CPINFO, CP_UTF7,
-    LCMAP_TRADITIONAL_CHINESE,
+    IsDBCSLeadByteEx, LCMAP_TRADITIONAL_CHINESE, LCMapStringW, MultiByteToWideChar,
+    WideCharToMultiByte, lstrlenA, lstrlenW,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontA, CreateFontIndirectA, CreateFontIndirectW, CreateFontW, DrawTextA, DrawTextExA,
-    DrawTextExW, DrawTextW, DRAWTEXTPARAMS, HDC, HFONT, LF_FACESIZE, LOGFONTA, LOGFONTW,
+    CreateFontA, CreateFontIndirectA, CreateFontIndirectW, CreateFontW, DRAWTEXTPARAMS, DrawTextA,
+    DrawTextExA, DrawTextExW, DrawTextW, HDC, HFONT, LF_FACESIZE, LOGFONTA, LOGFONTW,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -75,34 +74,35 @@ use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleFileNameW, LoadLibraryExA, LoadLibraryExW,
 };
-use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
+use windows_sys::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Ole::{CF_TEXT, CF_UNICODETEXT};
 use windows_sys::Win32::System::ProcessStatus::{
     EnumProcessModules, GetModuleInformation, MODULEINFO,
 };
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessA, CreateProcessW, GetCurrentProcess, ResumeThread, CREATE_SUSPENDED,
-    PROCESS_INFORMATION, STARTUPINFOA, STARTUPINFOW,
+    CREATE_SUSPENDED, CreateProcessA, CreateProcessW, GetCurrentProcess, PROCESS_INFORMATION,
+    ResumeThread, STARTUPINFOA, STARTUPINFOW,
 };
 use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows_sys::Win32::UI::Controls::EM_REPLACESEL;
 use windows_sys::Win32::UI::Input::Ime::{
-    ImmGetCandidateListA, ImmGetCandidateListW, ImmGetCompositionStringA,
-    ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, CANDIDATELIST, GCS_COMPATTR,
-    GCS_COMPCLAUSE, GCS_COMPREADATTR, GCS_COMPREADCLAUSE, GCS_COMPREADSTR, GCS_COMPSTR,
-    GCS_CURSORPOS, GCS_DELTASTART, GCS_RESULTCLAUSE, GCS_RESULTREADCLAUSE, GCS_RESULTREADSTR,
-    GCS_RESULTSTR, HIMC,
+    CANDIDATELIST, GCS_COMPATTR, GCS_COMPCLAUSE, GCS_COMPREADATTR, GCS_COMPREADCLAUSE,
+    GCS_COMPREADSTR, GCS_COMPSTR, GCS_CURSORPOS, GCS_DELTASTART, GCS_RESULTCLAUSE,
+    GCS_RESULTREADCLAUSE, GCS_RESULTREADSTR, GCS_RESULTSTR, HIMC, ImmGetCandidateListA,
+    ImmGetCandidateListW, ImmGetCompositionStringA, ImmGetCompositionStringW, ImmGetContext,
+    ImmReleaseContext,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CB_ADDSTRING, CB_DIR, CB_FINDSTRING, CB_FINDSTRINGEXACT, CB_INSERTSTRING, CB_SELECTSTRING,
     CharNextA, CharNextExA, CharPrevA, CharPrevExA, CreateWindowExA, CreateWindowExW,
     DefWindowProcA, DefWindowProcW, GetWindowTextA, GetWindowTextLengthW, GetWindowTextW,
-    IsWindowUnicode, MessageBoxA, MessageBoxW, SendMessageA, SendMessageW, SetWindowTextA,
-    SetWindowTextW, CB_ADDSTRING, CB_DIR, CB_FINDSTRING, CB_FINDSTRINGEXACT, CB_INSERTSTRING,
-    CB_SELECTSTRING, LB_ADDSTRING, LB_DIR, LB_FINDSTRING, LB_FINDSTRINGEXACT, LB_INSERTSTRING,
-    LB_SELECTSTRING, WM_CHAR, WM_GETTEXT, WM_GETTEXTLENGTH, WM_IME_CHAR, WM_IME_COMPOSITION,
+    IsWindowUnicode, LB_ADDSTRING, LB_DIR, LB_FINDSTRING, LB_FINDSTRINGEXACT, LB_INSERTSTRING,
+    LB_SELECTSTRING, MessageBoxA, MessageBoxW, SendMessageA, SendMessageW, SetWindowTextA,
+    SetWindowTextW, WM_CHAR, WM_GETTEXT, WM_GETTEXTLENGTH, WM_IME_CHAR, WM_IME_COMPOSITION,
     WM_SETTEXT, WM_SETTINGCHANGE,
 };
+use windows_sys::core::{BOOL, PCSTR, PCWSTR, PSTR, PWSTR};
 
 const TIME_ZONE_ID_INVALID: u32 = 0xFFFF_FFFF;
 const MAX_PATH: usize = 260;
@@ -244,11 +244,17 @@ type FnCreateFontIndirectA = unsafe extern "system" fn(*const LOGFONTA) -> HFONT
 type FnGetClipboard = unsafe extern "system" fn(u32) -> HANDLE;
 type FnSetClipboard = unsafe extern "system" fn(u32, HANDLE) -> HANDLE;
 type FnCreateDirectoryA = unsafe extern "system" fn(PCSTR, *const SECURITY_ATTRIBUTES) -> BOOL;
-type FnCreateFileA =
-    unsafe extern "system" fn(PCSTR, u32, u32, *const SECURITY_ATTRIBUTES, u32, u32, HANDLE) -> HANDLE;
+type FnCreateFileA = unsafe extern "system" fn(
+    PCSTR,
+    u32,
+    u32,
+    *const SECURITY_ATTRIBUTES,
+    u32,
+    u32,
+    HANDLE,
+) -> HANDLE;
 type FnImmGetCompositionStringA = unsafe extern "system" fn(HIMC, u32, *mut c_void, u32) -> i32;
-type FnImmGetCandidateListA =
-    unsafe extern "system" fn(HIMC, u32, *mut CANDIDATELIST, u32) -> u32;
+type FnImmGetCandidateListA = unsafe extern "system" fn(HIMC, u32, *mut CANDIDATELIST, u32) -> u32;
 type FnLoadLibraryExW = unsafe extern "system" fn(PCWSTR, HANDLE, u32) -> HMODULE;
 type FnLoadLibraryExA = unsafe extern "system" fn(PCSTR, HANDLE, u32) -> HMODULE;
 type FnCreateProcessW = unsafe extern "system" fn(
@@ -324,10 +330,10 @@ unsafe fn consider_module(module: HMODULE) {
 
     let start = info.lpBaseOfDll as usize;
     let end = start + info.SizeOfImage as usize;
-    if let Ok(mut ranges) = excluded_ranges().lock() {
-        if !ranges.iter().any(|&(s, e)| s == start && e == end) {
-            ranges.push((start, end));
-        }
+    if let Ok(mut ranges) = excluded_ranges().lock()
+        && !ranges.iter().any(|&(s, e)| s == start && e == end)
+    {
+        ranges.push((start, end));
     }
     EXCLUSIONS_ACTIVE.store(true, Ordering::Relaxed);
 }
@@ -392,6 +398,7 @@ macro_rules! bypass {
 
 /// Invoke raw `WideCharToMultiByte` (trampoline when installed, or Win32 API
 /// directly in unit tests).
+#[allow(clippy::too_many_arguments)]
 unsafe fn raw_wc2mb(
     cp: u32,
     flags: u32,
@@ -684,7 +691,18 @@ unsafe extern "system" fn hook_wc2mb(
         config().codepage
     };
     let orig = unsafe { orig!(ORIG_WC2MB, FnWc2Mb) };
-    unsafe { orig(code_page, flags, wc, cch, mb, cb, default_char, used_default) }
+    unsafe {
+        orig(
+            code_page,
+            flags,
+            wc,
+            cch,
+            mb,
+            cb,
+            default_char,
+            used_default,
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -726,7 +744,14 @@ unsafe extern "system" fn hook_get_locale_info_a(
     data: PSTR,
     cch: i32,
 ) -> i32 {
-    bypass!(ORIG_GET_LOCALE_INFO_A, FnGetLocaleInfoA, locale, lc_type, data, cch);
+    bypass!(
+        ORIG_GET_LOCALE_INFO_A,
+        FnGetLocaleInfoA,
+        locale,
+        lc_type,
+        data,
+        cch
+    );
     let orig = unsafe { orig!(ORIG_GET_LOCALE_INFO_A, FnGetLocaleInfoA) };
     unsafe { orig(config().lcid, lc_type, data, cch) }
 }
@@ -737,7 +762,14 @@ unsafe extern "system" fn hook_get_locale_info_w(
     data: PWSTR,
     cch: i32,
 ) -> i32 {
-    bypass!(ORIG_GET_LOCALE_INFO_W, FnGetLocaleInfoW, locale, lc_type, data, cch);
+    bypass!(
+        ORIG_GET_LOCALE_INFO_W,
+        FnGetLocaleInfoW,
+        locale,
+        lc_type,
+        data,
+        cch
+    );
     let orig = unsafe { orig!(ORIG_GET_LOCALE_INFO_W, FnGetLocaleInfoW) };
     unsafe { orig(config().lcid, lc_type, data, cch) }
 }
@@ -780,7 +812,14 @@ unsafe extern "system" fn hook_char_prev_ex_a(
     current: PCSTR,
     flags: u32,
 ) -> PSTR {
-    bypass!(ORIG_CHAR_PREV, FnCharPrevExA, code_page, start, current, flags);
+    bypass!(
+        ORIG_CHAR_PREV,
+        FnCharPrevExA,
+        code_page,
+        start,
+        current,
+        flags
+    );
     let code_page = if code_page as u32 >= CP_UTF7 {
         code_page
     } else {
@@ -882,7 +921,14 @@ unsafe extern "system" fn hook_def_window_proc_a(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    bypass!(ORIG_DEF_WINDOW_PROC_A, FnDefWindowProcA, hwnd, msg, wparam, lparam);
+    bypass!(
+        ORIG_DEF_WINDOW_PROC_A,
+        FnDefWindowProcA,
+        hwnd,
+        msg,
+        wparam,
+        lparam
+    );
     if unsafe { IsWindowUnicode(hwnd) } != 0 {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
@@ -945,7 +991,14 @@ unsafe extern "system" fn hook_message_box_a(
     caption: PCSTR,
     style: u32,
 ) -> i32 {
-    bypass!(ORIG_MESSAGE_BOX_A, FnMessageBoxA, hwnd, text, caption, style);
+    bypass!(
+        ORIG_MESSAGE_BOX_A,
+        FnMessageBoxA,
+        hwnd,
+        text,
+        caption,
+        style
+    );
     let cp = config().codepage;
     let text_w = unsafe { ansi_to_wide(text, cp) };
     let caption_w = unsafe { ansi_to_wide(caption, cp) };
@@ -969,7 +1022,13 @@ unsafe extern "system" fn hook_set_window_text_a(hwnd: HWND, text: PCSTR) -> BOO
 }
 
 unsafe extern "system" fn hook_get_window_text_a(hwnd: HWND, buf: PSTR, max_count: i32) -> i32 {
-    bypass!(ORIG_GET_WINDOW_TEXT_A, FnGetWindowTextA, hwnd, buf, max_count);
+    bypass!(
+        ORIG_GET_WINDOW_TEXT_A,
+        FnGetWindowTextA,
+        hwnd,
+        buf,
+        max_count
+    );
     if buf.is_null() || max_count <= 0 {
         return 0;
     }
@@ -1000,7 +1059,14 @@ unsafe extern "system" fn hook_send_message_a(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    bypass!(ORIG_SEND_MESSAGE_A, FnSendMessageA, hwnd, msg, wparam, lparam);
+    bypass!(
+        ORIG_SEND_MESSAGE_A,
+        FnSendMessageA,
+        hwnd,
+        msg,
+        wparam,
+        lparam
+    );
     let cp = config().codepage;
     match msg {
         WM_SETTEXT | WM_SETTINGCHANGE | EM_REPLACESEL | CB_DIR | LB_DIR | CB_ADDSTRING
@@ -1075,7 +1141,15 @@ unsafe extern "system" fn hook_draw_text_a(
     rect: *mut RECT,
     format: u32,
 ) -> i32 {
-    bypass!(ORIG_DRAW_TEXT_A, FnDrawTextA, hdc, text, count, rect, format);
+    bypass!(
+        ORIG_DRAW_TEXT_A,
+        FnDrawTextA,
+        hdc,
+        text,
+        count,
+        rect,
+        format
+    );
     let cp = config().codepage;
     if let Some(wide) = unsafe { ansi_slice_to_wide(text, count, cp) } {
         let wlen = wide.len().saturating_sub(1) as i32;
@@ -1093,7 +1167,16 @@ unsafe extern "system" fn hook_draw_text_ex_a(
     format: u32,
     params: *const DRAWTEXTPARAMS,
 ) -> i32 {
-    bypass!(ORIG_DRAW_TEXT_EX_A, FnDrawTextExA, hdc, text, count, rect, format, params);
+    bypass!(
+        ORIG_DRAW_TEXT_EX_A,
+        FnDrawTextExA,
+        hdc,
+        text,
+        count,
+        rect,
+        format,
+        params
+    );
     let cp = config().codepage;
     if let Some(mut wide) = unsafe { ansi_slice_to_wide(text as PCSTR, count, cp) } {
         let wlen = wide.len().saturating_sub(1) as i32;
@@ -1330,7 +1413,7 @@ unsafe fn resolve_ansi_path(ptr: PCSTR, emul_cp: u32) -> Option<(Vec<u16>, Optio
     if len <= 0 {
         return Some((vec![0u16], None));
     }
-    let raw = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
+    let raw = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
     let has_non_ascii = raw.iter().any(|&b| b >= 0x80);
     let emul = unsafe { ansi_slice_to_wide(ptr, len, emul_cp) }?;
     if !has_non_ascii {
@@ -1365,12 +1448,12 @@ unsafe extern "system" fn hook_create_directory_a(
         return unsafe { CreateDirectoryW(null(), security) };
     };
     let ok = unsafe { CreateDirectoryW(primary.as_ptr(), security) };
-    if ok == 0 {
-        if let Some(fb) = fallback {
-            let err = unsafe { GetLastError() };
-            if err == ERROR_PATH_NOT_FOUND || err == ERROR_INVALID_NAME {
-                return unsafe { CreateDirectoryW(fb.as_ptr(), security) };
-            }
+    if ok == 0
+        && let Some(fb) = fallback
+    {
+        let err = unsafe { GetLastError() };
+        if err == ERROR_PATH_NOT_FOUND || err == ERROR_INVALID_NAME {
+            return unsafe { CreateDirectoryW(fb.as_ptr(), security) };
         }
     }
     ok
@@ -1422,25 +1505,22 @@ unsafe extern "system" fn hook_create_file_a(
             template_file,
         )
     };
-    if handle == INVALID_HANDLE_VALUE {
-        if let Some(fb) = fallback {
-            let err = unsafe { GetLastError() };
-            if err == ERROR_FILE_NOT_FOUND
-                || err == ERROR_PATH_NOT_FOUND
-                || err == ERROR_INVALID_NAME
-            {
-                return unsafe {
-                    CreateFileW(
-                        fb.as_ptr(),
-                        desired_access,
-                        share_mode,
-                        security,
-                        creation_disposition,
-                        flags_and_attributes,
-                        template_file,
-                    )
-                };
-            }
+    if handle == INVALID_HANDLE_VALUE
+        && let Some(fb) = fallback
+    {
+        let err = unsafe { GetLastError() };
+        if err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND || err == ERROR_INVALID_NAME {
+            return unsafe {
+                CreateFileW(
+                    fb.as_ptr(),
+                    desired_access,
+                    share_mode,
+                    security,
+                    creation_disposition,
+                    flags_and_attributes,
+                    template_file,
+                )
+            };
         }
     }
     handle
@@ -1473,7 +1553,16 @@ unsafe extern "system" fn hook_create_process_w(
     if caller_excluded() || config().should_skip_injection(&target) {
         return unsafe {
             orig(
-                app, cmd, proc_attrs, thread_attrs, inherit, flags, environment, cwd, startup, info,
+                app,
+                cmd,
+                proc_attrs,
+                thread_attrs,
+                inherit,
+                flags,
+                environment,
+                cwd,
+                startup,
+                info,
             )
         };
     }
@@ -1522,7 +1611,16 @@ unsafe extern "system" fn hook_create_process_a(
     if caller_excluded() || config().should_skip_injection(&target) {
         return unsafe {
             orig(
-                app, cmd, proc_attrs, thread_attrs, inherit, flags, environment, cwd, startup, info,
+                app,
+                cmd,
+                proc_attrs,
+                thread_attrs,
+                inherit,
+                flags,
+                environment,
+                cwd,
+                startup,
+                info,
             )
         };
     }
@@ -1576,11 +1674,7 @@ unsafe extern "system" fn hook_load_library_ex_w(
     module
 }
 
-unsafe extern "system" fn hook_load_library_ex_a(
-    name: PCSTR,
-    file: HANDLE,
-    flags: u32,
-) -> HMODULE {
+unsafe extern "system" fn hook_load_library_ex_a(name: PCSTR, file: HANDLE, flags: u32) -> HMODULE {
     let orig = unsafe { orig!(ORIG_LOAD_LIBRARY_EX_A, FnLoadLibraryExA) };
     let module = unsafe { orig(name, file, flags) };
     if !module.is_null() {
@@ -1622,7 +1716,14 @@ unsafe extern "system" fn hook_imm_get_composition_string_a(
     buf: *mut c_void,
     buf_len: u32,
 ) -> i32 {
-    bypass!(ORIG_IMM_COMP_A, FnImmGetCompositionStringA, himc, index, buf, buf_len);
+    bypass!(
+        ORIG_IMM_COMP_A,
+        FnImmGetCompositionStringA,
+        himc,
+        index,
+        buf,
+        buf_len
+    );
     let cp = config().codepage;
 
     match index {
@@ -1848,7 +1949,14 @@ unsafe extern "system" fn hook_imm_get_candidate_list_a(
     cand_list: *mut CANDIDATELIST,
     buf_len: u32,
 ) -> u32 {
-    bypass!(ORIG_IMM_CAND_A, FnImmGetCandidateListA, himc, index, cand_list, buf_len);
+    bypass!(
+        ORIG_IMM_CAND_A,
+        FnImmGetCandidateListA,
+        himc,
+        index,
+        cand_list,
+        buf_len
+    );
     let cp = config().codepage;
 
     let wsize = unsafe { ImmGetCandidateListW(himc, index, null_mut(), 0) };
@@ -1856,9 +1964,8 @@ unsafe extern "system" fn hook_imm_get_candidate_list_a(
         return 0;
     }
     let mut raw = vec![0u8; wsize as usize];
-    let got = unsafe {
-        ImmGetCandidateListW(himc, index, raw.as_mut_ptr() as *mut CANDIDATELIST, wsize)
-    };
+    let got =
+        unsafe { ImmGetCandidateListW(himc, index, raw.as_mut_ptr() as *mut CANDIDATELIST, wsize) };
     if got < 28 {
         return 0;
     }
@@ -1896,7 +2003,8 @@ unsafe extern "system" fn hook_imm_get_candidate_list_a(
         ansi_candidates.push(encoded);
     }
 
-    let built = build_ansi_candidate_list(style, selection, page_start, page_size, &ansi_candidates);
+    let built =
+        build_ansi_candidate_list(style, selection, page_start, page_size, &ansi_candidates);
     let needed = built.len() as u32;
     if cand_list.is_null() || buf_len == 0 {
         return needed;
@@ -1931,69 +2039,204 @@ fn install() -> Result<(), retour::Error> {
     attach!(list, GetACP, hook_get_acp, ORIG_GET_ACP);
     attach!(list, GetOEMCP, hook_get_oemcp, ORIG_GET_OEMCP);
     attach!(list, GetConsoleCP, hook_get_console_cp, ORIG_GET_CONSOLE_CP);
-    attach!(list, GetConsoleOutputCP, hook_get_console_output_cp, ORIG_GET_CONSOLE_OUTPUT_CP);
+    attach!(
+        list,
+        GetConsoleOutputCP,
+        hook_get_console_output_cp,
+        ORIG_GET_CONSOLE_OUTPUT_CP
+    );
     attach!(list, GetCPInfo, hook_get_cp_info, ORIG_GET_CP_INFO);
     attach!(list, MultiByteToWideChar, hook_mb2wc, ORIG_MB2WC);
     attach!(list, WideCharToMultiByte, hook_wc2mb, ORIG_WC2MB);
 
     // Locale ids.
-    attach!(list, GetThreadLocale, hook_get_thread_locale, ORIG_GET_THREAD_LOCALE);
-    attach!(list, GetSystemDefaultLCID, hook_get_system_default_lcid, ORIG_GET_SYS_LCID);
-    attach!(list, GetUserDefaultLCID, hook_get_user_default_lcid, ORIG_GET_USER_LCID);
-    attach!(list, GetSystemDefaultUILanguage, hook_get_system_default_ui_language, ORIG_GET_SYS_UILANG);
-    attach!(list, GetUserDefaultUILanguage, hook_get_user_default_ui_language, ORIG_GET_USER_UILANG);
-    attach!(list, GetSystemDefaultLangID, hook_get_system_default_langid, ORIG_GET_SYS_LANGID);
-    attach!(list, GetUserDefaultLangID, hook_get_user_default_langid, ORIG_GET_USER_LANGID);
-    attach!(list, GetLocaleInfoA, hook_get_locale_info_a, ORIG_GET_LOCALE_INFO_A);
-    attach!(list, GetLocaleInfoW, hook_get_locale_info_w, ORIG_GET_LOCALE_INFO_W);
+    attach!(
+        list,
+        GetThreadLocale,
+        hook_get_thread_locale,
+        ORIG_GET_THREAD_LOCALE
+    );
+    attach!(
+        list,
+        GetSystemDefaultLCID,
+        hook_get_system_default_lcid,
+        ORIG_GET_SYS_LCID
+    );
+    attach!(
+        list,
+        GetUserDefaultLCID,
+        hook_get_user_default_lcid,
+        ORIG_GET_USER_LCID
+    );
+    attach!(
+        list,
+        GetSystemDefaultUILanguage,
+        hook_get_system_default_ui_language,
+        ORIG_GET_SYS_UILANG
+    );
+    attach!(
+        list,
+        GetUserDefaultUILanguage,
+        hook_get_user_default_ui_language,
+        ORIG_GET_USER_UILANG
+    );
+    attach!(
+        list,
+        GetSystemDefaultLangID,
+        hook_get_system_default_langid,
+        ORIG_GET_SYS_LANGID
+    );
+    attach!(
+        list,
+        GetUserDefaultLangID,
+        hook_get_user_default_langid,
+        ORIG_GET_USER_LANGID
+    );
+    attach!(
+        list,
+        GetLocaleInfoA,
+        hook_get_locale_info_a,
+        ORIG_GET_LOCALE_INFO_A
+    );
+    attach!(
+        list,
+        GetLocaleInfoW,
+        hook_get_locale_info_w,
+        ORIG_GET_LOCALE_INFO_W
+    );
 
     // DBCS / traversal (both Ex and non-Ex variants for en-US CP 1252 hosts).
-    attach!(list, IsDBCSLeadByteEx, hook_is_dbcs_lead_byte_ex, ORIG_IS_DBCS);
-    attach!(list, IsDBCSLeadByte, hook_is_dbcs_lead_byte, ORIG_IS_DBCS_LEAD);
+    attach!(
+        list,
+        IsDBCSLeadByteEx,
+        hook_is_dbcs_lead_byte_ex,
+        ORIG_IS_DBCS
+    );
+    attach!(
+        list,
+        IsDBCSLeadByte,
+        hook_is_dbcs_lead_byte,
+        ORIG_IS_DBCS_LEAD
+    );
     attach!(list, CharNextExA, hook_char_next_ex_a, ORIG_CHAR_NEXT);
     attach!(list, CharPrevExA, hook_char_prev_ex_a, ORIG_CHAR_PREV);
     attach!(list, CharNextA, hook_char_next_a, ORIG_CHAR_NEXT_A);
     attach!(list, CharPrevA, hook_char_prev_a, ORIG_CHAR_PREV_A);
 
     // Time zone.
-    attach!(list, GetTimeZoneInformation, hook_get_time_zone_information, ORIG_GET_TZ);
+    attach!(
+        list,
+        GetTimeZoneInformation,
+        hook_get_time_zone_information,
+        ORIG_GET_TZ
+    );
 
     // Windows / messages / text rendering.
-    attach!(list, CreateWindowExA, hook_create_window_ex_a, ORIG_CREATE_WINDOW_EX_A);
-    attach!(list, DefWindowProcA, hook_def_window_proc_a, ORIG_DEF_WINDOW_PROC_A);
+    attach!(
+        list,
+        CreateWindowExA,
+        hook_create_window_ex_a,
+        ORIG_CREATE_WINDOW_EX_A
+    );
+    attach!(
+        list,
+        DefWindowProcA,
+        hook_def_window_proc_a,
+        ORIG_DEF_WINDOW_PROC_A
+    );
     attach!(list, MessageBoxA, hook_message_box_a, ORIG_MESSAGE_BOX_A);
     attach!(list, SendMessageA, hook_send_message_a, ORIG_SEND_MESSAGE_A);
-    attach!(list, SetWindowTextA, hook_set_window_text_a, ORIG_SET_WINDOW_TEXT_A);
-    attach!(list, GetWindowTextA, hook_get_window_text_a, ORIG_GET_WINDOW_TEXT_A);
+    attach!(
+        list,
+        SetWindowTextA,
+        hook_set_window_text_a,
+        ORIG_SET_WINDOW_TEXT_A
+    );
+    attach!(
+        list,
+        GetWindowTextA,
+        hook_get_window_text_a,
+        ORIG_GET_WINDOW_TEXT_A
+    );
     attach!(list, DrawTextA, hook_draw_text_a, ORIG_DRAW_TEXT_A);
     attach!(list, DrawTextExA, hook_draw_text_ex_a, ORIG_DRAW_TEXT_EX_A);
 
     // Fonts.
     attach!(list, CreateFontA, hook_create_font_a, ORIG_CREATE_FONT_A);
-    attach!(list, CreateFontIndirectA, hook_create_font_indirect_a, ORIG_CREATE_FONT_INDIRECT_A);
+    attach!(
+        list,
+        CreateFontIndirectA,
+        hook_create_font_indirect_a,
+        ORIG_CREATE_FONT_INDIRECT_A
+    );
 
     // Clipboard.
-    attach!(list, GetClipboardData, hook_get_clipboard_data, ORIG_GET_CLIPBOARD);
-    attach!(list, SetClipboardData, hook_set_clipboard_data, ORIG_SET_CLIPBOARD);
+    attach!(
+        list,
+        GetClipboardData,
+        hook_get_clipboard_data,
+        ORIG_GET_CLIPBOARD
+    );
+    attach!(
+        list,
+        SetClipboardData,
+        hook_set_clipboard_data,
+        ORIG_SET_CLIPBOARD
+    );
 
     // File system.
-    attach!(list, CreateDirectoryA, hook_create_directory_a, ORIG_CREATE_DIRECTORY_A);
+    attach!(
+        list,
+        CreateDirectoryA,
+        hook_create_directory_a,
+        ORIG_CREATE_DIRECTORY_A
+    );
     attach!(list, CreateFileA, hook_create_file_a, ORIG_CREATE_FILE_A);
 
     // Child-process propagation.
-    attach!(list, CreateProcessW, hook_create_process_w, ORIG_CREATE_PROCESS_W);
-    attach!(list, CreateProcessA, hook_create_process_a, ORIG_CREATE_PROCESS_A);
+    attach!(
+        list,
+        CreateProcessW,
+        hook_create_process_w,
+        ORIG_CREATE_PROCESS_W
+    );
+    attach!(
+        list,
+        CreateProcessA,
+        hook_create_process_a,
+        ORIG_CREATE_PROCESS_A
+    );
 
     // Module tracking for the caller-bypass (only matters with --no-hook).
     if !settings.no_hook.is_empty() {
-        attach!(list, LoadLibraryExW, hook_load_library_ex_w, ORIG_LOAD_LIBRARY_EX_W);
-        attach!(list, LoadLibraryExA, hook_load_library_ex_a, ORIG_LOAD_LIBRARY_EX_A);
+        attach!(
+            list,
+            LoadLibraryExW,
+            hook_load_library_ex_w,
+            ORIG_LOAD_LIBRARY_EX_W
+        );
+        attach!(
+            list,
+            LoadLibraryExA,
+            hook_load_library_ex_a,
+            ORIG_LOAD_LIBRARY_EX_A
+        );
     }
 
     // IME (composition string + candidate list).
     if settings.hook_ime {
-        attach!(list, ImmGetCompositionStringA, hook_imm_get_composition_string_a, ORIG_IMM_COMP_A);
-        attach!(list, ImmGetCandidateListA, hook_imm_get_candidate_list_a, ORIG_IMM_CAND_A);
+        attach!(
+            list,
+            ImmGetCompositionStringA,
+            hook_imm_get_composition_string_a,
+            ORIG_IMM_COMP_A
+        );
+        attach!(
+            list,
+            ImmGetCandidateListA,
+            hook_imm_get_candidate_list_a,
+            ORIG_IMM_CAND_A
+        );
     }
 
     if let Err(existing) = DETOURS.set(Mutex::new(list)) {
@@ -2050,10 +2293,7 @@ mod tests {
             expand_attrs_by_widths(&[0, 1, 2], &widths),
             vec![0, 1, 1, 2, 2]
         );
-        assert_eq!(
-            remap_clauses_by_widths(&[0, 1, 3], &widths),
-            vec![0, 1, 5]
-        );
+        assert_eq!(remap_clauses_by_widths(&[0, 1, 3], &widths), vec![0, 1, 5]);
     }
 
     #[test]
@@ -2073,10 +2313,7 @@ mod tests {
 
     #[test]
     fn existing_path_depth_prefers_real_zh_cn_folder_over_mojibake() {
-        let root = std::env::temp_dir().join(format!(
-            "rslh_depth_test_{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("rslh_depth_test_{}", std::process::id()));
         let zh_cn_dir = root.join("奶龙（管理员）").join("AppData");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&zh_cn_dir).unwrap();

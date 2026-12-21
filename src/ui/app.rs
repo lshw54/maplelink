@@ -166,8 +166,10 @@ impl MapleLinkApp {
         account_input.update(cx, |i, _| i.set_right_padding(32.0));
         password_input.update(cx, |i, _| i.set_right_padding(34.0));
         let totp_focus = cx.focus_handle();
-        let verify_auth_input = make_input(t(lang, "login.verify.auth_info_placeholder"), false, cx);
-        let verify_captcha_input = make_input(t(lang, "login.verify.captcha_placeholder"), false, cx);
+        let verify_auth_input =
+            make_input(t(lang, "login.verify.auth_info_placeholder"), false, cx);
+        let verify_captcha_input =
+            make_input(t(lang, "login.verify.captcha_placeholder"), false, cx);
         let add_account_input = make_input(t(lang, "launcher.add_account.prompt"), false, cx);
         let rename_input = make_input(t(lang, "launcher.context.edit_prompt"), false, cx);
         let tab_rename_input = cx.new(|cx| {
@@ -183,14 +185,17 @@ impl MapleLinkApp {
             inp.borderless = true;
             inp
         });
-        cx.subscribe(&tab_rename_input, |this, _, ev: &TextInputEvent, cx| match ev {
-            TextInputEvent::Submit(_) => this.commit_tab_rename(cx),
-            TextInputEvent::Cancel => {
-                this.editing_tab_id = None;
-                cx.notify();
-            }
-            _ => {}
-        })
+        cx.subscribe(
+            &tab_rename_input,
+            |this, _, ev: &TextInputEvent, cx| match ev {
+                TextInputEvent::Submit(_) => this.commit_tab_rename(cx),
+                TextInputEvent::Cancel => {
+                    this.editing_tab_id = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        )
         .detach();
         let export_pass_input = make_input(t(lang, "data.pass_placeholder"), true, cx);
         let import_pass_input = make_input(t(lang, "data.pass_placeholder"), true, cx);
@@ -211,29 +216,35 @@ impl MapleLinkApp {
             inp.radius = 8.0;
             inp
         });
-        cx.subscribe(&settings_search_input, |this, _, ev: &TextInputEvent, cx| match ev {
-            TextInputEvent::Changed(q) => {
-                this.toolbox.settings_search_query = q.clone();
-                cx.notify();
-            }
-            TextInputEvent::Cancel => {
-                this.toolbox.settings_search_query.clear();
-                cx.spawn(async move |this, cx| {
-                    let _ = this.update(cx, |app, cx| {
-                        app.settings_search_input.update(cx, |i, cx| i.set_text("", cx));
-                        cx.notify();
-                    });
-                })
-                .detach();
-                cx.notify();
-            }
-            _ => {}
-        })
+        cx.subscribe(
+            &settings_search_input,
+            |this, _, ev: &TextInputEvent, cx| match ev {
+                TextInputEvent::Changed(q) => {
+                    this.toolbox.settings_search_query = q.clone();
+                    cx.notify();
+                }
+                TextInputEvent::Cancel => {
+                    this.toolbox.settings_search_query.clear();
+                    cx.spawn(async move |this, cx| {
+                        let _ = this.update(cx, |app, cx| {
+                            app.settings_search_input
+                                .update(cx, |i, cx| i.set_text("", cx));
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                    cx.notify();
+                }
+                _ => {}
+            },
+        )
         .detach();
 
         // Keyboard navigation (Tab / Enter / Up-Down saved account cycle / Escape)
-        cx.subscribe_in(&account_input, window, |this, _, ev: &TextInputEvent, window, cx| {
-            match ev {
+        cx.subscribe_in(
+            &account_input,
+            window,
+            |this, _, ev: &TextInputEvent, window, cx| match ev {
                 TextInputEvent::FocusNext | TextInputEvent::Submit(_) => {
                     this.show_saved_dropdown = false;
                     this.password_input.update(cx, |i, cx| i.focus(window, cx));
@@ -249,11 +260,13 @@ impl MapleLinkApp {
                     cx.notify();
                 }
                 _ => {}
-            }
-        })
+            },
+        )
         .detach();
-        cx.subscribe_in(&password_input, window, |this, _, ev: &TextInputEvent, window, cx| {
-            match ev {
+        cx.subscribe_in(
+            &password_input,
+            window,
+            |this, _, ev: &TextInputEvent, window, cx| match ev {
                 TextInputEvent::Submit(_) => this.submit_normal_login(cx),
                 TextInputEvent::FocusPrev => {
                     this.account_input.update(cx, |i, cx| i.focus(window, cx));
@@ -263,24 +276,32 @@ impl MapleLinkApp {
                     cx.notify();
                 }
                 _ => {}
-            }
-        })
+            },
+        )
         .detach();
-        cx.subscribe_in(&verify_auth_input, window, |this, _, ev: &TextInputEvent, window, cx| {
-            if matches!(ev, TextInputEvent::FocusNext | TextInputEvent::Submit(_)) {
-                this.verify_captcha_input.update(cx, |i, cx| i.focus(window, cx));
-            }
-        })
+        cx.subscribe_in(
+            &verify_auth_input,
+            window,
+            |this, _, ev: &TextInputEvent, window, cx| {
+                if matches!(ev, TextInputEvent::FocusNext | TextInputEvent::Submit(_)) {
+                    this.verify_captcha_input
+                        .update(cx, |i, cx| i.focus(window, cx));
+                }
+            },
+        )
         .detach();
-        cx.subscribe_in(&verify_captcha_input, window, |this, _, ev: &TextInputEvent, window, cx| {
-            match ev {
+        cx.subscribe_in(
+            &verify_captcha_input,
+            window,
+            |this, _, ev: &TextInputEvent, window, cx| match ev {
                 TextInputEvent::Submit(_) => this.submit_verify(cx),
                 TextInputEvent::FocusPrev => {
-                    this.verify_auth_input.update(cx, |i, cx| i.focus(window, cx));
+                    this.verify_auth_input
+                        .update(cx, |i, cx| i.focus(window, cx));
                 }
                 _ => {}
-            }
-        })
+            },
+        )
         .detach();
 
         let initial_login_view = if config.region == Region::TW
@@ -293,12 +314,17 @@ impl MapleLinkApp {
 
         let ann_seen = sys_cmd::announcement_is_seen(ANNOUNCEMENT_ID, &rt);
         let guide_seen = sys_cmd::onboarding_is_seen(ONBOARDING_ID, &rt);
-        let (announcement_open, announcement_forced, announcement_countdown, onboarding_open, onboarding_pending) =
-            if !ann_seen {
-                (true, true, ANNOUNCEMENT_FORCED_SECONDS, false, !guide_seen)
-            } else {
-                (false, false, 0, !guide_seen, false)
-            };
+        let (
+            announcement_open,
+            announcement_forced,
+            announcement_countdown,
+            onboarding_open,
+            onboarding_pending,
+        ) = if !ann_seen {
+            (true, true, ANNOUNCEMENT_FORCED_SECONDS, false, !guide_seen)
+        } else {
+            (false, false, 0, !guide_seen, false)
+        };
 
         let position_restored = config.window_x.is_none() || config.window_y.is_none();
 
@@ -435,8 +461,7 @@ impl MapleLinkApp {
                     ent.update(cx, |this, _| {
                         this.hide_main_to_tray(window);
                     });
-                } else if let Some(raw_hwnd) =
-                    crate::ui::win32_window::raw_hwnd_from_window(window)
+                } else if let Some(raw_hwnd) = crate::ui::win32_window::raw_hwnd_from_window(window)
                 {
                     cx.foreground_executor()
                         .spawn(async move {
@@ -875,7 +900,8 @@ impl MapleLinkApp {
                 self.login_view = LoginView::Normal;
                 self.sync_window_size(window);
             }
-            "main_compact_1" | "main_compact_2" | "main_compact_5" | "main_compact_6" | "main_5" => {
+            "main_compact_1" | "main_compact_2" | "main_compact_5" | "main_compact_6"
+            | "main_5" => {
                 let compact = mode.contains("compact");
                 let count = if mode.ends_with("_1") {
                     1
@@ -905,22 +931,20 @@ impl MapleLinkApp {
                     created_at: "2024-01-09".into(),
                 });
                 accts.truncate(count);
-                self.sessions = vec![
-                    SessionTabData {
+                self.sessions = vec![SessionTabData {
+                    session_id: "dev-1".into(),
+                    session: SessionDto {
                         session_id: "dev-1".into(),
-                        session: SessionDto {
-                            session_id: "dev-1".into(),
-                            token: String::new(),
-                            account_name: "wl1999054@gmail.com".into(),
-                            region: "HK".into(),
-                            expires_at: String::new(),
-                        },
-                        game_accounts: accts,
-                        remain_point: 2500,
-                        account_limit_notice: String::new(),
-                        account_limit_max: 10,
+                        token: String::new(),
+                        account_name: "wl1999054@gmail.com".into(),
+                        region: "HK".into(),
+                        expires_at: String::new(),
                     },
-                ];
+                    game_accounts: accts,
+                    remain_point: 2500,
+                    account_limit_notice: String::new(),
+                    account_limit_max: 10,
+                }];
                 self.active_session_id = Some("dev-1".into());
                 self.selected_account_id = Some("ms_acct_001".into());
                 self.page = Page::Main;
@@ -1118,42 +1142,38 @@ impl MapleLinkApp {
         // 1. Broadcast AppEvent subscription
         let mut rx = self.rt.subscribe();
         let win_handle = window.window_handle();
-        cx.spawn(async move |this, cx| {
-            loop {
-                match rx.recv().await {
-                    Ok(ev) => {
-                        let res = this.update(cx, |app, cx| {
-                            app.handle_app_event(ev, win_handle, cx);
-                        });
-                        if res.is_err() {
-                            break;
-                        }
+        cx.spawn(async move |this, cx| loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let res = this.update(cx, |app, cx| {
+                        app.handle_app_event(ev, win_handle, cx);
+                    });
+                    if res.is_err() {
+                        break;
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => break,
                 }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
             }
         })
         .detach();
 
         // 2. Announcement 10s countdown tick
         if self.announcement_open && self.announcement_forced && self.announcement_countdown > 0 {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    let done = this
-                        .update(cx, |app, cx| {
-                            if !app.announcement_open || app.announcement_countdown == 0 {
-                                return true;
-                            }
-                            app.announcement_countdown = app.announcement_countdown.saturating_sub(1);
-                            cx.notify();
-                            app.announcement_countdown == 0
-                        })
-                        .unwrap_or(true);
-                    if done {
-                        break;
-                    }
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let done = this
+                    .update(cx, |app, cx| {
+                        if !app.announcement_open || app.announcement_countdown == 0 {
+                            return true;
+                        }
+                        app.announcement_countdown = app.announcement_countdown.saturating_sub(1);
+                        cx.notify();
+                        app.announcement_countdown == 0
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
                 }
             })
             .detach();
@@ -1161,69 +1181,65 @@ impl MapleLinkApp {
 
         // 3. Beanfun reachability heartbeat (every 5s)
         let rt_hb = self.rt.clone();
-        cx.spawn(async move |this, cx| {
-            loop {
-                let client = rt_hb.state.http_client.clone();
-                let res = rt_hb
-                    .spawn(async move {
-                        let t0 = std::time::Instant::now();
-                        let ok = client
-                            .head("https://tw.beanfun.com/favicon.ico")
-                            .timeout(Duration::from_secs(4))
-                            .send()
-                            .await
-                            .is_ok();
-                        (ok, t0.elapsed().as_millis() as u64)
-                    })
-                    .await
-                    .unwrap_or((false, 0));
+        cx.spawn(async move |this, cx| loop {
+            let client = rt_hb.state.http_client.clone();
+            let res = rt_hb
+                .spawn(async move {
+                    let t0 = std::time::Instant::now();
+                    let ok = client
+                        .head("https://tw.beanfun.com/favicon.ico")
+                        .timeout(Duration::from_secs(4))
+                        .send()
+                        .await
+                        .is_ok();
+                    (ok, t0.elapsed().as_millis() as u64)
+                })
+                .await
+                .unwrap_or((false, 0));
 
-                if this
-                    .update(cx, |app, cx| {
-                        app.heartbeat_online = res.0;
-                        app.heartbeat_ms = if res.0 { Some(res.1) } else { None };
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-                cx.background_executor().timer(Duration::from_secs(5)).await;
+            if this
+                .update(cx, |app, cx| {
+                    app.heartbeat_online = res.0;
+                    app.heartbeat_ms = if res.0 { Some(res.1) } else { None };
+                    cx.notify();
+                })
+                .is_err()
+            {
+                break;
             }
+            cx.background_executor().timer(Duration::from_secs(5)).await;
         })
         .detach();
 
         // 4. Game running status poll (every 3s)
         let rt_game = self.rt.clone();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(3)).await;
-                let state = rt_game.state.clone();
-                let (running, pid) = rt_game
-                    .spawn(async move {
-                        let r = launch_cmd::is_game_running(&state).await.unwrap_or(false);
-                        let p = if r {
-                            launch_cmd::get_game_pid(&state).await.unwrap_or(0)
-                        } else {
-                            0
-                        };
-                        (r, (p > 0).then_some(p))
-                    })
-                    .await
-                    .unwrap_or((false, None));
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let state = rt_game.state.clone();
+            let (running, pid) = rt_game
+                .spawn(async move {
+                    let r = launch_cmd::is_game_running(&state).await.unwrap_or(false);
+                    let p = if r {
+                        launch_cmd::get_game_pid(&state).await.unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    (r, (p > 0).then_some(p))
+                })
+                .await
+                .unwrap_or((false, None));
 
-                if this
-                    .update(cx, |app, cx| {
-                        if app.game_running != running || app.game_pid != pid {
-                            app.game_running = running;
-                            app.game_pid = pid;
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+            if this
+                .update(cx, |app, cx| {
+                    if app.game_running != running || app.game_pid != pid {
+                        app.game_running = running;
+                        app.game_pid = pid;
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {
+                break;
             }
         })
         .detach();
@@ -1258,13 +1274,7 @@ impl MapleLinkApp {
     ) {
         match ev {
             AppEvent::ConfigChanged(key) => {
-                let updated = self
-                    .rt
-                    .state
-                    .config
-                    .try_read()
-                    .ok()
-                    .map(|c| c.clone());
+                let updated = self.rt.state.config.try_read().ok().map(|c| c.clone());
                 if let Some(new_cfg) = updated {
                     let prev_region = self.config.region.clone();
                     let prev_compact = self.config.compact_ui;
@@ -1491,7 +1501,11 @@ impl MapleLinkApp {
                                     .w(px(34.0))
                                     .h(px(34.0))
                                     .cursor_pointer()
-                                    .text_color(if self.classic_mode { p.accent } else { p.text_dim })
+                                    .text_color(if self.classic_mode {
+                                        p.accent
+                                    } else {
+                                        p.text_dim
+                                    })
                                     .hover(|s| s.bg(p.surface_hover).text_color(p.accent))
                                     .active(|s| s.opacity(0.8))
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1506,11 +1520,13 @@ impl MapleLinkApp {
                                         this.sync_window_size(window);
                                         cx.notify();
                                     }))
-                                    .child(icons::icon("maple", 14.0).text_color(if self.classic_mode {
-                                        p.accent
-                                    } else {
-                                        p.text_dim
-                                    }))
+                                    .child(icons::icon("maple", 14.0).text_color(
+                                        if self.classic_mode {
+                                            p.accent
+                                        } else {
+                                            p.text_dim
+                                        },
+                                    ))
                                     .when(self.classic_mode, |d| {
                                         d.child(
                                             div()
@@ -1520,7 +1536,9 @@ impl MapleLinkApp {
                                                 .w(px(12.0))
                                                 .h(px(2.0))
                                                 .rounded(px(2.0))
-                                                .bg(gpui::hsla(p.accent.h, p.accent.s, p.accent.l, 0.7)),
+                                                .bg(gpui::hsla(
+                                                    p.accent.h, p.accent.s, p.accent.l, 0.7,
+                                                )),
                                         )
                                     }),
                             )
@@ -1536,7 +1554,11 @@ impl MapleLinkApp {
                                     .cursor_pointer()
                                     .text_size(px(11.0))
                                     .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(if !self.classic_mode { p.text_dim } else { p.text_faint })
+                                    .text_color(if !self.classic_mode {
+                                        p.text_dim
+                                    } else {
+                                        p.text_faint
+                                    })
                                     .hover(|s| s.bg(p.surface_hover).text_color(p.accent))
                                     .active(|s| s.opacity(0.8))
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1560,7 +1582,9 @@ impl MapleLinkApp {
                                                 .w(px(12.0))
                                                 .h(px(2.0))
                                                 .rounded(px(2.0))
-                                                .bg(gpui::hsla(p.accent.h, p.accent.s, p.accent.l, 0.7)),
+                                                .bg(gpui::hsla(
+                                                    p.accent.h, p.accent.s, p.accent.l, 0.7,
+                                                )),
                                         )
                                     }),
                             )
@@ -1703,7 +1727,11 @@ impl MapleLinkApp {
                     .text_size(px(10.5))
                     .text_color(p.text_dim)
                     .child(div().w(px(6.0)).h(px(6.0)).rounded(px(99.0)).bg(dot_color))
-                    .child(if self.heartbeat_online { "ONLINE" } else { "OFFLINE" })
+                    .child(if self.heartbeat_online {
+                        "ONLINE"
+                    } else {
+                        "OFFLINE"
+                    })
                     .child(div().text_color(p.text_faint).child(ms_str)),
             )
     }
@@ -1885,24 +1913,25 @@ impl Render for MapleLinkApp {
             .font_family(font)
             .bg(p.bg)
             .text_color(p.text)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.dismiss_popups(cx);
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.finish_drag_reorder(cx);
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.dismiss_popups(cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_drag_reorder(cx);
+                }),
+            )
             // Seamless full-window ambient warmth on Login/Main only — no hard 220px cutoff seam
             .when(show_ambient_glow, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .bg(gpui::linear_gradient(
-                            180.0,
-                            gpui::linear_color_stop(p.glow_bg, 0.0),
-                            gpui::linear_color_stop(gpui::transparent_black(), 1.0),
-                        )),
-                )
+                d.child(div().absolute().inset_0().bg(gpui::linear_gradient(
+                    180.0,
+                    gpui::linear_color_stop(p.glow_bg, 0.0),
+                    gpui::linear_color_stop(gpui::transparent_black(), 1.0),
+                )))
             })
             .child(self.render_titlebar(&p, cx))
             // Announcement strip (28px)
@@ -2017,20 +2046,16 @@ impl Render for MapleLinkApp {
                     .min_h_0()
                     .overflow_hidden()
                     .child(crate::ui::anim::fade_slide_in(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .size_full()
-                            .child(match self.page {
-                                Page::Login => {
-                                    self.render_login_page(&p, window, cx).into_any_element()
-                                }
-                                Page::Main => self.render_main_page(&p, cx).into_any_element(),
-                                Page::Toolbox => self.render_toolbox_page(&p, cx).into_any_element(),
-                                Page::WebLaunch => {
-                                    self.render_web_launch_page(&p, cx).into_any_element()
-                                }
-                            }),
+                        div().flex().flex_col().size_full().child(match self.page {
+                            Page::Login => {
+                                self.render_login_page(&p, window, cx).into_any_element()
+                            }
+                            Page::Main => self.render_main_page(&p, cx).into_any_element(),
+                            Page::Toolbox => self.render_toolbox_page(&p, cx).into_any_element(),
+                            Page::WebLaunch => {
+                                self.render_web_launch_page(&p, cx).into_any_element()
+                            }
+                        }),
                         ("page-fade", self.page_anim_gen),
                         180,
                         5.0,

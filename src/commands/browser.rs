@@ -68,7 +68,8 @@ pub async fn browser_bookmarks(rt: &AppRuntime) -> Result<Vec<Bookmark>, ErrorDt
     Ok(browser_window::bookmarks(&region, &token))
 }
 
-pub async fn browser_connection_info() -> Result<crate::services::tls_info::ConnectionInfo, ErrorDto> {
+pub async fn browser_connection_info() -> Result<crate::services::tls_info::ConnectionInfo, ErrorDto>
+{
     let state = off_thread(|| webview_nav::nav_state(VIEW)).await?;
     let url: url::Url = state.url.parse().map_err(|_| ErrorDto {
         code: "BROWSER_INVALID_URL".to_string(),

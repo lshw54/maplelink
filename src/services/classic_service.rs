@@ -408,10 +408,7 @@ pub fn self_check(_manual_path: &str) -> ClassicCheck {
 
 /// Open the classic portal for an already-authenticated session and auto-launch
 /// the game once it lands, reusing the session's cookies so no re-login is needed.
-pub async fn open_classic_login(
-    session_id: String,
-    rt: Arc<AppRuntime>,
-) -> Result<(), ErrorDto> {
+pub async fn open_classic_login(session_id: String, rt: Arc<AppRuntime>) -> Result<(), ErrorDto> {
     let state = &rt.state;
     let ss = if session_id.is_empty() {
         None

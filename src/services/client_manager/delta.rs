@@ -411,28 +411,26 @@ pub(super) async fn attempt(
         tracing::info!("TMS patch: applying preloaded {label} ({size} bytes)");
         (None, *size)
     } else {
-        let resp = match tokio::time::timeout(
-            std::time::Duration::from_secs(20),
-            client.get(&url).send(),
-        )
-        .await
-        {
-            Ok(Ok(r)) => match r.error_for_status() {
-                Ok(ok) => ok,
-                Err(e) => {
-                    tracing::warn!("TMS patch: {label} HTTP error: {e}");
+        let resp =
+            match tokio::time::timeout(std::time::Duration::from_secs(20), client.get(&url).send())
+                .await
+            {
+                Ok(Ok(r)) => match r.error_for_status() {
+                    Ok(ok) => ok,
+                    Err(e) => {
+                        tracing::warn!("TMS patch: {label} HTTP error: {e}");
+                        return None;
+                    }
+                },
+                Ok(Err(e)) => {
+                    tracing::warn!("TMS patch: {label} request failed: {e}");
                     return None;
                 }
-            },
-            Ok(Err(e)) => {
-                tracing::warn!("TMS patch: {label} request failed: {e}");
-                return None;
-            }
-            Err(_) => {
-                tracing::warn!("TMS patch: {label} initial request timed out");
-                return None;
-            }
-        };
+                Err(_) => {
+                    tracing::warn!("TMS patch: {label} initial request timed out");
+                    return None;
+                }
+            };
         let Some(n) = resp.content_length() else {
             tracing::warn!("TMS patch: {label} missing Content-Length");
             return None;

@@ -116,8 +116,11 @@ impl SessionState {
             }
         } else {
             let dynamic = reqwest::Proxy::custom(|_url| {
-                crate::services::local_proxy::port()
-                    .and_then(|port| format!("http://127.0.0.1:{port}").parse::<reqwest::Url>().ok())
+                crate::services::local_proxy::port().and_then(|port| {
+                    format!("http://127.0.0.1:{port}")
+                        .parse::<reqwest::Url>()
+                        .ok()
+                })
             });
             builder = builder.proxy(dynamic);
         }

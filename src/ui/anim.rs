@@ -43,10 +43,7 @@ pub fn popup_enter(el: gpui::Div, id: impl Into<ElementId>) -> AnyElement {
 }
 
 /// Smooth backdrop fade-in (160ms) for modals.
-pub fn modal_backdrop_enter(
-    el: gpui::Stateful<gpui::Div>,
-    id: impl Into<ElementId>,
-) -> AnyElement {
+pub fn modal_backdrop_enter(el: gpui::Stateful<gpui::Div>, id: impl Into<ElementId>) -> AnyElement {
     el.with_animation(
         id,
         Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
@@ -160,8 +157,8 @@ pub fn spring_toggle_inner(
     let border_off = p.border;
     let border_on = hsla(p.accent.h, p.accent.s, p.accent.l, 0.40);
 
-    let spring = SpringAnimation::new(SpringConfig::new(420.0, 32.0, 1.0))
-        .to(AnimationPhase::from(checked));
+    let spring =
+        SpringAnimation::new(SpringConfig::new(420.0, 32.0, 1.0)).to(AnimationPhase::from(checked));
 
     div()
         .relative()
@@ -174,19 +171,16 @@ pub fn spring_toggle_inner(
             let track_bg = phase.interpolate_clamped(off_track, on_track);
             let knob_bg = phase.interpolate_clamped(off_knob, on_knob);
             let track_border = phase.interpolate_clamped(border_off, border_on);
-            track
-                .bg(track_bg)
-                .border_color(track_border)
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(1.5))
-                        .left(px(knob_left))
-                        .w(px(13.0))
-                        .h(px(13.0))
-                        .rounded(px(99.0))
-                        .bg(knob_bg),
-                )
+            track.bg(track_bg).border_color(track_border).child(
+                div()
+                    .absolute()
+                    .top(px(1.5))
+                    .left(px(knob_left))
+                    .w(px(13.0))
+                    .h(px(13.0))
+                    .rounded(px(99.0))
+                    .bg(knob_bg),
+            )
         })
         .into_any_element()
 }

@@ -57,12 +57,18 @@ fn build_and_embed_locale_hook() {
     );
 
     let dll_path = hook_target_dir.join("release/maple_le.dll");
-    let dll_bytes = fs::read(&dll_path)
-        .unwrap_or_else(|e| panic!("failed to read built MapleLE DLL {}: {e}", dll_path.display()));
+    let dll_bytes = fs::read(&dll_path).unwrap_or_else(|e| {
+        panic!(
+            "failed to read built MapleLE DLL {}: {e}",
+            dll_path.display()
+        )
+    });
 
     let gz_path = out_dir.join("maple_le.dll.gz");
-    let mut encoder =
-        flate2::write::GzEncoder::new(Vec::with_capacity(dll_bytes.len() / 2), flate2::Compression::best());
+    let mut encoder = flate2::write::GzEncoder::new(
+        Vec::with_capacity(dll_bytes.len() / 2),
+        flate2::Compression::best(),
+    );
     encoder
         .write_all(&dll_bytes)
         .expect("gzip compress maple_le.dll");
