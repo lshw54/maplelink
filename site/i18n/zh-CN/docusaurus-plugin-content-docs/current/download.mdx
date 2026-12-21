@@ -21,7 +21,7 @@ pagination_prev: null
 ## 系统需求
 
 - Windows 10 或 11（64 位）
-- Microsoft Edge WebView2。通常已内置，[缺少时这样装](/faq#webview2)
+- 主界面采用原生 GPU 渲染，无需 WebView2 即可启动；仅 TW reCAPTCHA／GamaPass 等内嵌网页窗口需 Microsoft Edge WebView2（通常已内置，[缺少时这样装](/faq#webview2)）
 - 怀旧服另需 Nexon Game Manager，程序会自动检测并提示
 
 ## 确认文件是真的 {#verify}
@@ -63,9 +63,9 @@ Get-FileHash .\MapleLink.exe -Algorithm SHA256
 RWTREzu/m7GzZL+ob+fnHI6ktK+56Tw+gqQRv7hWCbSb/+z47yo5EBAy
 ```
 
-这条公钥同时编译在程序里，可以到 [update_signature.rs](https://github.com/lshw54/maplelink/blob/main/src-tauri/src/services/update_signature.rs) 对照，两处一致才算数。除非私钥遗失或外泄，它不会更换。
+这条公钥同时编译在程序里，可以到 [update_signature.rs](https://github.com/lshw54/maplelink/blob/main/src/services/update_signature.rs) 对照，两处一致才算数。除非私钥遗失或外泄，它不会更换。
 
-GitHub 上的 `MapleLink.exe.sig` 是 Tauri 格式，即 minisign 签名文件再经 base64 编码，验证前要先解码。到 [minisign 的 GitHub Releases](https://github.com/jedisct1/minisign/releases) 下载 Windows 版，解压得到 `minisign.exe`，不需安装。把它放到与 `MapleLink.exe`、`MapleLink.exe.sig` 相同的文件夹，然后在该文件夹运行：
+GitHub 上的 `MapleLink.exe.sig` 为经 base64 编码的 minisign 签名文件，验证前要先解码。到 [minisign 的 GitHub Releases](https://github.com/jedisct1/minisign/releases) 下载 Windows 版，解压得到 `minisign.exe`，不需安装。把它放到与 `MapleLink.exe`、`MapleLink.exe.sig` 相同的文件夹，然后在该文件夹运行：
 
 ```powershell
 [IO.File]::WriteAllBytes("MapleLink.exe.minisig", [Convert]::FromBase64String((Get-Content MapleLink.exe.sig -Raw).Trim()))

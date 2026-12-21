@@ -49,7 +49,7 @@ On the Download & install tab, press **Download and install** and pick an empty 
 - A file whose connection drops is retried automatically, up to three times. Errors a retry cannot fix, such as a file that does not exist, are reported straight away.
 - **At once** sets the maximum number of simultaneous downloads (6 by default). MapleLink adjusts the count based on file sizes and available disk space, keeping 1 GiB free. Replacing files can take less temporary space than the total size of your selection. If the queue has to wait for space, MapleLink shows how much to free and resumes automatically when there is enough room.
 
-When it finishes, point Settings → Game path at `MapleStory.exe` inside that folder.
+When it finishes, point Settings → Game & Paths → Game Path at `MapleStory.exe` inside that folder.
 
 ## Check and repair {#repair}
 
@@ -173,7 +173,7 @@ Automatic mode learns from the test: if the source it would ask first failed and
 
 If your accelerator routes traffic by process name, start it first and select **Gaming VPN mode**. MapleLink runs a background process named `MapleStory.exe` to fetch the manifest, pre-download patches and download game files. You can follow progress and control transfers in the same window. The process exits when the task finishes.
 
-If a direct request fails or returns only a cached copy, MapleLink shows a notice, enables this option and retries. It remembers the setting next time you open the manager. Clear the checkbox to try a direct connection again.
+If a direct request fails or returns only a cached copy, MapleLink shows a notice, enables this option and retries. This setting stays synced with Settings → Network & Updates → VPN / accelerator fix and is remembered next time you open the manager. Clear the checkbox to try a direct connection again.
 
 The Network tile reports the system proxy and connection test results. “No system proxy” alone cannot tell you whether a per-process accelerator is routing the download.
 
@@ -207,7 +207,7 @@ To drive the download yourself, press **Manual: save the torrent** on the Downlo
 1. Install a BitTorrent client, for example [qBittorrent](https://www.qbittorrent.org/).
 2. Open the saved torrent and pick where to save. You may rename the root folder to whatever you like.
 3. When it finishes you have a complete client folder.
-4. Back in MapleLink, point Settings → Game path at `MapleStory.exe` inside it.
+4. Back in MapleLink, point Settings → Game & Paths → Game Path at `MapleStory.exe` inside it.
 
 The torrent carries a web seed pointing at beanfun's CDN, so it downloads from the official server even with no other peers.
 

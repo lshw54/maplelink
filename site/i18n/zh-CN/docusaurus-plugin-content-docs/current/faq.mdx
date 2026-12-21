@@ -11,9 +11,11 @@ pagination_prev: null
 
 ## 安装与打开
 
-### 打不开、白屏、提示 WebView2 错误 {#webview2}
+### 内嵌验证窗口空白、打不开，或提示 WebView2 错误 {#webview2}
 
-程序需要「Microsoft Edge WebView2 运行时」才能显示界面。Windows 10 / 11 通常已内置；缺少时请手动安装。
+新版 MapleLink 的主界面改采原生 GPU 渲染（不依赖 WebView2 即可打开），仅内嵌网页窗口（TW 账密 reCAPTCHA、GamaPass、内置浏览器）仍需要「Microsoft Edge WebView2 运行时」。Windows 10 / 11 通常已内置；缺少时请手动安装。
+
+若觉得主界面或内嵌网页与游戏抢占显卡资源或画面卡顿，也可在工具箱的「设置 → 外观」开启「关闭硬件加速」（需重启程序）。
 
 <DemoBlank />
 
@@ -51,12 +53,13 @@ pagination_prev: null
 </details>
 ### 加速器认不到程序
 
-部分加速器只认得 `Beanfun.exe`。
+部分加速器只认得 `Beanfun.exe` 或 `MapleStory.exe`。
 
 <details>
 <summary>做法</summary>
 
-把 `MapleLink.exe` 改名为 `Beanfun.exe` 即可，功能完全相同。第一次打开时程序也会提示一键改名：
+- **免改名（推荐）**：在工具箱的「设置 → 连接与更新」开启 **VPN／加速器连接修复**（与「客户端管理 → 游戏 VPN／加速器模式」同步），程序会自动通过后台 `MapleStory.exe` 代理通道连接，无需手动改名。
+- **手动改名**：也可把 `MapleLink.exe` 改名为 `Beanfun.exe`，功能完全相同。第一次打开时程序也会提示一键改名：
 
 <DemoRename />
 
@@ -87,7 +90,7 @@ pagination_prev: null
 <summary>做法</summary>
 
 1. **换节点**：在加速器或 VPN 换一个节点再试；能直接连接的话，暂时关掉再试。
-2. **用加速器的人，确认程序已改名为 `Beanfun.exe`**：加速器是按进程名称加速的，没改名就认不到 MapleLink，流量根本没有经过节点。做法见上方「加速器认不到程序」。
+2. **用加速器的人，确认已开启「VPN／加速器连接修复」或已改名为 `Beanfun.exe`**：加速器是按进程名称加速的，若未开启「设置 → 连接与更新 → VPN／加速器连接修复」且未改名，流量可能没有经过节点。做法见上方「加速器认不到程序」。
 3. 无限重复验证的情况，换节点后请关掉程序重开，再登录一次。
 
 </details>
@@ -147,7 +150,7 @@ MapleLink 会根据 Windows 系统区域自动判断是否使用 Locale Remulato
 
 如果错误消息提示缺少 `VCRUNTIME140.dll`，请安装或修复 [Microsoft Visual C++ 可再发行组件包（x64）](https://aka.ms/vc14/vc_redist.x64.exe)，然后重新启动游戏。
 
-从 v0.6.4 起，如果用户的 AppData 路径无法用于区域模拟时，会自动选择兼容路径，例如 `%ProgramData%\MapleLink\lr`。也可以到工具箱的「设置 → 游戏 → 区域模拟备用文件夹」指定仅包含英文字母、数字及半角符号的路径。例如选择 `D:\`，需要使用备用位置时，组件会放在 `D:\MapleLink\lr`。
+从 v0.6.4 起，如果用户的 AppData 路径无法用于区域模拟时，会自动选择兼容路径，例如 `%ProgramData%\MapleLink\lr`。也可以到工具箱的「设置 → 游戏与路径 → 区域模拟备用文件夹」指定仅包含英文字母、数字及半角符号的路径。例如选择 `D:\`，需要使用备用位置时，组件会放在 `D:\MapleLink\lr`。
 
 如果问题仍然出现，请附上错误消息和日志反馈。[GitHub Issues](https://github.com/lshw54/maplelink/issues)
 

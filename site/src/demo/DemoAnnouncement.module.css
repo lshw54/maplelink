@@ -82,8 +82,9 @@
   width: 100%;
   padding: 10px;
   border-radius: 8px;
-  background: var(--ml-accent);
-  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: linear-gradient(135deg, var(--ml-accent), var(--ml-accent-dark));
+  color: var(--ml-on-accent);
   font-size: 13px;
   font-weight: 600;
   transition: opacity 0.2s;

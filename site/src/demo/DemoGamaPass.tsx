@@ -4,7 +4,7 @@ import { useT } from "./i18n";
 import { NATIVE_INPUT } from "./native";
 import UiFrame from "./UiFrame";
 import UiCoach from "./UiCoach";
-import UiToolbox from "./UiToolbox";
+import UiToolbox, { type ToolboxTabKey } from "./UiToolbox";
 import styles from "./DemoGamaPass.module.css";
 
 /**
@@ -14,7 +14,7 @@ import styles from "./DemoGamaPass.module.css";
  */
 export default function DemoGamaPass() {
   const t = useT();
-  const [tab, setTab] = useState("account_manager");
+  const [tab, setTab] = useState<ToolboxTabKey>("account_manager");
   const [source, setSource] = useState<"windows" | "bitwarden">("windows");
   const [installing, setInstalling] = useState(false);
   const [installed, setInstalled] = useState(false);

@@ -27,7 +27,7 @@ pagination_prev: null
 |------|------|
 | 你解压的文件夹 | `MapleLink.exe` 程序本身，加一份「webview2報錯看這.txt」 |
 | `%APPDATA%\com.maplelink.app\` | `config.ini` 设置、`accounts.dat` 与 `accounts.key` 加密后的账号密码、`lr\` 区域模拟用的 Locale Remulator 文件 |
-| `%LOCALAPPDATA%\com.maplelink.app\` | `logs\maplelink.log` 日志、`EBWebView\` WebView2 缓存 |
+| `%LOCALAPPDATA%\com.maplelink.app\` | `logs\maplelink.log` 日志、`EBWebView\` 内嵌网页（GamaPass／reCAPTCHA／内置浏览器）缓存 |
 
 要打开这些位置，按 <kbd>Win</kbd>+<kbd>R</kbd>，粘贴路径（例如 `%APPDATA%\com.maplelink.app`）再按 Enter。
 
@@ -47,9 +47,9 @@ pagination_prev: null
 
 </details>
 <details>
-<summary>窗口全白，或一打开就关闭</summary>
+<summary>内嵌验证窗口（GamaPass／reCAPTCHA）一片白或打不开</summary>
 
-电脑缺少 WebView2。依[常见问题的步骤](/faq#webview2)安装，约一分钟。
+新版 MapleLink 主界面采用原生渲染，无需 WebView2 即可启动；但部分需要浏览器的登录与验证窗口（如 TW 账密 reCAPTCHA、GamaPass、内置浏览器）仍需 WebView2。依[常见问题的步骤](/faq#webview2)安装，约一分钟。
 
 <DemoBlank />
 
@@ -92,11 +92,11 @@ pagination_prev: null
 
 ## 5. 设置游戏路径 {#game-path}
 
-要手动指定路径，打开标题栏右上角的工具箱，进入「设置 → 游戏」，点「游戏路径」旁的「浏览」，选择 `MapleStory.exe`。
+要自动检测或手动指定路径，打开标题栏右上角的工具箱，进入「设置 → 游戏与路径」，点「游戏路径」旁的「自动检测」或「浏览」，选择 `MapleStory.exe`。新版统一设置中心也支持直接在页首搜索设置项。
 
 还没有安装游戏，或客户端损坏需要修复，见[游戏客户端](/client)。
 
-**v0.6.4 起的自动检测**
+**自动检测规则**
 
 MapleLink 会优先使用手动指定的路径。选择「重置」后，会先查找 MapleLink 程序所在文件夹内的 `MapleStory.exe`，再检查 Windows 注册表。两处都找不到时，可以在启动提示中直接选择游戏程序。
 
@@ -144,7 +144,7 @@ OTP 有时效，获取后请立即使用。
 <details>
 <summary>阻止自动更新</summary>
 
-在工具箱「高级」开启后，游戏启动时自动关闭 `Patcher.exe`。平时建议保持关闭。
+在工具箱的「设置 → 启动与登录」开启后，游戏启动时自动关闭 `Patcher.exe`。平时建议保持关闭。
 
 <DemoSettings focus="patcher" />
 

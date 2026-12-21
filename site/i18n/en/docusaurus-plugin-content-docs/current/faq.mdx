@@ -11,9 +11,11 @@ Grouped by situation. Expand the block under a question for the fix.
 
 ## Installing and opening
 
-### Won't open, blank window, or a WebView2 error {#webview2}
+### Embedded verification popup is blank, won't open, or shows a WebView2 error {#webview2}
 
-The app needs the Microsoft Edge WebView2 Runtime to draw its interface. Windows 10 / 11 normally ship with it; install it by hand if it is missing.
+MapleLink's main interface uses native GPU rendering and starts without WebView2. Only embedded web popups (TW reCAPTCHA, GamaPass, built-in browser) still need the Microsoft Edge WebView2 Runtime. Windows 10 / 11 normally ship with it; install it by hand if it is missing.
+
+If you want MapleLink to avoid using GPU resources alongside the game, you can enable **Disable hardware acceleration** under Toolbox → Settings → Appearance (restart required).
 
 <DemoBlank />
 
@@ -49,12 +51,13 @@ Once the SHA256 matches, add the file to your antivirus allow list. If the SHA25
 </details>
 ### My accelerator does not see the app
 
-Some accelerators only recognise `Beanfun.exe`.
+Some accelerators only recognise `Beanfun.exe` or `MapleStory.exe`.
 
 <details>
 <summary>Fix</summary>
 
-Rename `MapleLink.exe` to `Beanfun.exe`; nothing else changes. The app also offers to do this on first launch:
+- **No rename needed (recommended)**: enable **VPN / accelerator fix** under Toolbox → Settings → Network & Updates (synced with Client Manager's Gaming VPN mode) to route login, embedded webviews, and downloads through a background `MapleStory.exe` helper automatically.
+- **Manual rename**: you can also rename `MapleLink.exe` to `Beanfun.exe`; nothing else changes. The app also offers to do this on first launch:
 
 <DemoRename />
 
@@ -85,7 +88,7 @@ With an accelerator or VPN, an unstable node or one Beanfun rejects shows up in 
 <summary>Fix</summary>
 
 1. **Change node**: pick another node in the accelerator or VPN; if you can connect directly, turn it off and try again.
-2. **Accelerator users, make sure the app is renamed to `Beanfun.exe`**: accelerators route by process name, so an unrenamed MapleLink is not recognised and its traffic never goes through the node. See "My accelerator does not see the app" above.
+2. **Accelerator users, enable “VPN / accelerator fix” or rename the app to `Beanfun.exe`**: accelerators route by process name; without Settings → Network & Updates → VPN / accelerator fix or renaming, traffic may bypass your node. See "My accelerator does not see the app" above.
 3. For the endless verification loop, close the app after changing node, reopen it and sign in again.
 
 </details>
@@ -145,7 +148,7 @@ MapleLink uses the Windows system locale to decide whether to launch the game th
 
 If the error says `VCRUNTIME140.dll` is missing, install or repair the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) and try launching the game again.
 
-From v0.6.4, if the user's AppData path cannot be used for Locale Remulator, MapleLink will choose a compatible path such as `%ProgramData%\MapleLink\lr`. To set your own ASCII path, go to Toolbox → Settings → Game → Locale Remulator backup folder. For example, if you choose `D:\`, MapleLink will put the files in `D:\MapleLink\lr` when it needs the backup folder.
+From v0.6.4, if the user's AppData path cannot be used for Locale Remulator, MapleLink will choose a compatible path such as `%ProgramData%\MapleLink\lr`. To set your own ASCII path, go to Toolbox → Settings → Game & Paths → Locale Remulator backup folder. For example, if you choose `D:\`, MapleLink will put the files in `D:\MapleLink\lr` when it needs the backup folder.
 
 If the problem persists, include the error message and log when reporting it. [GitHub Issues](https://github.com/lshw54/maplelink/issues)
 

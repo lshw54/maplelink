@@ -6,8 +6,8 @@ import UiCoach from "./UiCoach";
 import styles from "./DemoBlank.module.css";
 
 /**
- * What a PC without WebView2 shows: the window opens, but there is nothing to
- * draw the interface with, so it stays plain white (or closes at once).
+ * What an embedded webview popup (reCAPTCHA / GamaPass / built-in browser)
+ * looks like on a PC without WebView2: the popup stays plain white or closes.
  */
 export default function DemoBlank() {
   const t = useT();
@@ -23,7 +23,11 @@ export default function DemoBlank() {
         </div>
       </UiFrame>
       <UiCoach>
-        {t("整個視窗一片白、沒有任何文字，或一開啟就自己關掉，就是缺少 WebView2。", "整个窗口一片白、没有任何文字，或一打开就自己关掉，就是缺少 WebView2。", "An all-white window with no text, or one that closes by itself, means WebView2 is missing.")}
+        {t(
+          "新版主介面已改為原生渲染，不需 WebView2 即可開啟；僅當內嵌驗證視窗（如 GamaPass／reCAPTCHA）一片白或無法開啟時，才需安裝 WebView2。",
+          "新版主界面已改为原生渲染，无需 WebView2 即可打开；仅当内嵌验证窗口（如 GamaPass／reCAPTCHA）一片白或无法打开时，才需安装 WebView2。",
+          "The native main UI starts without WebView2; only if an embedded popup (GamaPass / reCAPTCHA) stays blank or fails to open do you need to install WebView2.",
+        )}
       </UiCoach>
     </div>
   );

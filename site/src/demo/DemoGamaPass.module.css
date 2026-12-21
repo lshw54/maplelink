@@ -56,21 +56,25 @@
 }
 .gp__seg {
   display: inline-flex;
+  gap: 2px;
   padding: 2px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: var(--ml-surface);
+  border: 1px solid var(--ml-border);
+  background: var(--tb-input);
 }
 .gp__segbtn {
-  padding: 4px 10px;
+  padding: 3.5px 10px;
   border-radius: 6px;
+  border: 1px solid transparent;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ml-dim);
 }
 .gp__segbtn--on {
-  background: var(--ml-accent);
-  color: #fff;
+  background: linear-gradient(135deg, var(--ml-accent), var(--ml-accent-dark));
+  border-color: rgba(255, 255, 255, 0.14);
+  font-weight: 600;
+  color: var(--ml-on-accent);
 }
 .gp__actions {
   display: flex;
