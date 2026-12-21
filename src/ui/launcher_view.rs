@@ -630,6 +630,19 @@ impl MapleLinkApp {
                                         )
                                     })
                                     // Signature 72×72 Circular PLAY Orb (refined elevation, no glaring halo)
+                                    .when(self.onboarding_spotlight() == Some("play"), |d| {
+                                        d.child(
+                                            div()
+                                                .px(px(8.0))
+                                                .py(px(2.0))
+                                                .rounded(px(99.0))
+                                                .bg(p.accent)
+                                                .text_color(p.on_accent)
+                                                .text_size(px(10.0))
+                                                .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                                .child(format!("② {}", t(lang, "launcher.play"))),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .id("btn-play-main")
@@ -640,9 +653,22 @@ impl MapleLinkApp {
                                             .h(px(72.0))
                                             .rounded(px(99.0))
                                             .bg(p.play_gradient())
-                                            .border_1()
-                                            .border_color(rgba(0xffffff24))
-                                            .shadow(p.accent_shadow(14.0, 3.0))
+                                            .when(
+                                                self.onboarding_spotlight() == Some("play"),
+                                                |d| {
+                                                    d.border_2()
+                                                        .border_color(p.on_accent)
+                                                        .shadow(p.accent_shadow(26.0, 0.0))
+                                                },
+                                            )
+                                            .when(
+                                                self.onboarding_spotlight() != Some("play"),
+                                                |d| {
+                                                    d.border_1()
+                                                        .border_color(rgba(0xffffff24))
+                                                        .shadow(p.accent_shadow(14.0, 3.0))
+                                                },
+                                            )
                                             .text_color(p.on_accent)
                                             .text_size(px(12.0))
                                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
@@ -899,6 +925,36 @@ impl MapleLinkApp {
                                     .when(acct_can_scroll, |d| d.overflow_y_scroll())
                                     .when(!acct_can_scroll, |d| d.overflow_hidden())
                                     .p(px(12.0))
+                                    .when(self.onboarding_spotlight() == Some("play"), |d| {
+                                        d.m(px(6.0))
+                                            .rounded(px(10.0))
+                                            .bg(p.accent_soft)
+                                            .border_2()
+                                            .border_color(p.accent)
+                                            .shadow(p.accent_shadow(16.0, 0.0))
+                                    })
+                                    .when(self.onboarding_spotlight() == Some("play"), |d| {
+                                        d.child(
+                                            div()
+                                                .mb(px(6.0))
+                                                .flex()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .px(px(8.0))
+                                                        .py(px(2.0))
+                                                        .rounded(px(99.0))
+                                                        .bg(p.accent)
+                                                        .text_color(p.on_accent)
+                                                        .text_size(px(10.0))
+                                                        .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                                        .child(format!(
+                                                            "① {}",
+                                                            t(lang, "login.username")
+                                                        )),
+                                                ),
+                                        )
+                                    })
                                     .child(self.render_account_grid(false, p, cx)),
                             )
                             // OTP panel
@@ -1553,10 +1609,31 @@ impl MapleLinkApp {
     // -----------------------------------------------------------------------
     fn render_account_grid(&self, compact: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let lang = &self.config.language;
-        let accounts = self
-            .active_session()
-            .map(|s| s.game_accounts.clone())
-            .unwrap_or_default();
+        let is_tour_demo = self.onboarding_spotlight() == Some("play") && self.sessions.is_empty();
+        let accounts = if is_tour_demo {
+            vec![
+                crate::commands::account::GameAccountDto {
+                    id: "maple_demo01".to_string(),
+                    display_name: "MapleStory #1".to_string(),
+                    game_type: "610074".to_string(),
+                    sn: "1".to_string(),
+                    status: "normal".to_string(),
+                    created_at: String::new(),
+                },
+                crate::commands::account::GameAccountDto {
+                    id: "maple_demo02".to_string(),
+                    display_name: "MapleStory #2".to_string(),
+                    game_type: "610074".to_string(),
+                    sn: "2".to_string(),
+                    status: "normal".to_string(),
+                    created_at: String::new(),
+                },
+            ]
+        } else {
+            self.active_session()
+                .map(|s| s.game_accounts.clone())
+                .unwrap_or_default()
+        };
         let is_list = compact || self.config.account_view_mode == AccountViewMode::List;
 
         div()
@@ -2363,11 +2440,15 @@ impl MapleLinkApp {
     // -----------------------------------------------------------------------
     fn render_otp_panel(&self, _compact: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let lang = &self.config.language;
-        let current_otp = self
-            .selected_account_id
-            .as_ref()
-            .and_then(|id| self.otp_by_account.get(id))
-            .map(|c| c.otp.clone());
+        let is_tour_demo = self.onboarding_spotlight() == Some("play") && self.sessions.is_empty();
+        let current_otp = if is_tour_demo {
+            Some("842916".to_string())
+        } else {
+            self.selected_account_id
+                .as_ref()
+                .and_then(|id| self.otp_by_account.get(id))
+                .map(|c| c.otp.clone())
+        };
         let has_otp = current_otp.is_some();
         let copied = self.otp_copied && has_otp;
         // Match original `OtpPanel.tsx` monospace + wide letter spacing (`tracking-[4px]`)

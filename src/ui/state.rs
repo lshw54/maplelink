@@ -32,6 +32,16 @@ pub const ONBOARDING_PAGES: &[(&str, &str)] = &[
     ("captcha", "lock"),
 ];
 
+/// Snapshot of the user's page/mode before starting the interactive tour, so
+/// finishing or skipping onboarding restores exactly where they were.
+#[derive(Debug, Clone)]
+pub struct OnboardingReturnState {
+    pub page: Page,
+    pub classic_mode: bool,
+    pub login_view: LoginView,
+    pub toolbox_tab: ToolboxTab,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Login,

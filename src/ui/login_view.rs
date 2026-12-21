@@ -1417,12 +1417,22 @@ impl MapleLinkApp {
                     .py(px(9.0))
                     .rounded(px(8.0))
                     .cursor_pointer()
-                    .bg(if self.config.cafe_mode { p.accent_soft } else { p.surface })
-                    .border_1()
-                    .border_color(if self.config.cafe_mode {
-                        p.accent_border
+                    .bg(if self.config.cafe_mode || self.onboarding_spotlight() == Some("cafe") {
+                        p.accent_soft
                     } else {
-                        p.border
+                        p.surface
+                    })
+                    .when(self.onboarding_spotlight() == Some("cafe"), |d| {
+                        d.border_2()
+                            .border_color(p.accent)
+                            .shadow(p.accent_shadow(18.0, 0.0))
+                    })
+                    .when(self.onboarding_spotlight() != Some("cafe"), |d| {
+                        d.border_1().border_color(if self.config.cafe_mode {
+                            p.accent_border
+                        } else {
+                            p.border
+                        })
                     })
                     .hover(|s| s.border_color(p.accent_border))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1487,6 +1497,14 @@ impl MapleLinkApp {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
+                    .when(self.onboarding_spotlight() == Some("login"), |d| {
+                        d.p(px(5.0))
+                            .rounded(px(11.0))
+                            .bg(p.accent_soft)
+                            .border_2()
+                            .border_color(p.accent)
+                            .shadow(p.accent_shadow(16.0, 0.0))
+                    })
                     .child(
                         div()
                             .id("btn-login-submit")

@@ -279,8 +279,14 @@ impl MapleLinkApp {
                     .pt(px(if compact { 8.0 } else { 10.0 }))
                     .pb(px(10.0))
                     .bg(p.tb_nav_bg)
-                    .border_r_1()
-                    .border_color(p.tb_border)
+                    .when(self.onboarding_spotlight() == Some("toolbox"), |d| {
+                        d.border_2()
+                            .border_color(p.accent)
+                            .shadow(p.accent_shadow(18.0, 0.0))
+                    })
+                    .when(self.onboarding_spotlight() != Some("toolbox"), |d| {
+                        d.border_r_1().border_color(p.tb_border)
+                    })
                     .child(
                         div()
                             .flex()
@@ -2961,10 +2967,8 @@ impl MapleLinkApp {
                     .child(
                         widgets::secondary_btn("about-guide", t(lang, "onboarding.reopen"), p)
                             .h(px(30.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.onboarding_step = 0;
-                                this.onboarding_open = true;
-                                cx.notify();
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_onboarding(window, cx);
                             })),
                     )
                     .child(

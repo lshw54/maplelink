@@ -124,6 +124,7 @@ pub struct MapleLinkApp {
     pub onboarding_open: bool,
     pub onboarding_pending: bool,
     pub onboarding_step: usize,
+    pub onboarding_return: Option<OnboardingReturnState>,
     pub close_prompt: bool,
     pub close_remember: bool,
     pub rename_check: RenameCheckOpt,
@@ -419,6 +420,7 @@ impl MapleLinkApp {
             onboarding_open,
             onboarding_pending,
             onboarding_step: 0,
+            onboarding_return: None,
             close_prompt: false,
             close_remember: false,
             rename_check: None,
@@ -564,6 +566,87 @@ impl MapleLinkApp {
             i.focus_bg_color = p.surface_hover;
             cx.notify();
         });
+    }
+
+    pub fn onboarding_spotlight(&self) -> Option<&'static str> {
+        if self.onboarding_open && !self.announcement_open {
+            ONBOARDING_PAGES
+                .get(self.onboarding_step.min(ONBOARDING_PAGES.len() - 1))
+                .map(|(k, _)| *k)
+        } else {
+            None
+        }
+    }
+
+    pub fn start_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding_return.is_none() {
+            self.onboarding_return = Some(OnboardingReturnState {
+                page: self.page,
+                classic_mode: self.classic_mode,
+                login_view: self.login_view,
+                toolbox_tab: self.toolbox_tab,
+            });
+        }
+        self.onboarding_open = true;
+        self.go_onboarding_step(0, window, cx);
+    }
+
+    pub fn go_onboarding_step(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let clamped = step.min(ONBOARDING_PAGES.len().saturating_sub(1));
+        self.onboarding_step = clamped;
+        let prev_page = self.page;
+        let key = ONBOARDING_PAGES[clamped].0;
+        match key {
+            "login" | "cafe" | "captcha" => {
+                self.page = Page::Login;
+                self.classic_mode = false;
+                self.login_view = LoginView::Normal;
+            }
+            "play" => {
+                self.page = Page::Main;
+                self.classic_game_tab = false;
+            }
+            "toolbox" => {
+                self.page = Page::Toolbox;
+                self.toolbox_tab = ToolboxTab::Settings;
+            }
+            "classic" => {
+                self.page = Page::Login;
+                self.classic_mode = true;
+                self.login_view = LoginView::Normal;
+            }
+            _ => {}
+        }
+        if self.page != prev_page {
+            self.page_anim_gen = self.page_anim_gen.wrapping_add(1);
+        }
+        self.sync_window_size(window);
+        cx.notify();
+    }
+
+    pub fn finish_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.onboarding_open = false;
+        let prev_page = self.page;
+        if let Some(ret) = self.onboarding_return.take() {
+            self.page = ret.page;
+            self.classic_mode = ret.classic_mode;
+            self.login_view = ret.login_view;
+            self.toolbox_tab = ret.toolbox_tab;
+        } else {
+            self.page = if self.sessions.is_empty() {
+                Page::Login
+            } else {
+                Page::Main
+            };
+            self.classic_mode = false;
+            self.login_view = LoginView::Normal;
+        }
+        if self.page != prev_page {
+            self.page_anim_gen = self.page_anim_gen.wrapping_add(1);
+        }
+        let _ = sys_cmd::onboarding_mark_seen(ONBOARDING_ID, &self.rt);
+        self.sync_window_size(window);
+        cx.notify();
     }
 
     pub fn overlay_open(&self) -> bool {
