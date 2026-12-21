@@ -91,7 +91,11 @@ pub struct TextInput {
     pub text_color: Hsla,
     pub placeholder_color: Hsla,
     pub font_size: f32,
+    pub height: f32,
+    pub left_padding: f32,
     pub right_padding: f32,
+    pub radius: f32,
+    pub borderless: bool,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -118,7 +122,11 @@ impl TextInput {
             text_color: hsla(0.0, 0.0, 1.0, 0.88),
             placeholder_color: hsla(0.0, 0.0, 1.0, 0.45),
             font_size: 13.0,
+            height: 38.0,
+            left_padding: 14.0,
             right_padding: 12.0,
+            radius: 8.0,
+            borderless: false,
         }
     }
 
@@ -132,6 +140,13 @@ impl TextInput {
         self.selected_range = len..len;
         self.selection_reversed = false;
         self.marked_range = None;
+        cx.notify();
+    }
+
+    pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        let len = self.content.len();
+        self.selected_range = 0..len;
+        self.selection_reversed = false;
         cx.notify();
     }
 
@@ -856,18 +871,17 @@ impl Render for TextInput {
             .items_center()
             .w_full()
             .min_w_0()
-            .h(px(38.0))
-            .pl(px(14.0))
+            .h(px(self.height))
+            .pl(px(self.left_padding))
             .pr(px(self.right_padding))
-            .rounded(px(8.0))
+            .rounded(px(self.radius))
             .bg(bg)
-            .border_1()
-            .border_color(border)
+            .when(!self.borderless, |d| d.border_1().border_color(border))
             .key_context("TextInput")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .text_size(px(self.font_size))
-            .line_height(px(20.0))
+            .line_height(px(self.height.min(20.0)))
             .text_color(self.text_color)
             .overflow_hidden()
             .on_action(cx.listener(Self::backspace))
