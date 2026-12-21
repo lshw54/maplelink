@@ -8,19 +8,29 @@ pub const WEBVIEW_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) 
 
 /// Browser flags for every native WebView2 popup we open.
 pub async fn browser_args(state: &AppState) -> String {
-    const BASE: &str = "--disable-blink-features=AutomationControlled";
-
-    let wanted = state.config.read().await.webview_via_proxy;
-    let port = match wanted {
+    let (wanted_proxy, disable_hw_accel) = {
+        let cfg = state.config.read().await;
+        (cfg.webview_via_proxy, cfg.disable_hardware_acceleration)
+    };
+    let port = match wanted_proxy {
         true => crate::services::local_proxy::start().await,
         false => None,
     };
-    match port {
-        Some(port) => {
-            format!("{BASE} --proxy-server=http://127.0.0.1:{port} --proxy-bypass-list=<-loopback>")
-        }
-        None => BASE.to_string(),
+    build_browser_args(port, disable_hw_accel)
+}
+
+/// Compose Chromium/WebView2 command-line flags from proxy and GPU settings.
+pub fn build_browser_args(proxy_port: Option<u16>, disable_hw_accel: bool) -> String {
+    let mut args = String::from("--disable-blink-features=AutomationControlled");
+    if disable_hw_accel {
+        args.push_str(" --disable-gpu --disable-gpu-compositing");
     }
+    if let Some(port) = proxy_port {
+        args.push_str(&format!(
+            " --proxy-server=http://127.0.0.1:{port} --proxy-bypass-list=<-loopback>"
+        ));
+    }
+    args
 }
 
 /// Extract all cookies from a native WebView2 popup using the native CookieManager API.
@@ -154,4 +164,33 @@ pub async fn extract_webview2_cookies(label: &str) -> Vec<SeedCookie> {
 #[cfg(not(target_os = "windows"))]
 pub async fn extract_webview2_cookies(_label: &str) -> Vec<SeedCookie> {
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_browser_args;
+
+    #[test]
+    fn browser_args_default_has_no_gpu_or_proxy_flags() {
+        assert_eq!(
+            build_browser_args(None, false),
+            "--disable-blink-features=AutomationControlled"
+        );
+    }
+
+    #[test]
+    fn browser_args_adds_software_gpu_flags_when_disabled() {
+        assert_eq!(
+            build_browser_args(None, true),
+            "--disable-blink-features=AutomationControlled --disable-gpu --disable-gpu-compositing"
+        );
+    }
+
+    #[test]
+    fn browser_args_combines_gpu_and_proxy_flags() {
+        assert_eq!(
+            build_browser_args(Some(18080), true),
+            "--disable-blink-features=AutomationControlled --disable-gpu --disable-gpu-compositing --proxy-server=http://127.0.0.1:18080 --proxy-bypass-list=<-loopback>"
+        );
+    }
 }
