@@ -80,6 +80,8 @@ pub struct MapleLinkApp {
     pub session_tabs_scroll: gpui::ScrollHandle,
     pub dragging_tab_idx: Option<usize>,
     pub drag_over_tab_idx: Option<usize>,
+    pub editing_tab_id: Option<String>,
+    pub tab_rename_input: Entity<TextInput>,
     pub dragging_acct_idx: Option<usize>,
     pub acct_drag_moved: bool,
     pub revealed_mask_id: Option<String>,
@@ -167,6 +169,28 @@ impl MapleLinkApp {
         let verify_captcha_input = make_input(t(lang, "login.verify.captcha_placeholder"), false, cx);
         let add_account_input = make_input(t(lang, "launcher.add_account.prompt"), false, cx);
         let rename_input = make_input(t(lang, "launcher.context.edit_prompt"), false, cx);
+        let tab_rename_input = cx.new(|cx| {
+            let mut inp = TextInput::new("", false, cx);
+            inp.apply_palette(&palette);
+            inp.bg_color = palette.surface_hover;
+            inp.focus_bg_color = palette.surface_hover;
+            inp.font_size = 11.0;
+            inp.height = 18.0;
+            inp.left_padding = 4.0;
+            inp.right_padding = 4.0;
+            inp.radius = 4.0;
+            inp.borderless = true;
+            inp
+        });
+        cx.subscribe(&tab_rename_input, |this, _, ev: &TextInputEvent, cx| match ev {
+            TextInputEvent::Submit(_) => this.commit_tab_rename(cx),
+            TextInputEvent::Cancel => {
+                this.editing_tab_id = None;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
         let export_pass_input = make_input(t(lang, "data.pass_placeholder"), true, cx);
         let import_pass_input = make_input(t(lang, "data.pass_placeholder"), true, cx);
         let accent_hex_input = make_input("#e8a23a".to_string(), false, cx);
@@ -296,6 +320,8 @@ impl MapleLinkApp {
             session_tabs_scroll: gpui::ScrollHandle::new(),
             dragging_tab_idx: None,
             drag_over_tab_idx: None,
+            editing_tab_id: None,
+            tab_rename_input,
             dragging_acct_idx: None,
             acct_drag_moved: false,
             revealed_mask_id: None,
@@ -458,6 +484,7 @@ impl MapleLinkApp {
             &self.verify_captcha_input,
             &self.add_account_input,
             &self.rename_input,
+            &self.tab_rename_input,
             &self.export_pass_input,
             &self.import_pass_input,
             &self.accent_hex_input,
@@ -467,6 +494,11 @@ impl MapleLinkApp {
                 cx.notify();
             });
         }
+        self.tab_rename_input.update(cx, |i, cx| {
+            i.bg_color = p.surface_hover;
+            i.focus_bg_color = p.surface_hover;
+            cx.notify();
+        });
     }
 
     pub fn overlay_open(&self) -> bool {
@@ -616,6 +648,9 @@ impl MapleLinkApp {
     }
 
     pub fn dismiss_popups(&mut self, cx: &mut Context<Self>) {
+        if self.editing_tab_id.is_some() {
+            self.commit_tab_rename(cx);
+        }
         let changed = self.show_saved_dropdown
             || self.beans_menu_open
             || self.more_menu_open
@@ -629,6 +664,44 @@ impl MapleLinkApp {
             self.context_menu = None;
             cx.notify();
         }
+    }
+
+    pub fn start_tab_rename(
+        &mut self,
+        session_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current_name) = self
+            .sessions
+            .iter()
+            .find(|s| s.session_id == session_id)
+            .map(|s| s.session.account_name.clone())
+        else {
+            return;
+        };
+        self.editing_tab_id = Some(session_id.to_string());
+        self.dragging_tab_idx = None;
+        self.drag_over_tab_idx = None;
+        self.tab_rename_input.update(cx, |inp, cx| {
+            inp.set_text(current_name, cx);
+            inp.select_all_text(cx);
+            inp.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn commit_tab_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.editing_tab_id.take() else {
+            return;
+        };
+        let new_name = self.tab_rename_input.read(cx).text().trim().to_string();
+        if !new_name.is_empty() {
+            if let Some(entry) = self.sessions.iter_mut().find(|s| s.session_id == sid) {
+                entry.session.account_name = new_name;
+            }
+        }
+        cx.notify();
     }
 
     pub fn navigate(&mut self, next: Page, window: &mut Window, cx: &mut Context<Self>) {
