@@ -4,6 +4,8 @@ fn main() {
     println!("cargo:rerun-if-changed=crates/rslocalehook-hook/src/lib.rs");
     println!("cargo:rerun-if-changed=crates/rslocalehook-hook/src/common.rs");
 
+    compress_locales();
+
     #[cfg(target_os = "windows")]
     {
         build_and_embed_locale_hook();
@@ -67,5 +69,39 @@ fn build_and_embed_locale_hook() {
     if fs::read(&gz_path).ok().as_deref() != Some(gz_bytes.as_slice()) {
         fs::write(&gz_path, &gz_bytes)
             .unwrap_or_else(|e| panic!("failed to write {}: {e}", gz_path.display()));
+    }
+}
+
+fn compress_locales() {
+    use std::env;
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+
+    for name in ["en-US.json", "zh-TW.json", "zh-CN.json"] {
+        let rel = format!("locales/{name}");
+        println!("cargo:rerun-if-changed={rel}");
+        let src_bytes = fs::read(manifest_dir.join(&rel))
+            .unwrap_or_else(|e| panic!("failed to read {rel}: {e}"));
+
+        let mut encoder = flate2::write::GzEncoder::new(
+            Vec::with_capacity(src_bytes.len() / 3),
+            flate2::Compression::best(),
+        );
+        encoder
+            .write_all(&src_bytes)
+            .unwrap_or_else(|e| panic!("failed to gzip {rel}: {e}"));
+        let gz_bytes = encoder
+            .finish()
+            .unwrap_or_else(|e| panic!("failed to finish gzip {rel}: {e}"));
+
+        let gz_path = out_dir.join(format!("{name}.gz"));
+        if fs::read(&gz_path).ok().as_deref() != Some(gz_bytes.as_slice()) {
+            fs::write(&gz_path, &gz_bytes)
+                .unwrap_or_else(|e| panic!("failed to write {}: {e}", gz_path.display()));
+        }
     }
 }

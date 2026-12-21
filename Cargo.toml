@@ -8,10 +8,10 @@ license = "MIT"
 
 [dependencies]
 # Native GPU-accelerated UI (Zed GPUI — zero Tauri, zero WebView2 main UI)
-gpui = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = "=0.3.0"
 unicode-segmentation = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.18"
 dirs = "7"
 
@@ -21,19 +21,19 @@ serde_json = "1"
 flate2 = "1"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1.53.3", features = ["full"] }
-chrono = { version = "0.4", features = ["serde"] }
+tokio = { version = "1.53.3", features = ["rt", "rt-multi-thread", "sync", "time", "fs", "io-util", "net", "process", "macros"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "cookies", "stream", "native-tls", "form"] }
 futures-util = "0.3"
 sha2 = "0.11"
 des = "0.9"
-regex = "1"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 url = "2.5.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
 rolling-file = "0.2"
-base64 = "0.22.1"
+base64 = "0.23"
 urlencoding = "2.1.3"
 rand = "0.10"
 uuid = { version = "1", features = ["v4"] }
@@ -81,9 +81,11 @@ windows-sys = { version = "0.61", features = [
 webview2-com = "0.38"
 windows-core = "0.61"
 
+[build-dependencies]
+flate2 = "1"
+
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"
-flate2 = "1"
 
 [dev-dependencies]
 proptest = "1"
@@ -96,10 +98,10 @@ path = "src/lib.rs"
 name = "maplelink"
 path = "src/main.rs"
 
-# Maximise runtime performance: SIMD auto-vectorization for GPUI rendering,
-# SHA-256 verification, DES decryption, and regex scanning.
+# Optimise release binary size while keeping full fat-LTO performance.
 [profile.release]
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
+panic = "abort"
 strip = true

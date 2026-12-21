@@ -5,7 +5,9 @@ use std::sync::{Arc, OnceLock};
 
 use gpui::{Image, ImageFormat};
 
-static APP_LOGO_BYTES: &[u8] = include_bytes!("../../icons/app-logo.png");
+static APP_LOGO_BYTES: &[u8] = include_bytes!("../../icons/128x128.png");
+#[cfg(target_os = "windows")]
+static TRAY_ICON_PNG_BYTES: &[u8] = include_bytes!("../../icons/32x32.png");
 static MAPLESTORY_ICO_BYTES: &[u8] = include_bytes!("../../icons/MapleStory.ico");
 
 static APP_LOGO_IMG: OnceLock<Arc<Image>> = OnceLock::new();
@@ -17,41 +19,30 @@ pub fn app_logo() -> Arc<Image> {
         .clone()
 }
 
-/// Convert the bundled MapleStory `.ico` to a PNG-backed `gpui::Image` once at
-/// startup so GPUI renders it crisp on DirectX 11.
+/// Bundled MapleStory `.ico` handed directly to GPUI's native ICO image decoder.
 pub fn game_icon() -> Arc<Image> {
     GAME_ICON_IMG
         .get_or_init(|| {
-            if let Ok(dyn_img) = image::load_from_memory(MAPLESTORY_ICO_BYTES) {
-                let mut png_bytes = Vec::new();
-                if dyn_img
-                    .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
-                    .is_ok()
-                {
-                    return Arc::new(Image::from_bytes(ImageFormat::Png, png_bytes));
-                }
-            }
-            app_logo()
+            Arc::new(Image::from_bytes(
+                ImageFormat::Ico,
+                MAPLESTORY_ICO_BYTES.to_vec(),
+            ))
         })
         .clone()
 }
 
-/// Decode arbitrary image bytes (PNG/JPEG/GIF/BMP) or a `data:image/...;base64,...`
-/// URI into a GPUI `Image` for QR codes and captchas.
+/// Decode arbitrary image bytes (PNG/JPEG/GIF/BMP/WebP/ICO/TIFF) into a GPUI
+/// `Image` for QR codes and captchas without invoking `image::load_from_memory`.
 pub fn image_from_data_uri_or_bytes(raw: &[u8]) -> Option<Arc<Image>> {
     let format = match image::guess_format(raw).ok()? {
         image::ImageFormat::Png => ImageFormat::Png,
         image::ImageFormat::Jpeg => ImageFormat::Jpeg,
         image::ImageFormat::Gif => ImageFormat::Gif,
         image::ImageFormat::Bmp => ImageFormat::Bmp,
-        _ => {
-            let dyn_img = image::load_from_memory(raw).ok()?;
-            let mut png = Vec::new();
-            dyn_img
-                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-                .ok()?;
-            return Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
-        }
+        image::ImageFormat::WebP => ImageFormat::Webp,
+        image::ImageFormat::Ico => ImageFormat::Ico,
+        image::ImageFormat::Tiff => ImageFormat::Tiff,
+        _ => return None,
     };
     Some(Arc::new(Image::from_bytes(format, raw.to_vec())))
 }
@@ -68,9 +59,31 @@ pub fn decode_data_uri(uri: &str) -> Option<Arc<Image>> {
 /// Raw RGBA pixels (32x32) of the embedded app icon for the Windows system tray.
 #[cfg(target_os = "windows")]
 pub fn tray_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
-    let img = image::load_from_memory(APP_LOGO_BYTES).ok()?;
-    let resized = img.resize_exact(32, 32, image::imageops::FilterType::Lanczos3);
-    let rgba = resized.to_rgba8();
+    let decoder =
+        image::codecs::png::PngDecoder::new(std::io::Cursor::new(TRAY_ICON_PNG_BYTES)).ok()?;
+    let img = image::DynamicImage::from_decoder(decoder).ok()?;
+    let rgba = img.into_rgba8();
     let (w, h) = rgba.dimensions();
     Some((rgba.into_raw(), w, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_assets_decode_cleanly() {
+        assert_eq!(app_logo().format(), ImageFormat::Png);
+        assert_eq!(game_icon().format(), ImageFormat::Ico);
+        assert!(image_from_data_uri_or_bytes(APP_LOGO_BYTES).is_some());
+        assert!(image_from_data_uri_or_bytes(MAPLESTORY_ICO_BYTES).is_some());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn tray_icon_is_32x32_rgba() {
+        let (rgba, w, h) = tray_icon_rgba().expect("32x32 tray PNG decodes");
+        assert_eq!((w, h), (32, 32));
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+    }
 }

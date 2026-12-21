@@ -9,16 +9,21 @@ use std::sync::LazyLock;
 use crate::models::config::Language;
 use crate::models::error::ErrorDto;
 
+fn load_locale(gz_bytes: &[u8]) -> HashMap<String, String> {
+    let decoder = flate2::read::GzDecoder::new(gz_bytes);
+    serde_json::from_reader(decoder).unwrap_or_default()
+}
+
 static EN_US: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../locales/en-US.json")).unwrap_or_default()
+    load_locale(include_bytes!(concat!(env!("OUT_DIR"), "/en-US.json.gz")))
 });
 
 static ZH_TW: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../locales/zh-TW.json")).unwrap_or_default()
+    load_locale(include_bytes!(concat!(env!("OUT_DIR"), "/zh-TW.json.gz")))
 });
 
 static ZH_CN: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../locales/zh-CN.json")).unwrap_or_default()
+    load_locale(include_bytes!(concat!(env!("OUT_DIR"), "/zh-CN.json.gz")))
 });
 
 /// Return whether a translation key exists in the embedded locale dictionaries.
