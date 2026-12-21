@@ -4,7 +4,7 @@ import { useT } from "./i18n";
 import { NATIVE_INPUT } from "./native";
 import UiFrame from "./UiFrame";
 import UiCoach from "./UiCoach";
-import UiToolbox from "./UiToolbox";
+import UiToolbox, { type ToolboxTabKey } from "./UiToolbox";
 import styles from "./DemoBackup.module.css";
 
 /**
@@ -13,7 +13,7 @@ import styles from "./DemoBackup.module.css";
  */
 export default function DemoBackup() {
   const t = useT();
-  const [tab, setTab] = useState("account_manager");
+  const [tab, setTab] = useState<ToolboxTabKey>("account_manager");
   const [dialog, setDialog] = useState<"none" | "export">("none");
   const [encrypt, setEncrypt] = useState(true);
   const [pass, setPass] = useState("");

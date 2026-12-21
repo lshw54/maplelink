@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="public/app-logo.png" width="80" />
+  <img src="icons/128x128.png" width="80" />
 </p>
 
 <h1 align="center">MapleLink</h1>
 
-<p align="center">新世代 Beanfun 第三方啟動器</p>
+<p align="center">純原生 Rust + GPUI 新世代 Beanfun 第三方啟動器</p>
 
 <p align="center">
   <a href="https://github.com/lshw54/maplelink/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lshw54/maplelink/ci.yml?label=CI" alt="CI" /></a>
@@ -29,20 +29,20 @@
 > **📢 雙線並行開發公告 (Project Status)**
 >
 > 本專案目前與原版 **[Beanfun](https://github.com/pungin/Beanfun)** 維持**雙線並行開發**，旨在為玩家提供更具彈性的選擇。雙方專案各有其明確的定位：
-> - **MapleLink (本專案)**：專為純《新楓之谷》玩家打造。由於採用由零重寫的輕量化架構，將作為**新技術實驗**與**快速排查登入異常問題**的先行區。
+> - **MapleLink (本專案)**：專為純《新楓之谷》玩家打造。採用純原生 Rust + GPUI 架構，作為**新技術實驗**與**快速排查登入異常問題**的先行區。
 > - **Beanfun**：以支援**所有橘子旗下遊戲**為目標，持續優化並提供高相容性的全生態服務。
 >
 > 詳情請參閱：[關於 Beanfun 與 MapleLink 雙線並行開發的說明 (pungin/Beanfun#323)](https://github.com/pungin/Beanfun/issues/323)
 
 ## 為什麼要做 MapleLink？
 
-原版 [Beanfun 啟動器](https://github.com/pungin/Beanfun) 使用多年，但底層架構已經老舊 — .NET WinForms，不易維護也難以擴充。MapleLink 是從零開始的全新重寫，為長期維護而設計：
+原版 [Beanfun 啟動器](https://github.com/pungin/Beanfun) 使用多年，但底層架構已經老舊（.NET WinForms），不易維護也難以擴充。MapleLink 從零重寫並進一步進化為**全原生 Rust 桌面應用**：
 
-- **Rust 後端** — 所有業務邏輯都在 Rust 中處理，包含 session 管理、OTP、帳號解析、DLL 注入、程序控制，沒有捷徑。
-- **Tauri v2 + WebView2** — 輕量原生殼層，執行檔體積小、記憶體佔用低、啟動速度快。
-- **React 19 + Tailwind** — 簡潔現代的前端，完整的樣式自由度。
-- **Clean Architecture** — `commands/` → `core/` → `services/` → `models/`，功能增長時仍保持可維護性。
-- **設定與帳號分開存放** — 設定寫在 `config.ini`，已儲存的帳號密碼以 DPAPI 加密存於 `accounts.dat`，HK / TW 通用。
+- **100% 純 Rust + GPUI 原生介面** — 採用 Zed 的 [GPUI](https://www.gpui.rs/)（DirectX 11 GPU 加速渲染），告別 Tauri、React 與瀏覽器殼層；啟動不載入 WebView2，單一可攜執行檔（約 10.4 MB）、記憶體佔用極低、秒開流暢。
+- **所有邏輯與 UI 單一架構** — Session 管理、OTP、帳號解析、區域模擬 DLL 注入、客戶端下載校驗、程序控制全部直跑原生 Rust，無跨語言 IPC 序列化負擔。
+- **按需 WebView2 彈窗** — 日常登入與啟動零 WebView2；僅在 GamaPass、reCAPTCHA、儲值中心或內建 Beanfun 瀏覽器等網頁流程時，才以原生 Win32 COM 按需建立彈窗。
+- **Clean Architecture** — `ui/` (GPUI) → `commands/` → `core/` → `services/` → `models/`，清楚分層、易於測試與維護。
+- **設定與帳號安全分離** — 設定寫在 `config.ini`，已儲存的帳號密碼以 Windows DPAPI 加密存於 `accounts.dat`，並支援 Argon2id + AES-256-GCM 加密備份匯出／匯入，HK / TW 通用。
 
 ## 功能特色
 
@@ -51,7 +51,7 @@
 | 🔐 登入 | 帳號密碼登入 | 支援記住密碼，依地區分別儲存 |
 | | TOTP 驗證 | HK 地區雙重驗證 |
 | | QR Code 登入 | TW 地區掃碼登入 |
-| | GamaPass 登入 | TW 地區 GamaPass 驗證 |
+| | GamaPass 登入 | TW 地區 GamaPass 驗證，支援密碼管理器擴充與無痕模式 |
 | | 進階驗證 | 圖形驗證碼自動處理 |
 | 🍁 懷舊服 | 經典版登入 | 以 HK 帳密或 TW GamaPass 登入《新楓之谷：經典版》 |
 | | 一鍵啟動 | 自動完成 SSO 並透過 Nexon Game Manager 直接開遊戲（無需手動確認） |
@@ -60,82 +60,85 @@
 | | 多 Session 登入 | 同一視窗內同時登入多個帳號，支援跨地區 |
 | | 免登入啟動 | 登入頁面直接啟動遊戲，無需先登入帳號 |
 | 🎮 啟動 | OTP 一鍵取得 | 取得後自動複製或貼入遊戲視窗 |
-| | 區域模擬 | 透過 [Locale Remulator](https://github.com/InWILL/Locale_Remulator) 自動注入 |
+| | 原生區域模擬 | 內嵌 **MapleLE**（`maple_le.dll`）自動注入，支援繁中語系、IME 輸入法修正與反外掛排除 |
 | | 阻止自動更新 | 可選擇自動關閉 Patcher.exe |
-| 🌐 網頁 | Beanfun 瀏覽器 | 內建網址列、前進後退與常用連結，登入一次即可走到官網與活動頁 |
+| 📦 客戶端 | 遊戲客戶端管理 | 獨立 GPUI 視窗，支援官方客戶端下載、差異更新、斷點續傳與 SHA-256 校驗 |
+| 🌐 網頁 | Beanfun 瀏覽器 | 原生 Win32 WebView2 彈窗，內建網址列、前進後退與常用連結，登入一次直達官網與活動頁 |
 | 🌍 地區 | HK + TW | 完整支援兩個地區 |
-| 🎨 介面 | 主題切換 | 深色 / 淺色 / 跟隨系統 |
-| | 多語言 | English、繁體中文、简体中文 |
-| | DPI 適配 | 不受 Windows 文字大小設定影響 |
-| 🔄 更新 | 自動更新 | 透過 GitHub Releases，自動偵測代理並 fallback |
+| 🎨 介面 | 主題與佈局 | 深色 / 淺色 / 跟隨系統、標準 / 緊湊模式、系統匣常駐、軟體渲染相容模式 |
+| | 多語言 | English、繁體中文、简体中文（內嵌編譯，零磁碟讀取） |
+| | DPI 適配 | 原生 PerMonitorV2 DPI 支援，高分屏清晰銳利 |
+| 🔄 更新 | 自動更新 | 透過 GitHub Releases + Minisign 簽章驗證，自動偵測代理並 fallback |
 | | 下載進度 | 顯示速度、百分比，支援背景下載與稍後重啟 |
-| 🛠 工具 | 除錯主控台 | 即時 log、敏感資料遮蔽、篩選 / 搜尋 / 複製 |
-| | 加速器相容 | 支援 UU 等遊戲加速器，SSL 容錯 |
+| 🛠 工具 | 除錯主控台 | 獨立 GPUI 視窗，即時 log、敏感資料自動遮蔽、篩選 / 搜尋 / 複製 |
+| | 加速器相容 | 支援 UU 等遊戲加速器，內建本機代理與 SSL 容錯 |
 
 ## 使用方式
 
-**系統需求：** Windows 10 以上、[WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)（Win11 已內建）
+**系統需求：** Windows 10 / 11（64-bit）
+> 主程式介面為原生 GPUI（DirectX 11，並支援軟體渲染回退），**一般帳密 / QR / TOTP 登入與啟動無需 WebView2**。僅使用 GamaPass、reCAPTCHA 或內建 Beanfun 瀏覽器等網頁彈窗時，需要 [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)（Windows 11 已內建）。
 
 1. 前往[下載頁](https://lshw54.github.io/maplelink/download)取得最新版本，或直接到 [GitHub Releases](../../releases/latest)
-2. 解壓後直接執行，無需安裝
+2. 解壓後直接執行 `maplelink.exe`，無需安裝
 
 第一次使用建議跟著[新手教學](https://lshw54.github.io/maplelink/guide)走一遍，遇到問題先看[常見問題](https://lshw54.github.io/maplelink/faq)。
 
-> `%APPDATA%` 中的 `EBWebView` 資料夾是 WebView2 的快取，屬於正常現象。若不想保留 GamaPass 的登入狀態，可在設定中開啟「GamaPass 無痕模式」。
+> 若曾開啟 GamaPass 或內建瀏覽器彈窗，`%LOCALAPPDATA%\com.maplelink.app\EBWebView` 會建立 WebView2 快取，屬於正常現象。若不想保留 GamaPass 登入狀態，可在設定中開啟「GamaPass 無痕模式」或一鍵清除快取。
 
 ## 技術棧
 
 | 層級 | 技術 |
 |------|------|
-| 後端 | [Rust](https://www.rust-lang.org/) + [Tauri v2](https://v2.tauri.app/) |
-| 前端 | [React 19](https://react.dev/) + TypeScript |
-| 樣式 | [Tailwind CSS v4](https://tailwindcss.com/) |
-| 狀態管理 | [Zustand](https://zustand.docs.pmnd.rs/) + [TanStack Query](https://tanstack.com/query) |
-| 區域模擬 | [Locale Remulator](https://github.com/InWILL/Locale_Remulator) |
+| UI 框架 | [GPUI 0.3](https://www.gpui.rs/)（DirectX 11 GPU 加速原生渲染） |
+| 語言與執行環境 | [Rust](https://www.rust-lang.org/) + [Tokio](https://tokio.rs/) |
+| 網路與安全 | `reqwest` + `native-tls`（Schannel）、Windows DPAPI、`aes-gcm`、`argon2`、`minisign-verify` |
+| 網頁彈窗（按需） | 原生 Win32 + `webview2-com`（零 Tauri / 零啟動載入） |
+| 區域模擬 | **MapleLE**（`crates/maplelink-le` + `retour`，基於 [rslocalehook](https://github.com/HikariCalyx/rslocalehook) 改進） |
+| 系統整合 | `windows-sys` / `windows-core`、`tray-icon`、`rfd`、`winreg` |
 
 <details>
 <summary>架構設計</summary>
 
-Rust 後端負責所有業務邏輯、副作用與資料管理；React/TypeScript 前端僅負責 UI 呈現與呼叫 Tauri commands。
+整個應用程式為單一純 Rust 執行檔：GPUI 負責原生 GPU 介面渲染與互動，業務邏輯與副作用統一由分層模組管理，無需前／後端跨程序 IPC。
 
 ### 設計原則
 
-1. **所有邏輯都在 Rust** — 驗證、認證、設定解析、DLL 注入、程序管理由後端統一處理，前端只負責畫面
-2. **分層架構** — `commands/` → `core/` → `services/` → `models/`，依照 Clean Architecture 劃分職責
-3. **設定檔讀寫一致** — INI 設定檔寫入後再讀取，內容保持不變
-4. **Session 不落地** — Session token 只存在記憶體中，登出或關閉程式時立即清除；已儲存的密碼經 DPAPI 加密，只有同一 Windows 帳戶能解開
-5. **Locale_Remulator 隨程式內嵌** — LR 執行檔與 DLL 編譯進主程式，每次啟動時才寫出，不依賴外部下載
+1. **純原生單一執行檔** — UI、業務邏輯、驗證、DLL 注入與客戶端下載全數以 Rust 撰寫，啟動零 WebView2、無 Node.js / Web 打包依賴
+2. **分層架構** — `ui/` → `commands/` → `core/` → `services/` → `models/`，依照 Clean Architecture 劃分職責
+3. **設定檔讀寫一致** — INI 設定檔序列化後再解析保證完全等價（附 property tests 驗證）
+4. **Session 不落地** — Session token 只存在記憶體中，登出或關閉程式立即清除；已儲存密碼經 DPAPI 加密，僅同一 Windows 帳戶可解開
+5. **區域模擬與語系隨程式內嵌** — **MapleLE**（`maple_le.dll`）與多語言字典皆於 `build.rs` 編譯期 gzip 壓縮內嵌，不依賴外部檔案
 
 ### 整體架構圖
 
 ```mermaid
 graph TB
-    subgraph 前端 ["前端（React 19 + TypeScript）"]
-        UI[UI 元件]
-        Zustand[Zustand 狀態管理]
-        TQ[TanStack Query]
-        Invoker[Tauri 型別化呼叫器]
+    subgraph UI ["原生 UI 層（Rust / GPUI 0.3 + DirectX 11）"]
+        Views[Views: Login / Launcher / Toolbox / ClientManager / DebugConsole]
+        State[GPUI Entities & State]
+        Tray[Win32 System Tray]
     end
 
-    subgraph 後端 ["後端（Rust / Tauri v2）"]
+    subgraph Runtime ["核心與執行期（Rust / Tokio）"]
+        AppRT[AppRuntime & Event Broadcast]
         Commands[commands/ 指令層]
-        Core[core/ 核心邏輯]
-        Services[services/ 服務層]
+        Core[core/ 純業務邏輯]
+        Services[services/ 服務與副作用層]
         Models[models/ 資料模型]
     end
 
-    subgraph 外部 ["外部服務"]
+    subgraph External ["外部與系統介面"]
         Beanfun[Beanfun API]
-        FS[檔案系統]
-        Process[OS 程序]
+        FS[檔案系統 / DPAPI]
+        Process[OS 程序 / MapleLE]
+        WebView[按需 Win32 WebView2 彈窗]
         Updater[GitHub Releases]
     end
 
-    UI --> Zustand
-    UI --> TQ
-    TQ --> Invoker
-    Zustand --> Invoker
-    Invoker -->|IPC| Commands
+    Views --> State
+    Views --> Commands
+    Tray --> AppRT
+    AppRT -.->|broadcast AppEvent| Views
     Commands --> Core
     Commands --> Services
     Core --> Models
@@ -143,6 +146,7 @@ graph TB
     Services --> Beanfun
     Services --> FS
     Services --> Process
+    Services --> WebView
     Services --> Updater
 ```
 
@@ -150,85 +154,89 @@ graph TB
 
 ```mermaid
 sequenceDiagram
-    participant 前端 as 前端
-    participant 指令 as commands/
-    participant 核心 as core/
-    participant 服務 as services/
-    participant 外部 as 外部服務
+    participant UI as GPUI View
+    participant RT as AppRuntime (Tokio)
+    participant CMD as commands/
+    participant CORE as core/
+    participant SVC as services/
+    participant EXT as 外部服務
 
-    前端->>指令: invoke("login", {account, password})
-    指令->>指令: 驗證並反序列化參數
-    指令->>核心: auth::authenticate(credentials)
-    核心->>服務: BeanfunService::login(credentials)
-    服務->>外部: HTTPS POST 至 Beanfun
-    外部-->>服務: 回應
-    服務-->>核心: Session | Error
-    核心-->>指令: Result<Session, AuthError>
-    指令->>指令: 轉換為可序列化回應
-    指令-->>前端: Ok(SessionDto) | Err(ErrorDto)
+    UI->>RT: spawn async command
+    RT->>CMD: commands::auth::login(state, req)
+    CMD->>CORE: core::auth::validate_input(...)
+    CMD->>SVC: beanfun_service::login(...)
+    SVC->>EXT: HTTPS POST 至 Beanfun
+    EXT-->>SVC: 回應
+    SVC-->>CMD: Result<Session, Error>
+    CMD-->>RT: Ok(SessionInfo) | Err(ErrorDto)
+    RT-->>UI: 更新 GPUI Entity 狀態並重繪
 ```
 
 ### 專案結構
 
 ```
-src-tauri/src/
-├── commands/
-│   ├── auth.rs                # 登入、登出、QR、TOTP、GamaPass、session 管理
-│   ├── account.rs             # 遊戲帳號、OTP 取得、帳號刷新
-│   ├── launcher.rs            # 啟動遊戲、免登入啟動、結束遊戲
-│   ├── config.rs              # 設定讀寫
-│   ├── update.rs              # 更新檢查、串流下載、重啟
-│   └── system.rs              # 檔案對話框、版本、日誌、彈出視窗
-├── core/                      # 純業務邏輯（auth、config parser、game launcher、error）
-├── services/                  # 副作用封裝（HTTP、檔案 I/O、程序管理、更新、代理偵測）
-├── models/                    # DTO 與領域結構（含 SessionState 多 session 支援）
-└── utils/                     # 工具函式（DPAPI、DES、剪貼簿、短路徑等）
-
+Cargo.toml                     # 主程式設定（GPUI + Tokio + release 體積優化）
+build.rs                       # 編譯內嵌 MapleLE (maple_le.dll.gz)、壓縮 locales、嵌入 icon.ico
 src/
-├── features/
-│   ├── login/                 # 登入頁面（帳密、QR、TOTP、驗證）
-│   ├── launcher/              # 主頁面（帳號列表、OTP、啟動）
-│   ├── toolbox/               # 工具箱（設定、帳號管理、關於）
-│   └── shared/                # 標題列、狀態列、錯誤提示
-├── lib/                       # Tauri invoker、i18n、Zustand stores、hooks
-├── styles/                    # Tailwind + CSS variables
-└── locales/                   # en-US / zh-TW / zh-CN
+├── main.rs                    # 進入點（Windows GUI subsystem）
+├── lib.rs                     # 啟動流程、子程序模式、自動提權與背景工作
+├── runtime.rs                 # Tokio 執行期、AppDirs、全域 AppEvent 廣播
+├── i18n.rs                    # 內嵌 gzip 多語言載入與錯誤訊息本地化
+├── ui/                        # 純原生 GPUI 介面層
+│   ├── app.rs                 # 主視窗根元件、分頁與動畫狀態
+│   ├── login_view.rs          # 登入頁（帳密、QR、TOTP、GamaPass、驗證）
+│   ├── launcher_view.rs       # 主頁（帳號列表、OTP、一鍵啟動、懷舊服）
+│   ├── toolbox_view.rs        # 工具箱（設定、帳號管理、環境檢查、關於）
+│   ├── client_manager_view.rs # 獨立客戶端下載／更新／校驗視窗
+│   ├── debug_console_view.rs  # 獨立即時除錯主控台視窗
+│   ├── modals.rs              # 對話框與確認視窗
+│   ├── widgets.rs / theme.rs  # 共用元件、深淺主題與動畫
+│   ├── assets.rs / icons.rs   # 內嵌圖示與 SVG 向量資產
+│   └── tray.rs / win32_window.rs # 系統匣與 Win32 無邊框 DWM 整合
+├── commands/                  # 指令層（auth、account、launcher、client、config、browser、passkey、update、system）
+├── core/                      # 純業務邏輯（auth、config_parser、game_launcher、game_intercept、error）
+├── services/                  # 副作用封裝（Beanfun API、DPAPI 儲存、MapleLE 注入、native WebView2、客戶端下載、自動更新、本機代理）
+├── models/                    # 領域結構與狀態模型（含多 session 支援）
+└── utils/                     # 工具函式（DPAPI、DES、剪貼簿、ASCII 短路徑等）
+
+crates/
+└── maplelink-le/              # MapleLE 獨立 cdylib：注入遊戲程序的語系／時區／IME 模擬 DLL（LGPL-3.0）
+
+locales/                       # en-US / zh-TW / zh-CN 翻譯字典
+icons/                         # 應用程式與遊戲圖示資產
+tests/                         # 整合測試
 ```
 
 ### 頁面與視窗尺寸
 
-| 頁面 | 尺寸（邏輯像素） | 說明 |
-|------|-----------------|------|
-| Login | 350 × 620 | 登入表單 |
-| Main | 760 × 530 | 帳號列表、OTP、啟動按鈕 |
-| Toolbox | 750 × 490 | 工具、設定、帳號管理、關於 |
+| 視窗 / 頁面 | 標準尺寸（邏輯像素） | 緊湊模式 | 說明 |
+|-------------|---------------------|----------|------|
+| Login | 350 × 600 | 350 × 502 | 登入表單（視公告／更新列與模式自動調整） |
+| Main | 760 × 530 | 340 × 352 | 帳號列表、OTP、啟動按鈕 |
+| Toolbox | 780 × 520 | 620 × 450 | 工具、設定、帳號管理、關於 |
+| Client Manager | 980 × 680 | 可縮放 | 遊戲客戶端下載、更新與檔案校驗 |
+| Debug Console | 1000 × 520 | 可縮放 | 即時日誌檢視、搜尋與敏感資料遮蔽 |
 
 </details>
 
 ## 開發指南
 
+**環境需求：** Windows 10/11 + Rust stable（`x86_64-pc-windows-msvc`）與 Visual Studio Build Tools（不需 Node.js）。專案已透過 `.cargo/config.toml` 自動使用工具鏈內建的 `rust-lld`。
+
 ```bash
-npm install                # 安裝前端相依套件
-cargo tauri dev            # 開發模式（熱重載）
-cargo tauri build          # 正式建置
+cargo run                  # 開發模式啟動
+cargo build --release      # 正式建置（輸出 target/release/maplelink.exe）
 ```
 
-### 程式碼規範
+### 程式碼規範與測試
 
 ```bash
-# Rust
 cargo fmt --all --check                    # 格式檢查
 cargo clippy --all-targets -- -D warnings  # 靜態分析
-cargo test                                 # 單元測試 + 屬性測試
-
-# TypeScript
-npm run lint                                       # ESLint 檢查
-npx prettier --check "src/**/*.{ts,tsx,css,json}"  # 格式檢查
-npx tsc -b                                         # 型別檢查
-npm run format                                     # Prettier 格式化
+cargo test --no-fail-fast                  # 單元測試 + 屬性測試 + 整合測試
 
 # Git commit 遵循 Conventional Commits
-# feat: / fix: / refactor: / chore: ...
+# feat: / fix: / refactor: / perf: / chore: / docs: ...
 ```
 
 ## 交流與回報
@@ -243,8 +251,9 @@ Fork → 建立分支 → 測試 → 發送 PR。
 
 ## 致謝
 
-靈感來自 [pungin/Beanfun](https://github.com/pungin/Beanfun)。
+- 靈感來自 [pungin/Beanfun](https://github.com/pungin/Beanfun)。
+- **MapleLE**（`crates/maplelink-le`）基於 [HikariCalyx/rslocalehook](https://github.com/HikariCalyx/rslocalehook)（LGPL-3.0）改進並加入 Big5 / IME 修正。
 
 ## 授權條款
 
-MIT
+MapleLink 主程式採用 MIT 授權；內嵌的 `crates/maplelink-le` 區域模擬 DLL 遵循 LGPL-3.0-only 授權。

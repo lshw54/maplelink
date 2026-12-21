@@ -29,7 +29,7 @@ src-tauri/gen/schemas/
 .kiro/
 
 # Local LR DLL backups (originals kept aside before swapping in upstream builds)
-src-tauri/resources/lr/orig_backup/
+resources/lr/orig_backup/
 
 # Temp build artifacts
 app-icon-square.png

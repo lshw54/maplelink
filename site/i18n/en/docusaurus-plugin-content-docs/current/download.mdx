@@ -21,7 +21,7 @@ Neither needs installing. Either runs from any folder. Settings and accounts liv
 ## Requirements
 
 - Windows 10 or 11 (64-bit)
-- Microsoft Edge WebView2. Usually preinstalled; [how to add it](/faq#webview2) if missing
+- The native GPU interface runs without WebView2; Microsoft Edge WebView2 is only needed for embedded web popups such as TW reCAPTCHA / GamaPass (usually preinstalled; [how to add it](/faq#webview2) if missing)
 - Classic server also needs Nexon Game Manager; the app detects it and prompts you
 
 ## Check the file is genuine {#verify}
@@ -63,9 +63,9 @@ Public key (key ID `64B3B19BBF3B13D1`):
 RWTREzu/m7GzZL+ob+fnHI6ktK+56Tw+gqQRv7hWCbSb/+z47yo5EBAy
 ```
 
-The same key is compiled into the app; compare it with [update_signature.rs](https://github.com/lshw54/maplelink/blob/main/src-tauri/src/services/update_signature.rs) and trust it only if both match. It changes only if the private key is lost or compromised.
+The same key is compiled into the app; compare it with [update_signature.rs](https://github.com/lshw54/maplelink/blob/main/src/services/update_signature.rs) and trust it only if both match. It changes only if the private key is lost or compromised.
 
-The `MapleLink.exe.sig` on GitHub is in Tauri's format, a minisign signature file wrapped in base64, so decode it first. Download the Windows build from [minisign's GitHub Releases](https://github.com/jedisct1/minisign/releases) and unzip `minisign.exe`; nothing to install. Put it next to `MapleLink.exe` and `MapleLink.exe.sig` and run there:
+The `MapleLink.exe.sig` on GitHub is a base64-encoded minisign signature file, so decode it first. Download the Windows build from [minisign's GitHub Releases](https://github.com/jedisct1/minisign/releases) and unzip `minisign.exe`; nothing to install. Put it next to `MapleLink.exe` and `MapleLink.exe.sig` and run there:
 
 ```powershell
 [IO.File]::WriteAllBytes("MapleLink.exe.minisig", [Convert]::FromBase64String((Get-Content MapleLink.exe.sig -Raw).Trim()))

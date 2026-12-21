@@ -1,4 +1,0 @@
-{
-  "$schema": "https://unpkg.com/knip@5/schema.json",
-  "entry": ["src/browser-main.tsx", "src/debug-main.tsx"]
-}

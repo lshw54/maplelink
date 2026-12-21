@@ -27,7 +27,7 @@ Double-click `MapleLink-Setup.exe` and pick a location, for example `D:\Games\`.
 |----------|----------|
 | The folder you unpacked | `MapleLink.exe` itself, plus a readme on the WebView2 error |
 | `%APPDATA%\com.maplelink.app\` | `config.ini` settings; `accounts.dat` and `accounts.key`, the encrypted credentials; `lr\`, the Locale Remulator files for locale emulation |
-| `%LOCALAPPDATA%\com.maplelink.app\` | `logs\maplelink.log`; `EBWebView\`, the WebView2 cache |
+| `%LOCALAPPDATA%\com.maplelink.app\` | `logs\maplelink.log`; `EBWebView\`, the WebView2 cache for embedded pages (GamaPass / reCAPTCHA / built-in browser) |
 
 To open one of these, press <kbd>Win</kbd>+<kbd>R</kbd>, paste the path (for example `%APPDATA%\com.maplelink.app`) and press Enter.
 
@@ -47,9 +47,9 @@ That is SmartScreen. The app has no commercial signing certificate; this is not 
 
 </details>
 <details>
-<summary>The window is blank, or closes at once</summary>
+<summary>An embedded verification popup (GamaPass / reCAPTCHA) is blank or won't open</summary>
 
-WebView2 is missing. Follow the [FAQ steps](/faq#webview2); it takes about a minute.
+MapleLink's main interface renders natively without WebView2, while embedded web popups (TW reCAPTCHA, GamaPass, built-in browser) still require the WebView2 Runtime. Follow the [FAQ steps](/faq#webview2); it takes about a minute.
 
 <DemoBlank />
 
@@ -92,11 +92,11 @@ Pick any of three:
 
 ## 5. Set the game path {#game-path}
 
-To set the path manually, open the toolbox at the top right of the title bar and go to Settings → Game. Click Browse next to Game Path and select `MapleStory.exe`.
+To auto-detect or set the path manually, open the toolbox at the top right of the title bar and go to Settings → Game & Paths. Click Auto-detect or Browse next to Game Path and select `MapleStory.exe`. You can also search any option directly from the unified Settings header.
 
 If the game isn't installed yet, or the client is damaged and needs repairing, see [Game Client](/client).
 
-**Auto-detection from v0.6.4**
+**Auto-detection rules**
 
 MapleLink uses the path you set manually first. Click Reset to return to auto-detection. It looks for `MapleStory.exe` next to the MapleLink executable, then checks the Windows registry. If neither provides a path, the launch prompt lets you choose the game executable.
 
@@ -144,7 +144,7 @@ Automatic, with no switch. When the system locale is not Traditional Chinese, th
 <details>
 <summary>Block auto-update</summary>
 
-Under Toolbox → Advanced. When on, `Patcher.exe` is closed as the game starts. Leave it off normally.
+Under Toolbox → Settings → Launch & Login. When on, `Patcher.exe` is closed as the game starts. Leave it off normally.
 
 <DemoSettings focus="patcher" />
 

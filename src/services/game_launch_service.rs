@@ -1,0 +1,405 @@
+//! Side effects for the game-launch flow: launching MapleStory via Locale
+//! Remulator, and the post-launch watchers (kill the auto-updater `Patcher.exe`,
+//! auto-close the "Play" startup window, detect client/server version).
+//!
+//! Extracted from `commands/launcher.rs` so the command layer stays thin and all
+//! process/window/network side effects live in `services/` (Clean Architecture).
+
+use crate::core::error::ProcessError;
+use crate::core::game_launcher;
+use crate::models::game_account::GameCredentials;
+use crate::models::session::Region;
+use crate::services::lr_service;
+
+/// Poll for the game's auto-updater `Patcher.exe` in `game_dir` and kill it as
+/// soon as it appears (blocks the game's forced update). When killed, emit a
+/// `patcher-killed` event with the detected client + server versions.
+pub async fn kill_patcher_loop(
+    game_dir: &str,
+    runtime: std::sync::Arc<crate::runtime::AppRuntime>,
+) {
+    #[cfg(target_os = "windows")]
+    {
+        let patcher_path = std::path::Path::new(game_dir)
+            .join("Patcher.exe")
+            .to_string_lossy()
+            .to_lowercase();
+
+        let patcher_path_clone = patcher_path.clone();
+
+        // Poll for up to 30 seconds (300 × 100ms)
+        for _ in 0..300 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+            let path_for_check = patcher_path_clone.clone();
+            let found = tokio::task::spawn_blocking(move || find_and_kill_patcher(&path_for_check))
+                .await
+                .unwrap_or(false);
+
+            if found {
+                let game_exe = std::path::Path::new(game_dir).join("MapleStory.exe");
+                let client_version = get_exe_version(&game_exe);
+                let server_version = get_server_version().await;
+                runtime.emit(crate::runtime::AppEvent::PatcherKilled {
+                    client_version,
+                    server_version,
+                });
+                return;
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = game_dir;
+        let _ = runtime;
+    }
+}
+
+/// Get the product version string from a Windows PE executable.
+/// Returns something like "1.2.437.1" or empty string on failure.
+fn get_exe_version(path: &std::path::Path) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+
+        let wide: Vec<u16> = OsStr::new(path)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        unsafe {
+            let size = windows_sys::Win32::Storage::FileSystem::GetFileVersionInfoSizeW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+            );
+            if size == 0 {
+                return String::new();
+            }
+            let mut buf = vec![0u8; size as usize];
+            if windows_sys::Win32::Storage::FileSystem::GetFileVersionInfoW(
+                wide.as_ptr(),
+                0,
+                size,
+                buf.as_mut_ptr() as *mut _,
+            ) == 0
+            {
+                return String::new();
+            }
+            let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+            let mut len: u32 = 0;
+            let sub: Vec<u16> = OsStr::new("\\")
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            if windows_sys::Win32::Storage::FileSystem::VerQueryValueW(
+                buf.as_ptr() as *const _,
+                sub.as_ptr(),
+                &mut ptr,
+                &mut len,
+            ) == 0
+            {
+                return String::new();
+            }
+            let info = &*(ptr as *const windows_sys::Win32::Storage::FileSystem::VS_FIXEDFILEINFO);
+            let major = info.dwProductVersionMS & 0xFFFF; // ProductMinorPart
+            let minor = (info.dwProductVersionLS >> 16) & 0xFFFF; // FileBuildPart
+            format!("{major}.{minor}")
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        String::new()
+    }
+}
+
+/// Get MapleStory server version by connecting to the login server.
+/// Reads the handshake packet: skip 2 bytes, read u16 major, read maple string minor.
+async fn get_server_version() -> String {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpStream;
+
+    let result: Result<String, Box<dyn std::error::Error + Send + Sync>> = async {
+        let mut stream = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            TcpStream::connect("tw.login.maplestory.beanfun.com:8484"),
+        )
+        .await??;
+
+        let mut buf = [0u8; 256];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(3), stream.read(&mut buf))
+            .await??;
+
+        if n < 6 {
+            return Ok(String::new());
+        }
+
+        // Handshake: [u16 packet_len] [u16 major_version] [u16 str_len] [str minor] ...
+        let major = u16::from_le_bytes([buf[2], buf[3]]);
+        let str_len = u16::from_le_bytes([buf[4], buf[5]]) as usize;
+        let minor = if n >= 6 + str_len {
+            String::from_utf8_lossy(&buf[6..6 + str_len]).to_string()
+        } else {
+            String::new()
+        };
+
+        let minor_clean = minor.split(':').next().unwrap_or("").to_string();
+        if minor_clean.is_empty() {
+            Ok(format!("{major}"))
+        } else {
+            Ok(format!("{major}.{minor_clean}"))
+        }
+    }
+    .await;
+
+    match result {
+        Ok(v) => {
+            tracing::info!("MapleStory server version: {v}");
+            v
+        }
+        Err(e) => {
+            tracing::warn!("failed to get server version: {e}");
+            String::new()
+        }
+    }
+}
+
+/// Walk the Toolhelp32 process snapshot, handing each `(exe_name_lower, pid)` to
+/// `visit`; stop early when it returns `true`.
+#[cfg(target_os = "windows")]
+fn for_each_process(mut visit: impl FnMut(&str, u32) -> bool) {
+    use std::ffi::OsString;
+    use std::mem;
+    use std::os::windows::ffi::OsStringExt;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return;
+        }
+
+        let mut entry: PROCESSENTRY32W = mem::zeroed();
+        entry.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
+
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe_name = OsString::from_wide(&entry.szExeFile[..len])
+                    .to_string_lossy()
+                    .to_lowercase();
+
+                if visit(&exe_name, entry.th32ProcessID) {
+                    break;
+                }
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+
+        CloseHandle(snapshot);
+    }
+}
+
+/// Find Patcher.exe among the running processes and kill it if its executable
+/// path matches the expected game directory.
+///
+/// Returns `true` if the patcher was found and killed.
+#[cfg(target_os = "windows")]
+fn find_and_kill_patcher(expected_path_lower: &str) -> bool {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    };
+
+    let mut killed = false;
+    for_each_process(|exe_name, pid| {
+        if exe_name != "patcher.exe" {
+            return false;
+        }
+        unsafe {
+            // Open the process to query its full path
+            let proc_handle = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                0, // bInheritHandle = FALSE
+                pid,
+            );
+            if proc_handle.is_null() {
+                return false;
+            }
+
+            let mut buf = [0u16; 1024];
+            let mut size = buf.len() as u32;
+            if QueryFullProcessImageNameW(proc_handle, 0, buf.as_mut_ptr(), &mut size) != 0 {
+                let full_path = OsString::from_wide(&buf[..size as usize])
+                    .to_string_lossy()
+                    .to_lowercase();
+                if full_path == *expected_path_lower {
+                    TerminateProcess(proc_handle, 1);
+                    tracing::info!("killed Patcher.exe (PID {pid})");
+                    killed = true;
+                }
+            }
+            CloseHandle(proc_handle);
+        }
+        killed
+    });
+    killed
+}
+
+/// Find a running process by executable name and return its PID.
+///
+/// Enumerates processes in-process (no console popups). Returns the first
+/// matching PID, or `None` if not found.
+#[cfg(target_os = "windows")]
+pub fn find_process_pid_by_name(name: &str) -> Option<u32> {
+    let name_lower = name.to_lowercase();
+    let mut found = None;
+    for_each_process(|exe_name, pid| {
+        if exe_name == name_lower && !crate::services::local_proxy::is_helper_pid(pid) {
+            found = Some(pid);
+            true
+        } else {
+            false
+        }
+    });
+    found
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn find_process_pid_by_name(_name: &str) -> Option<u32> {
+    None
+}
+
+/// Find a running MapleStory process PID by checking the configured executable
+/// filename (if any) and falling back to `MapleStory.exe`.
+///
+/// Automatically excludes MapleLink's own `--vpn-proxy` helper process.
+pub fn find_running_game_pid(configured_game_path: &str) -> Option<u32> {
+    let trimmed = configured_game_path.trim();
+    if !trimmed.is_empty() {
+        if let Some(name) = std::path::Path::new(trimmed)
+            .file_name()
+            .and_then(|n| n.to_str())
+        {
+            if !name.is_empty() && !name.eq_ignore_ascii_case("MapleStory.exe") {
+                if let Some(pid) = find_process_pid_by_name(name) {
+                    return Some(pid);
+                }
+            }
+        }
+    }
+    find_process_pid_by_name("MapleStory.exe")
+}
+
+/// Auto-close MapleStory's "Play" startup window (StartUpDlgClass).
+///
+/// The game shows a launcher window with a Play button before the actual
+/// game client starts. This polls every 100ms for up to 60 seconds and
+/// sends WM_CLOSE to dismiss it automatically.
+/// Matches the original C# Beanfun `checkPlayPage_Tick` / `skipPlayWnd`.
+pub async fn skip_play_window_loop() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+
+        const WM_CLOSE: u32 = 0x0010;
+
+        fn to_wide(s: &str) -> Vec<u16> {
+            OsStr::new(s)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        }
+
+        let class_name = to_wide("StartUpDlgClass");
+        let window_title = to_wide("MapleStory");
+
+        // Poll for up to 60 seconds (600 × 100ms)
+        for _ in 0..600 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+            let hwnd = unsafe { FindWindowW(class_name.as_ptr(), window_title.as_ptr()) };
+            if !hwnd.is_null() {
+                unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+                tracing::info!("auto-closed MapleStory StartUpDlg (Play window)");
+                return;
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        // no-op
+    }
+}
+
+/// Launch the game directly with MapleLE (`maple_le.dll`) injected into the
+/// suspended game process (zero intermediate `LRProc.exe` process).
+///
+/// TW non-traditional mode passes server/port/account/otp args.
+pub async fn launch_with_lr(
+    app_data_dir: std::path::PathBuf,
+    fallback_root: String,
+    launch_cmd: &game_launcher::LaunchCommand,
+    traditional_login: bool,
+    _region: &Region,
+    credentials: &GameCredentials,
+) -> Result<u32, ProcessError> {
+    lr_service::check_launch_runtime(std::path::Path::new(&launch_cmd.executable))?;
+    let hook_dll = lr_service::ensure_lr_files(app_data_dir, fallback_root).await?;
+
+    let use_cmd_args =
+        !traditional_login && !credentials.account_id.is_empty() && !credentials.otp.is_empty();
+
+    let raw_args = if use_cmd_args {
+        let template = credentials
+            .command_line_template
+            .as_deref()
+            .unwrap_or("tw.login.maplestory.beanfun.com 8484 BeanFun %s %s");
+        Some(
+            template
+                .replacen("%s", &credentials.account_id, 1)
+                .replacen("%s", &credentials.otp, 1),
+        )
+    } else {
+        None
+    };
+
+    tracing::info!(
+        hook_dll = %hook_dll.display(),
+        game = %launch_cmd.executable,
+        traditional_login,
+        "launching game via MapleLE direct DLL injection"
+    );
+
+    let exe = launch_cmd.executable.clone();
+    let cwd = launch_cmd.working_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        lr_service::spawn_with_locale_hook(&exe, raw_args.as_deref(), &cwd, &hook_dll, true)
+    })
+    .await
+    .map_err(|e| ProcessError::SpawnFailed {
+        path: launch_cmd.executable.clone(),
+        reason: format!("MapleLE launch task failed: {e}"),
+    })?
+}
