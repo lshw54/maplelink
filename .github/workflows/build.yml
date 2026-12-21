@@ -24,10 +24,14 @@ on:
         description: "Release name (leave empty to auto-generate)"
         required: false
         default: ""
+      dry_run:
+        description: "Dry run (build, sign, verify & upload artifacts only; skip GitHub Release & version commit)"
+        required: false
+        default: false
+        type: boolean
 
 env:
   CARGO_TERM_COLOR: always
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   build:
@@ -46,24 +50,13 @@ jobs:
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: npm ci
-        run: npm ci
 
       - name: Prepare version
         id: version
         shell: pwsh
         run: |
           # Read the package version without matching dependency versions.
-          $cargoToml = Get-Content "src-tauri/Cargo.toml" -Raw
+          $cargoToml = Get-Content "Cargo.toml" -Raw
           $packageSection = [regex]::Match($cargoToml, '(?ms)^[ \t]*\[package\][ \t]*(?:#[^\r\n]*)?\r?\n.*?(?=^[ \t]*\[|\z)')
           $packageVersion = [regex]::Match($packageSection.Value, '(?m)^[ \t]*version[ \t]*=[ \t]*"(?<version>(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+))"')
           if (-not $packageVersion.Success) {
@@ -105,73 +98,136 @@ jobs:
           $versionGroup = $packageVersion.Groups['version']
           $versionOffset = $packageSection.Index + $versionGroup.Index
           $cargoToml = $cargoToml.Remove($versionOffset, $versionGroup.Length).Insert($versionOffset, $version)
-          $cargoToml | Set-Content "src-tauri/Cargo.toml" -NoNewline
-
-          # Inject into tauri.conf.json5
-          $tauriConf = Get-Content "src-tauri/tauri.conf.json5" -Raw
-          $tauriConf = $tauriConf -replace '"version":\s*"\d+\.\d+\.\d+"', "`"version`": `"$version`""
-          $tauriConf | Set-Content "src-tauri/tauri.conf.json5" -NoNewline
-
-          # Inject into package.json
-          $pkgJson = Get-Content "package.json" -Raw
-          $pkgJson = $pkgJson -replace '"version":\s*"\d+\.\d+\.\d+"', "`"version`": `"$version`""
-          $pkgJson | Set-Content "package.json" -NoNewline
+          $cargoToml | Set-Content "Cargo.toml" -NoNewline
 
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag_name=$tagName" >> $env:GITHUB_OUTPUT
           "build_time=$buildTime" >> $env:GITHUB_OUTPUT
 
-      - name: Build Tauri app
-        run: npx @tauri-apps/cli@2.11.1 build
+      - name: Build native GPUI app (release)
+        run: cargo build --release
 
       - name: Prepare artifact
         id: artifact
         shell: pwsh
         run: |
-          Copy-Item "src-tauri/target/release/maplelink.exe" "MapleLink.exe"
+          Copy-Item "target/release/maplelink.exe" "MapleLink.exe"
           $hash = (Get-FileHash "MapleLink.exe" -Algorithm SHA256).Hash
           $size = (Get-Item "MapleLink.exe").Length
           "sha256=$hash" >> $env:GITHUB_OUTPUT
           Write-Host "SHA256: $hash"
-          Write-Host "Size: $size bytes"
+          Write-Host ("Size: {0:N0} bytes ({1:F2} MiB)" -f $size, ($size / 1MB))
 
-      # The one thing a proxy mirror cannot produce. Users on the mirrors reach
-      # a third party that terminates TLS legitimately and could serve any bytes
-      # it liked; the app checks this against a key compiled into it, so what it
-      # verifies is that we built the file rather than that someone with a valid
-      # certificate handed it over. Unrelated to Authenticode — that is what
-      # SmartScreen reads, and this is invisible to it.
-      - name: Sign the update
+      # Pure-native Minisign signing (zero Node.js / zero Tauri CLI).
+      # Compatible with existing UPDATE_SIGNING_KEY (base64-wrapped or raw minisign key)
+      # and verified immediately against UPDATE_PUBLIC_KEY in src/services/update_signature.rs.
+      - name: Sign and verify update (Minisign)
         shell: pwsh
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATE_SIGNING_KEY_PASSWORD }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_SIGNING_KEY_PASSWORD: ${{ secrets.UPDATE_SIGNING_KEY_PASSWORD }}
         run: |
-          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+          if (-not $env:UPDATE_SIGNING_KEY) {
             # Refused rather than released: an unsigned build is one every
             # updated client will reject, and finding that out from users is a
             # worse way to learn the secret is missing.
             Write-Error "UPDATE_SIGNING_KEY is not set - the release would be unverifiable"
             exit 1
           }
-          npx @tauri-apps/cli@2.11.1 signer sign MapleLink.exe
-          if (-not (Test-Path "MapleLink.exe.sig")) {
-            Write-Error "signing produced no MapleLink.exe.sig"
+
+          $minisignUrl = "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-win64.zip"
+          $expectedZipSha256 = "37B600344E20C19314B2E82813DB2BFDCC408B77B876F7727889DBD46D539479"
+          $workDir = Join-Path $env:RUNNER_TEMP "minisign"
+          New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+          $zipPath = Join-Path $workDir "minisign.zip"
+
+          Invoke-WebRequest -Uri $minisignUrl -OutFile $zipPath -TimeoutSec 120
+          $actualSha256 = (Get-FileHash $zipPath -Algorithm SHA256).Hash
+          if ($actualSha256 -ne $expectedZipSha256) {
+            Write-Error "minisign zip SHA256 mismatch: expected $expectedZipSha256, got $actualSha256"
             exit 1
           }
-          Write-Host "signature: $((Get-Item 'MapleLink.exe.sig').Length) bytes"
+          Expand-Archive -Path $zipPath -DestinationPath $workDir -Force
+          $minisign = Join-Path $workDir "minisign-win64\x86_64\minisign.exe"
+          if (-not (Test-Path $minisign)) {
+            Write-Error "minisign.exe not found at $minisign"
+            exit 1
+          }
+
+          $keyPath = Join-Path $workDir "signing.key"
+          $rawSigPath = Join-Path $workDir "MapleLink.exe.minisig"
+          $pubPath = Join-Path $workDir "update.pub"
+          $decodedSigPath = Join-Path $workDir "MapleLink.exe.decoded.minisig"
+
+          try {
+            # Accept either base64-wrapped Tauri/minisign key or raw minisign text.
+            $rawKey = $env:UPDATE_SIGNING_KEY.Trim()
+            if ($rawKey.StartsWith("untrusted comment:")) {
+              $keyBytes = [System.Text.Encoding]::UTF8.GetBytes($rawKey + "`n")
+            } else {
+              $keyBytes = [Convert]::FromBase64String($rawKey)
+            }
+            [System.IO.File]::WriteAllBytes($keyPath, $keyBytes)
+
+            # Sign in pre-hashed Blake2b-512 mode (-H) required by minisign-verify (allow_legacy=false).
+            # minisign writes the "Password: " prompt to stderr, so disable error-on-stderr around native calls.
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $PSNativeCommandUseErrorActionPreference = $false
+            if ($env:UPDATE_SIGNING_KEY_PASSWORD) {
+              ($env:UPDATE_SIGNING_KEY_PASSWORD + "`n") | & $minisign -S -H -s $keyPath -m "MapleLink.exe" -x $rawSigPath 2>&1 | Out-Host
+            } else {
+              & $minisign -S -H -s $keyPath -m "MapleLink.exe" -x $rawSigPath 2>&1 | Out-Host
+            }
+            $signExit = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+
+            if ($signExit -ne 0 -or -not (Test-Path $rawSigPath)) {
+              Write-Error "minisign signing failed (exit=$signExit)"
+              exit 1
+            }
+
+            # Base64-wrap the minisign signature file to match src/services/update_signature.rs
+            # (and existing Tauri clients auto-updating to this GPUI release).
+            $rawSigBytes = [System.IO.File]::ReadAllBytes($rawSigPath)
+            $sigBase64 = [Convert]::ToBase64String($rawSigBytes)
+            [System.IO.File]::WriteAllText((Join-Path (Get-Location) "MapleLink.exe.sig"), $sigBase64, [System.Text.UTF8Encoding]::new($false))
+
+            # Self-verify the emitted MapleLink.exe.sig against UPDATE_PUBLIC_KEY compiled into the app.
+            $sigRs = Get-Content "src/services/update_signature.rs" -Raw
+            $pubMatch = [regex]::Match($sigRs, 'const UPDATE_PUBLIC_KEY:\s*&str\s*=\s*"([^"]+)"')
+            if (-not $pubMatch.Success) {
+              Write-Error "Could not extract UPDATE_PUBLIC_KEY from src/services/update_signature.rs"
+              exit 1
+            }
+            [System.IO.File]::WriteAllBytes($pubPath, [Convert]::FromBase64String($pubMatch.Groups[1].Value))
+            $publishedSigText = (Get-Content "MapleLink.exe.sig" -Raw).Trim()
+            [System.IO.File]::WriteAllBytes($decodedSigPath, [Convert]::FromBase64String($publishedSigText))
+
+            $ErrorActionPreference = 'Continue'
+            & $minisign -V -p $pubPath -m "MapleLink.exe" -x $decodedSigPath 2>&1 | Out-Host
+            $verifyExit = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+
+            if ($verifyExit -ne 0) {
+              Write-Error "Signature self-verification against UPDATE_PUBLIC_KEY failed (exit=$verifyExit)"
+              exit 1
+            }
+            Write-Host "signature verified: $((Get-Item 'MapleLink.exe.sig').Length) bytes"
+          } finally {
+            Remove-Item -Path $keyPath, $rawSigPath, $pubPath, $decodedSigPath -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Build self-extracting package (new users)
         id: sfx
         shell: pwsh
         run: |
-          # Bundle the app + the WebView2 troubleshooting note into a folder, then
-          # wrap it in a 7-Zip self-extracting archive. This is the NEW-USER
-          # download: running it extracts a "MapleLink" folder containing the app
-          # and the "看这" note. Existing users keep auto-updating the bare exe.
+          # Bundle the app + troubleshooting note into a folder, then wrap it in
+          # a 7-Zip self-extracting archive. This is the NEW-USER download.
+          # Existing users keep auto-updating the bare MapleLink.exe.
           $sevenZip  = "C:\Program Files\7-Zip\7z.exe"
           $sfxModule = "C:\Program Files\7-Zip\7z.sfx"
-          # The self-extractor unpacks this folder (Chinese: "MapleLink 登陆器").
+          # The self-extractor unpacks this folder (Chinese: "MapleLink 登陸器").
           $folder = "MapleLink登陸器"
           New-Item -ItemType Directory -Force -Path $folder | Out-Null
           Copy-Item "MapleLink.exe" (Join-Path $folder "MapleLink.exe")
@@ -190,9 +246,21 @@ jobs:
             exit 1
           }
           $sfxSize = (Get-Item "MapleLink-Setup.exe").Length
-          Write-Host "SFX size: $sfxSize bytes"
+          Write-Host ("SFX size: {0:N0} bytes ({1:F2} MiB)" -f $sfxSize, ($sfxSize / 1MB))
+
+      - name: Upload dry-run artifacts
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: maplelink-dry-run-v${{ steps.version.outputs.version }}
+          retention-days: 7
+          path: |
+            MapleLink.exe
+            MapleLink.exe.sig
+            MapleLink-Setup.exe
 
       - name: Prepare release notes
+        if: ${{ !inputs.dry_run }}
         id: notes
         shell: pwsh
         env:
@@ -258,6 +326,7 @@ jobs:
           "count=$commitCount" >> $env:GITHUB_OUTPUT
 
       - name: Create Release
+        if: ${{ !inputs.dry_run }}
         uses: softprops/action-gh-release@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -282,14 +351,14 @@ jobs:
             **[MapleLink-Setup.exe](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ steps.version.outputs.tag_name }}/MapleLink-Setup.exe)** — 新使用者建議下載這個。自解壓縮，內附「webview2報錯看這.txt」。
             Recommended for new users. Self-extracting, with a note on the WebView2 error inside.
 
-            **[MapleLink.exe](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ steps.version.outputs.tag_name }}/MapleLink.exe)** — 程式本身，免安裝。自動更新更新的就是這個檔案。
-            The program on its own, nothing to install. This is the file auto-update replaces.
+            **[MapleLink.exe](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ steps.version.outputs.tag_name }}/MapleLink.exe)** — 純原生 GPUI 程式本身，免安裝。自動更新更新的就是這個檔案。
+            The pure native GPUI executable on its own, nothing to install. This is the file auto-update replaces.
 
             ### 使用方式 / Usage
 
             1. 下載上面任一個檔案 / Download either file above
             2. 放到任何資料夾直接執行 / Put it in any folder and run it
-            3. 首次啟動會自動解壓地區模擬檔案 / The first launch unpacks the locale-emulation files
+            3. 首次啟動會自動解壓 MapleLE 地區模擬檔案 / The first launch unpacks the MapleLE locale-emulation DLL
 
             ### 變更 / Changes
             ${{ steps.notes.outputs.commits }}
@@ -317,11 +386,11 @@ jobs:
           make_latest: ${{ github.event.inputs.release_type == 'release' && 'true' || 'false' }}
 
       - name: Commit version bump (verified)
-        # Only sync the version bump back to main when the release was dispatched
-        # from main. On a feature-branch build the parent commit (github.sha) is
-        # the feature tip, so fast-forwarding refs/heads/main to it is impossible
-        # and GitHub returns "422 not a fast forward" — which failed the whole run.
-        if: github.ref == 'refs/heads/main'
+        # Only sync the version bump back to main when not dry-running and
+        # dispatched from main. On a feature-branch build the parent commit
+        # (github.sha) is the feature tip, so fast-forwarding refs/heads/main
+        # is impossible and GitHub returns "422 not a fast forward".
+        if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -330,7 +399,7 @@ jobs:
           # here because the build above rewrites the `maplelink` entry to match
           # the new Cargo.toml version — leaving it out strands the committed lock
           # a version behind, so every fresh clone rebuilds it and shows dirty.
-          git add src-tauri/Cargo.toml src-tauri/tauri.conf.json5 package.json src-tauri/Cargo.lock
+          git add Cargo.toml Cargo.lock
           if (git diff --cached --quiet) { exit 0 }
 
           $repo = "${{ github.repository }}"
@@ -338,10 +407,8 @@ jobs:
 
           # Build tree entries from the modified files using GitHub's blob API
           $files = @(
-            "src-tauri/Cargo.toml",
-            "src-tauri/tauri.conf.json5",
-            "package.json",
-            "src-tauri/Cargo.lock"
+            "Cargo.toml",
+            "Cargo.lock"
           )
 
           $treeEntries = @()

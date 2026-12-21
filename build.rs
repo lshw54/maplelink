@@ -45,6 +45,9 @@ fn build_and_embed_locale_hook() {
         .arg(&hook_target_dir)
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("RUSTFLAGS")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("CLIPPY_ARGS")
         .status()
         .expect("failed to invoke cargo for crates/maplelink-le");
 

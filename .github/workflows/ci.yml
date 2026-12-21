@@ -5,17 +5,16 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
-      frontend: ${{ steps.filter.outputs.frontend }}
     steps:
       - uses: actions/checkout@v6
       - uses: dorny/paths-filter@v4
@@ -23,24 +22,21 @@ jobs:
         with:
           filters: |
             rust:
-              - 'src-tauri/src/**'
-              - 'src-tauri/Cargo.toml'
-              - 'src-tauri/Cargo.lock'
-              - 'src-tauri/build.rs'
-              - 'src-tauri/resources/**'
-            frontend:
               - 'src/**'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'tsconfig.json'
-              - 'tsconfig.node.json'
-              - '.prettierrc'
-              - 'eslint.config.js'
+              - 'tests/**'
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'build.rs'
+              - 'locales/**'
+              - 'icons/**'
+              - '.cargo/**'
+              - '.github/workflows/ci.yml'
 
   rust-checks:
     name: Rust (fmt + clippy + test)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -52,43 +48,21 @@ jobs:
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
 
-      - name: cargo fmt --all --check
+      - name: cargo fmt --all --check (app)
         run: cargo fmt --all --check
-        working-directory: src-tauri
 
-      - name: cargo clippy -- -D warnings
+      - name: cargo fmt --all --check (MapleLE)
+        run: cargo fmt --manifest-path crates/maplelink-le/Cargo.toml --all --check
+
+      - name: cargo clippy -- -D warnings (app)
         run: cargo clippy --all-targets -- -D warnings
-        working-directory: src-tauri
 
-      - name: cargo test
-        run: cargo test
-        working-directory: src-tauri
+      - name: cargo clippy -- -D warnings (MapleLE)
+        run: cargo clippy --manifest-path crates/maplelink-le/Cargo.toml --all-targets -- -D warnings
 
-  frontend-checks:
-    name: Frontend (lint + format + typecheck)
-    needs: changes
-    if: needs.changes.outputs.frontend == 'true'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
+      - name: cargo test (app)
+        run: cargo test --no-fail-fast
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: npm ci
-        run: npm ci
-
-      - name: npm run lint
-        run: npm run lint
-
-      - name: prettier --check
-        run: npx prettier --check "src/**/*.ts" "src/**/*.tsx" "src/**/*.css" "src/**/*.json"
-
-      - name: tsc --build
-        run: npx tsc -b
+      - name: cargo test (MapleLE)
+        run: cargo test --manifest-path crates/maplelink-le/Cargo.toml --no-fail-fast
