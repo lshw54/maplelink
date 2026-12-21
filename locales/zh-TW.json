@@ -518,7 +518,7 @@
   "onboarding.done": "開始使用",
   "onboarding.reopen": "重看新手引導",
   "onboarding.login_title": "三種登入方式，可同時開多個帳號",
-  "onboarding.login_body": "帳號密碼、QR Code、GamaPass 都在登入頁\nQR 與 GamaPass 只有台灣區有\n登入後按分頁右邊的「+」可再登入其他帳號\n標題列的 🇭🇰 / 🇹🇼 可切換地區",
+  "onboarding.login_body": "帳號密碼、QR Code、GamaPass 都在登入頁\nQR 與 GamaPass 只有台灣區有\n登入後按分頁右邊的「+」可再登入其他帳號\n標題列的 HK / TW 可切換地區",
   "onboarding.play_title": "選帳號，按「開始遊戲」",
   "onboarding.play_body": "在右邊帳號列表點一下要玩的帳號\n再按左邊的「開始遊戲」\nOTP 會自動帶進遊戲，不用自己抄\n右下角的 OTP 面板也可手動複製",
   "onboarding.toolbox_title": "設定都在工具箱裡",

@@ -1438,6 +1438,21 @@ impl MapleLinkApp {
 
     fn render_titlebar(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let overlay = self.overlay_open();
+        let onboarding_active = self.onboarding_open && !self.announcement_open;
+        let show_tb_controls = !overlay || onboarding_active;
+        let ob_spot: Option<&str> = if onboarding_active {
+            match ONBOARDING_PAGES
+                .get(self.onboarding_step.min(ONBOARDING_PAGES.len() - 1))
+                .map(|(k, _)| *k)
+            {
+                Some("login") => Some("region"),
+                Some("toolbox") => Some("toolbox"),
+                Some("classic") => Some("classic"),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let region = self.config.region.clone();
         let region_flag = match region {
             Region::TW => "TW",
@@ -1450,6 +1465,10 @@ impl MapleLinkApp {
                 .map(|s| s.session.region.clone())
                 .unwrap_or_else(|| region_flag.to_string())
         };
+
+        let spot_classic = ob_spot == Some("classic");
+        let spot_region = ob_spot == Some("region");
+        let spot_toolbox = ob_spot == Some("toolbox");
 
         div()
             .flex()
@@ -1484,8 +1503,8 @@ impl MapleLinkApp {
                     .flex()
                     .items_center()
                     .flex_shrink_0()
-                    .when(!overlay, |d| {
-                        d.when(self.page == Page::Login, |d| {
+                    .when(show_tb_controls, |d| {
+                        d.when(self.page == Page::Login || spot_classic, |d| {
                             d.child(
                                 div()
                                     .id("tb-classic")
@@ -1495,34 +1514,47 @@ impl MapleLinkApp {
                                     .justify_center()
                                     .w(px(34.0))
                                     .h(px(34.0))
-                                    .cursor_pointer()
-                                    .text_color(if self.classic_mode {
-                                        p.accent
-                                    } else {
-                                        p.text_dim
+                                    .when(!onboarding_active, |d| {
+                                        d.cursor_pointer()
+                                            .hover(|s| s.bg(p.surface_hover).text_color(p.accent))
+                                            .active(|s| s.opacity(0.8))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.classic_mode = !this.classic_mode;
+                                                if this.classic_mode {
+                                                    this.login_view = LoginView::Normal;
+                                                    if this.config.region != Region::HK {
+                                                        this.set_config_field("region", "HK", cx);
+                                                    }
+                                                    this.run_classic_self_check(cx);
+                                                }
+                                                this.sync_window_size(window);
+                                                cx.notify();
+                                            }))
                                     })
-                                    .hover(|s| s.bg(p.surface_hover).text_color(p.accent))
-                                    .active(|s| s.opacity(0.8))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.classic_mode = !this.classic_mode;
-                                        if this.classic_mode {
-                                            this.login_view = LoginView::Normal;
-                                            if this.config.region != Region::HK {
-                                                this.set_config_field("region", "HK", cx);
-                                            }
-                                            this.run_classic_self_check(cx);
-                                        }
-                                        this.sync_window_size(window);
-                                        cx.notify();
-                                    }))
-                                    .child(icons::icon("maple", 14.0).text_color(
-                                        if self.classic_mode {
-                                            p.accent
-                                        } else {
-                                            p.text_dim
-                                        },
-                                    ))
-                                    .when(self.classic_mode, |d| {
+                                    .when(onboarding_active && !spot_classic, |d| d.opacity(0.35))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .w(px(26.0))
+                                            .h(px(26.0))
+                                            .rounded(px(7.0))
+                                            .when(spot_classic, |d| {
+                                                d.bg(p.accent_soft)
+                                                    .border_1()
+                                                    .border_color(p.accent)
+                                                    .shadow(p.accent_shadow(12.0, 0.0))
+                                            })
+                                            .child(icons::icon("maple", 14.0).text_color(
+                                                if self.classic_mode || spot_classic {
+                                                    p.accent
+                                                } else {
+                                                    p.text_dim
+                                                },
+                                            )),
+                                    )
+                                    .when(self.classic_mode && !onboarding_active, |d| {
                                         d.child(
                                             div()
                                                 .absolute()
@@ -1537,7 +1569,9 @@ impl MapleLinkApp {
                                         )
                                     }),
                             )
-                            .child(
+                        })
+                        .when(self.page == Page::Login, |d| {
+                            d.child(
                                 div()
                                     .id("tb-region")
                                     .relative()
@@ -1546,29 +1580,49 @@ impl MapleLinkApp {
                                     .justify_center()
                                     .w(px(34.0))
                                     .h(px(34.0))
-                                    .cursor_pointer()
-                                    .text_size(px(11.0))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(if !self.classic_mode {
-                                        p.text_dim
-                                    } else {
-                                        p.text_faint
+                                    .when(!onboarding_active, |d| {
+                                        d.cursor_pointer()
+                                            .hover(|s| s.bg(p.surface_hover).text_color(p.accent))
+                                            .active(|s| s.opacity(0.8))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.classic_mode = false;
+                                                let next = if this.config.region == Region::TW {
+                                                    "HK"
+                                                } else {
+                                                    "TW"
+                                                };
+                                                this.set_config_field("region", next, cx);
+                                                this.sync_window_size(window);
+                                                cx.notify();
+                                            }))
                                     })
-                                    .hover(|s| s.bg(p.surface_hover).text_color(p.accent))
-                                    .active(|s| s.opacity(0.8))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.classic_mode = false;
-                                        let next = if this.config.region == Region::TW {
-                                            "HK"
-                                        } else {
-                                            "TW"
-                                        };
-                                        this.set_config_field("region", next, cx);
-                                        this.sync_window_size(window);
-                                        cx.notify();
-                                    }))
-                                    .child(region_flag)
-                                    .when(!self.classic_mode, |d| {
+                                    .when(onboarding_active && !spot_region, |d| d.opacity(0.35))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .w(px(26.0))
+                                            .h(px(26.0))
+                                            .rounded(px(7.0))
+                                            .text_size(px(11.0))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(if spot_region {
+                                                p.accent
+                                            } else if !self.classic_mode {
+                                                p.text_dim
+                                            } else {
+                                                p.text_faint
+                                            })
+                                            .when(spot_region, |d| {
+                                                d.bg(p.accent_soft)
+                                                    .border_1()
+                                                    .border_color(p.accent)
+                                                    .shadow(p.accent_shadow(12.0, 0.0))
+                                            })
+                                            .child(region_flag),
+                                    )
+                                    .when(!self.classic_mode && !onboarding_active, |d| {
                                         d.child(
                                             div()
                                                 .absolute()
@@ -1592,10 +1646,30 @@ impl MapleLinkApp {
                                     .justify_center()
                                     .w(px(34.0))
                                     .h(px(34.0))
-                                    .text_size(px(11.0))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(p.text_faint)
-                                    .child(region_badge),
+                                    .when(onboarding_active && !spot_region, |d| d.opacity(0.35))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .w(px(26.0))
+                                            .h(px(26.0))
+                                            .rounded(px(7.0))
+                                            .text_size(px(11.0))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(if spot_region {
+                                                p.accent
+                                            } else {
+                                                p.text_faint
+                                            })
+                                            .when(spot_region, |d| {
+                                                d.bg(p.accent_soft)
+                                                    .border_1()
+                                                    .border_color(p.accent)
+                                                    .shadow(p.accent_shadow(12.0, 0.0))
+                                            })
+                                            .child(region_badge),
+                                    ),
                             )
                         })
                         .child(
@@ -1606,12 +1680,18 @@ impl MapleLinkApp {
                                 .justify_center()
                                 .w(px(34.0))
                                 .h(px(34.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(p.surface_hover))
-                                .active(|s| s.opacity(0.8))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    crate::ui::open_client_manager_gpui_window(this.rt.clone(), cx);
-                                }))
+                                .when(!onboarding_active, |d| {
+                                    d.cursor_pointer()
+                                        .hover(|s| s.bg(p.surface_hover))
+                                        .active(|s| s.opacity(0.8))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            crate::ui::open_client_manager_gpui_window(
+                                                this.rt.clone(),
+                                                cx,
+                                            );
+                                        }))
+                                })
+                                .when(onboarding_active, |d| d.opacity(0.35))
                                 .child(icons::icon("client", 15.0).text_color(p.text_dim)),
                         )
                         .child(
@@ -1622,23 +1702,41 @@ impl MapleLinkApp {
                                 .justify_center()
                                 .w(px(34.0))
                                 .h(px(34.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(p.surface_hover))
-                                .active(|s| s.opacity(0.8))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if this.page == Page::Toolbox {
-                                        this.go_back(window, cx);
-                                    } else {
-                                        this.navigate(Page::Toolbox, window, cx);
-                                    }
-                                }))
-                                .child(icons::icon("toolbox", 14.0).text_color(
-                                    if self.page == Page::Toolbox {
-                                        p.accent
-                                    } else {
-                                        p.text_dim
-                                    },
-                                )),
+                                .when(!onboarding_active, |d| {
+                                    d.cursor_pointer()
+                                        .hover(|s| s.bg(p.surface_hover))
+                                        .active(|s| s.opacity(0.8))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if this.page == Page::Toolbox {
+                                                this.go_back(window, cx);
+                                            } else {
+                                                this.navigate(Page::Toolbox, window, cx);
+                                            }
+                                        }))
+                                })
+                                .when(onboarding_active && !spot_toolbox, |d| d.opacity(0.35))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .rounded(px(7.0))
+                                        .when(spot_toolbox, |d| {
+                                            d.bg(p.accent_soft)
+                                                .border_1()
+                                                .border_color(p.accent)
+                                                .shadow(p.accent_shadow(12.0, 0.0))
+                                        })
+                                        .child(icons::icon("toolbox", 14.0).text_color(
+                                            if self.page == Page::Toolbox || spot_toolbox {
+                                                p.accent
+                                            } else {
+                                                p.text_dim
+                                            },
+                                        )),
+                                ),
                         )
                     })
                     .child(

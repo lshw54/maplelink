@@ -24,12 +24,12 @@ pub const ANNOUNCEMENT_ARCHIVE: &[(&str, &str)] = &[
 ];
 
 pub const ONBOARDING_PAGES: &[(&str, &str)] = &[
-    ("login", "🔑"),
-    ("play", "▶"),
-    ("toolbox", "🛠"),
-    ("classic", "🍁"),
-    ("cafe", "🖥"),
-    ("captcha", "🛡"),
+    ("login", "key"),
+    ("play", "play"),
+    ("toolbox", "toolbox"),
+    ("classic", "maple"),
+    ("cafe", "monitor"),
+    ("captcha", "lock"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

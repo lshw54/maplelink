@@ -518,7 +518,7 @@
   "onboarding.done": "Get started",
   "onboarding.reopen": "Replay the guide",
   "onboarding.login_title": "Three ways to sign in, several accounts at once",
-  "onboarding.login_body": "Password, QR code and GamaPass are all on the login page\nQR and GamaPass are Taiwan-only\nThe \"+\" beside the tabs signs in another account\nThe 🇭🇰 / 🇹🇼 icon in the title bar changes region",
+  "onboarding.login_body": "Password, QR code and GamaPass are all on the login page\nQR and GamaPass are Taiwan-only\nThe \"+\" beside the tabs signs in another account\nThe HK / TW button in the title bar changes region",
   "onboarding.play_title": "Pick an account, then press play",
   "onboarding.play_body": "Click the game account you want on the right\nThen press play on the left\nThe one-time password is carried in for you\nThe OTP panel can still be copied by hand",
   "onboarding.toolbox_title": "Settings live in the toolbox",

@@ -414,8 +414,346 @@ impl MapleLinkApp {
     }
 
     // -----------------------------------------------------------------------
-    // 2. Onboarding Guide Modal
+    // 2. Onboarding Guide Overlay (full-panel below 34px titlebar + real UI pointers)
     // -----------------------------------------------------------------------
+    fn render_onboarding_titlebar_pointer(&self, key: &str, p: &Palette) -> Option<gpui::Div> {
+        let lang = &self.config.language;
+        // Exact horizontal center (distance from right edge) of each 34×34 titlebar button:
+        // close: 0..34, min: 34..68, toolbox: 68..102 (85), client: 102..136 (119),
+        // region: 136..170 (153), classic: 170..204 (187).
+        let (center_from_right, label): (f32, String) = match key {
+            "login" => (153.0, "HK / TW".to_string()),
+            "toolbox" => (85.0, t(lang, "toolbox.tabs.settings")),
+            "classic" => (187.0, t(lang, "launcher.game_classic")),
+            _ => return None,
+        };
+
+        Some(
+            div()
+                .relative()
+                .w_full()
+                .h(px(32.0))
+                .flex_shrink_0()
+                // Centered container pinned to exact titlebar button center
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(0.0))
+                        .right(px(center_from_right - 55.0))
+                        .w(px(110.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(crate::ui::icons::icon("chevron-up", 11.0).text_color(p.accent))
+                        .child(
+                            div()
+                                .mt(px(-2.0))
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(99.0))
+                                .bg(p.accent_soft)
+                                .border_1()
+                                .border_color(p.accent_border)
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(p.accent)
+                                .whitespace_nowrap()
+                                .child(label),
+                        ),
+                ),
+        )
+    }
+
+    fn render_onboarding_spot_preview(&self, key: &str, p: &Palette) -> Option<gpui::Div> {
+        let lang = &self.config.language;
+        let card = || {
+            div()
+                .w_full()
+                .max_w(px(300.0))
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(10.0))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.border)
+        };
+
+        match key {
+            "login" => Some(
+                card()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    // Login method pills
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(6.0))
+                                    .bg(p.accent_soft)
+                                    .border_1()
+                                    .border_color(p.accent_border)
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(p.accent)
+                                    .child(t(lang, "login.password")),
+                            )
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(6.0))
+                                    .bg(p.bg)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .text_size(px(10.0))
+                                    .text_color(p.text_dim)
+                                    .child("QR Code"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(6.0))
+                                    .bg(p.bg)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .text_size(px(10.0))
+                                    .text_color(p.text_dim)
+                                    .child("GamaPass"),
+                            ),
+                    )
+                    // Multi-session tab bar highlighting "+"
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(5.0))
+                                    .bg(p.bg)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .text_size(px(9.5))
+                                    .text_color(p.text_faint)
+                                    .child(format!("{} 1", t(lang, "login.username"))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(20.0))
+                                    .h(px(18.0))
+                                    .rounded(px(5.0))
+                                    .bg(p.accent_soft)
+                                    .border_1()
+                                    .border_color(p.accent)
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                    .text_color(p.accent)
+                                    .child("+"),
+                            ),
+                    ),
+            ),
+            "play" => Some(
+                card()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    // Left 40%: Play orb (Step 2)
+                    .child(
+                        div()
+                            .w(px(96.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(4.0))
+                            .py(px(4.0))
+                            .rounded(px(8.0))
+                            .bg(p.bg)
+                            .border_1()
+                            .border_color(p.border)
+                            .child(
+                                div()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(99.0))
+                                    .bg(p.accent_soft)
+                                    .text_size(px(9.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(p.accent)
+                                    .child("②"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(99.0))
+                                    .bg(p.play_gradient())
+                                    .text_size(px(9.5))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(p.on_accent)
+                                    .whitespace_nowrap()
+                                    .child(t(lang, "launcher.play")),
+                            ),
+                    )
+                    // Right 60%: Account list (Step 1) + OTP strip
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .px(px(8.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(p.accent_soft)
+                                    .border_1()
+                                    .border_color(p.accent)
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(p.accent)
+                                            .child(format!("① {}", t(lang, "login.username"))),
+                                    )
+                                    .child(
+                                        crate::ui::icons::icon("check", 10.0).text_color(p.accent),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .bg(p.bg)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .child(
+                                        div()
+                                            .text_size(px(9.5))
+                                            .text_color(p.text_dim)
+                                            .child("OTP · ••••••"),
+                                    )
+                                    .child(
+                                        crate::ui::icons::icon("copy", 10.0)
+                                            .text_color(p.text_faint),
+                                    ),
+                            ),
+                    ),
+            ),
+            "toolbox" => Some(
+                card()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.0))
+                    .children(
+                        [
+                            ("toolbox", t(lang, "toolbox.tabs.tools")),
+                            ("users", t(lang, "toolbox.tabs.account_manager")),
+                            ("settings", t(lang, "toolbox.tabs.settings")),
+                            ("info", t(lang, "toolbox.tabs.about")),
+                        ]
+                        .into_iter()
+                        .map(|(ic, lbl)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(3.0))
+                                .px(px(6.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(p.bg)
+                                .border_1()
+                                .border_color(p.border)
+                                .child(crate::ui::icons::icon(ic, 10.0).text_color(p.accent))
+                                .child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(p.text_dim)
+                                        .whitespace_nowrap()
+                                        .child(lbl),
+                                )
+                        }),
+                    ),
+            ),
+            "cafe" => Some(
+                card()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(p.danger_soft)
+                            .border_1()
+                            .border_color(p.danger)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(12.0))
+                                    .h(px(12.0))
+                                    .rounded(px(3.0))
+                                    .bg(p.danger)
+                                    .child(
+                                        crate::ui::icons::icon("check", 8.0)
+                                            .text_color(p.on_accent),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(p.danger)
+                                    .child(t(lang, "login.cafe_mode")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .text_size(px(10.0))
+                            .text_color(p.text_faint)
+                            .child(crate::ui::icons::icon("trash", 11.0).text_color(p.danger)),
+                    ),
+            ),
+            _ => None,
+        }
+    }
+
     fn render_onboarding_modal(
         &self,
         p: &Palette,
@@ -424,98 +762,204 @@ impl MapleLinkApp {
         let lang = &self.config.language;
         let total = ONBOARDING_PAGES.len();
         let step = self.onboarding_step.min(total - 1);
-        let (key, icon) = ONBOARDING_PAGES[step];
+        let (key, icon_name) = ONBOARDING_PAGES[step];
         let title = t(lang, &format!("onboarding.{key}_title"));
         let desc = t(lang, &format!("onboarding.{key}_body"));
+        let is_last = step + 1 >= total;
+        let pointer = self.render_onboarding_titlebar_pointer(key, p);
+        let preview = self.render_onboarding_spot_preview(key, p);
 
-        modal_backdrop("modal-onboarding").child(
-            Self::modal_card(p, 380.0)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(p.accent)
-                                .child(format!("{icon} {title}")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(p.text_faint)
-                                .child(format!("{}/{total}", step + 1)),
-                        ),
-                )
-                .child(div().text_size(px(12.0)).text_color(p.text).child(desc))
-                // Progress dots
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(5.0))
-                        .children((0..total).map(|i| {
-                            div()
-                                .w(if i == step { px(16.0) } else { px(6.0) })
-                                .h(px(6.0))
-                                .rounded(px(99.0))
-                                .bg(if i == step { p.accent } else { p.border })
-                        })),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            secondary_btn("ob-skip", t(lang, "onboarding.skip"), p).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.finish_onboarding(cx);
-                                }),
+        // Full-panel overlay starting below the 34px titlebar (matches original OnboardingModal.tsx)
+        div()
+            .id("modal-onboarding")
+            .absolute()
+            .top(px(34.0))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .flex()
+            .flex_col()
+            .bg(gpui::hsla(p.bg.h, p.bg.s, p.bg.l, 0.98))
+            .border_t_1()
+            .border_color(p.border)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            // Optional real-position titlebar pointer strip
+            .when_some(pointer, |d, ptr| d.child(ptr))
+            // Header bar: uppercase title + step count on left, subtle Skip link on right
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(18.0))
+                    .pt(px(10.0))
+                    .pb(px(4.0))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(p.text_dim)
+                                    .child(t(lang, "onboarding.title")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(p.text_faint)
+                                    .child(format!("{} / {total}", step + 1)),
                             ),
+                    )
+                    .child(
+                        div()
+                            .id("ob-skip")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .text_size(px(11.0))
+                            .text_color(p.text_faint)
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(p.accent).bg(p.surface_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.finish_onboarding(cx);
+                            }))
+                            .child(t(lang, "onboarding.skip")),
+                    ),
+            )
+            // Centered main content (icon badge + title + visual UI spot + bullet list)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.0))
+                    .px(px(20.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(46.0))
+                            .h(px(46.0))
+                            .rounded(px(14.0))
+                            .bg(p.accent_soft)
+                            .border_1()
+                            .border_color(p.accent_border)
+                            .child(crate::ui::icons::icon(icon_name, 20.0).text_color(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(360.0))
+                            .text_size(px(14.5))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(p.text)
+                            .text_center()
+                            .child(title),
+                    )
+                    .when_some(preview, |d, card| d.child(card))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(320.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .children(desc.lines().filter(|l| !l.trim().is_empty()).map(|line| {
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .mt(px(6.0))
+                                            .w(px(4.5))
+                                            .h(px(4.5))
+                                            .rounded(px(99.0))
+                                            .bg(p.accent)
+                                            .flex_shrink_0(),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(12.0))
+                                            .text_color(p.text_dim)
+                                            .child(line.to_string()),
+                                    )
+                            })),
+                    ),
+            )
+            // Bottom bar: Back on left, clickable progress dots in center, Next/Done on right
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .px(px(18.0))
+                    .pt(px(8.0))
+                    .pb(px(16.0))
+                    .flex_shrink_0()
+                    .child(if step > 0 {
+                        secondary_btn("ob-prev", t(lang, "onboarding.back"), p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.onboarding_step = this.onboarding_step.saturating_sub(1);
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    } else {
+                        div().w(px(58.0)).into_any_element()
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .children((0..total).map(|i| {
+                                div()
+                                    .id(("ob-dot", i))
+                                    .w(if i == step { px(16.0) } else { px(6.0) })
+                                    .h(px(6.0))
+                                    .rounded(px(99.0))
+                                    .bg(if i == step { p.accent } else { p.surface_hover })
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.accent))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.onboarding_step = i;
+                                        cx.notify();
+                                    }))
+                            })),
+                    )
+                    .child(
+                        primary_btn(
+                            "ob-next",
+                            if is_last {
+                                t(lang, "onboarding.done")
+                            } else {
+                                t(lang, "onboarding.next")
+                            },
+                            p,
+                            false,
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(6.0))
-                                .when(step > 0, |d| {
-                                    d.child(
-                                        secondary_btn("ob-prev", t(lang, "onboarding.back"), p)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.onboarding_step =
-                                                    this.onboarding_step.saturating_sub(1);
-                                                cx.notify();
-                                            })),
-                                    )
-                                })
-                                .child(
-                                    primary_btn(
-                                        "ob-next",
-                                        if step + 1 < total {
-                                            t(lang, "onboarding.next")
-                                        } else {
-                                            t(lang, "onboarding.done")
-                                        },
-                                        p,
-                                        false,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if step + 1 < total {
-                                                this.onboarding_step += 1;
-                                                cx.notify();
-                                            } else {
-                                                this.finish_onboarding(cx);
-                                            }
-                                        },
-                                    )),
-                                ),
-                        ),
-                ),
-        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !is_last {
+                                this.onboarding_step += 1;
+                                cx.notify();
+                            } else {
+                                this.finish_onboarding(cx);
+                            }
+                        })),
+                    ),
+            )
     }
 
     fn finish_onboarding(&mut self, cx: &mut Context<Self>) {
