@@ -56,8 +56,18 @@ pub enum ToolboxTab {
     AccountManager,
     GamaPass,
     Settings,
-    Advanced,
     About,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsCategory {
+    #[default]
+    All,
+    Appearance,
+    Game,
+    Launch,
+    Network,
+    Privacy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,6 +259,9 @@ pub struct ToolboxUiData {
     pub update_checked_none: bool,
     pub platform_info: String,
     pub lr_error: Option<String>,
+    pub settings_category: SettingsCategory,
+    pub settings_search_query: String,
+    pub detecting_game_path: bool,
 }
 
 /// Helper structs re-exported for subviews

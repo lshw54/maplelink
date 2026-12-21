@@ -153,6 +153,47 @@ pub fn row_button(
     btn.child(label.into())
 }
 
+/// Soft accent-tinted compact action button for primary row operations (e.g. Auto-detect).
+pub fn accent_row_button(
+    id: impl Into<SharedString>,
+    icon_name: Option<&'static str>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    p: &Palette,
+) -> Stateful<gpui::Div> {
+    let mut btn = div()
+        .id(id.into())
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap(px(5.0))
+        .px(px(10.0))
+        .py(px(4.5))
+        .rounded(px(6.0))
+        .bg(p.accent_soft)
+        .border_1()
+        .border_color(p.accent_border)
+        .whitespace_nowrap()
+        .text_size(px(p.fs(11.0)))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(p.accent);
+
+    if disabled {
+        btn = btn.opacity(0.5);
+    } else {
+        btn = btn
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.88))
+            .active(|s| s.opacity(0.76));
+    }
+
+    if let Some(ic) = icon_name {
+        btn = btn.child(icons::icon(ic, 11.5).text_color(p.accent));
+    }
+    btn.child(label.into())
+}
+
 /// Recessed native segmented control track (`Segmented`).
 pub fn segmented_box(p: &Palette, items: Vec<AnyElement>) -> gpui::Div {
     div()
@@ -208,14 +249,47 @@ pub fn segmented_item(
         .child(label.into())
 }
 
-/// Exact `RowValue` from `ToolboxUi.tsx`: right-aligned dim value next to `RowButton`s.
-/// Wraps rather than truncating so full paths stay readable.
-pub fn row_value(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
+/// Unified sticky page header used across all Toolbox views.
+pub fn toolbox_page_header(
+    title: impl Into<SharedString>,
+    subtitle: Option<String>,
+    right: Option<AnyElement>,
+    p: &Palette,
+) -> gpui::Div {
     div()
-        .max_w(px(260.0))
-        .text_size(px(p.fs(11.0)))
-        .text_color(p.text_dim)
-        .child(text.into())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .flex_shrink_0()
+        .px(px(16.0))
+        .py(px(11.0))
+        .border_b_1()
+        .border_color(p.tb_border)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(p.fs(14.0)))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(p.text)
+                        .child(title.into()),
+                )
+                .when_some(subtitle, |d, sub| {
+                    d.child(
+                        div()
+                            .text_size(px(p.fs(10.5)))
+                            .text_color(p.text_faint)
+                            .child(sub),
+                    )
+                }),
+        )
+        .when_some(right, |d, r| d.child(r))
 }
 
 /// Exact `ToolRow` from `ToolsTab.tsx`: clickable full-width row with tinted 32×32 icon box,
@@ -393,32 +467,55 @@ pub fn setting_row(
     p: &Palette,
     with_border_top: bool,
 ) -> gpui::Div {
+    setting_row_with_badge(label, None, hint, right, p, with_border_top)
+}
+
+/// Refined setting row supporting an optional inline status pill next to the title.
+pub fn setting_row_with_badge(
+    label: impl Into<SharedString>,
+    badge: Option<(String, Hsla, Hsla)>,
+    hint: Option<String>,
+    right: AnyElement,
+    p: &Palette,
+    with_border_top: bool,
+) -> gpui::Div {
     div()
         .flex()
         .items_center()
         .justify_between()
         .gap(px(14.0))
         .px(px(14.0))
-        .py(px(10.0))
+        .py(px(10.5))
         .when(with_border_top, |d| d.border_t_1().border_color(p.tb_border))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_w(px(76.0))
-                .gap(px(2.0))
+                .min_w_0()
+                .gap(px(3.0))
                 .child(
                     div()
-                        .text_size(px(p.fs(11.5)))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(p.text)
-                        .child(label.into()),
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(p.fs(12.0)))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .child(label.into()),
+                        )
+                        .when_some(badge, |d, (text, bg, fg)| {
+                            d.child(pill_badge(text, bg, fg))
+                        }),
                 )
                 .when_some(hint, |d, h| {
                     d.child(
                         div()
                             .text_size(px(p.fs(10.5)))
+                            .line_height(px(p.fs(15.0)))
                             .text_color(p.text_faint)
                             .child(h),
                     )
@@ -432,6 +529,102 @@ pub fn setting_row(
                 .flex_shrink_0()
                 .child(right),
         )
+}
+
+/// Two-tier path selection setting row: title + status badge + action buttons on top,
+/// full-width recessed path display bar below so long paths never squeeze controls.
+#[allow(clippy::too_many_arguments)]
+pub fn path_setting_row(
+    label: impl Into<SharedString>,
+    is_custom: bool,
+    status_label: impl Into<SharedString>,
+    path_display: impl Into<SharedString>,
+    desc: Option<String>,
+    actions: AnyElement,
+    p: &Palette,
+    with_border_top: bool,
+) -> gpui::Div {
+    let (badge_bg, badge_fg) = if is_custom {
+        (p.accent_soft, p.accent)
+    } else {
+        (p.surface_hover, p.text_dim)
+    };
+    let folder_color = if is_custom { p.accent } else { p.text_faint };
+    let path_color = if is_custom { p.text_dim } else { p.text_faint };
+
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap(px(7.0))
+        .px(px(14.0))
+        .py(px(10.5))
+        .when(with_border_top, |d| d.border_t_1().border_color(p.tb_border))
+        // Top row: title + status pill on left, action buttons on right
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(p.fs(12.0)))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .child(label.into()),
+                        )
+                        .child(pill_badge(status_label, badge_bg, badge_fg)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .flex_shrink_0()
+                        .child(actions),
+                ),
+        )
+        // Second row: full-width recessed path display field
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .w_full()
+                .px(px(10.0))
+                .py(px(6.5))
+                .rounded(px(7.0))
+                .bg(p.tb_input_bg)
+                .border_1()
+                .border_color(p.border)
+                .child(icons::icon("folder", 12.5).text_color(folder_color))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(p.fs(11.0)))
+                        .text_color(path_color)
+                        .child(path_display.into()),
+                ),
+        )
+        // Optional subtle description
+        .when_some(desc, |d, text| {
+            d.child(
+                div()
+                    .text_size(px(p.fs(10.5)))
+                    .line_height(px(p.fs(15.0)))
+                    .text_color(p.text_faint)
+                    .child(text),
+            )
+        })
 }
 
 /// Floating popup menu container matching `PopupMenus.tsx` (`MENU_BASE`).

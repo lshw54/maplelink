@@ -1,6 +1,6 @@
-//! ToolboxPage (all 7 tabs: Tools, Announcements, Account Manager + Import/Export,
-//! GamaPass & Passkey Manager, Settings, Advanced, About) & WebLaunchPage in pure GPUI,
-//! faithfully matching the original MapleLink `ToolboxPage.tsx` and sub-tabs.
+//! ToolboxPage (grouped sidebar: Tools, Announcements, Account Manager + Import/Export,
+//! GamaPass & Passkey Manager, Unified Settings + Search/Categories, About) & WebLaunchPage
+//! in pure GPUI 0.3.0.
 
 use chrono::Datelike;
 use gpui::{div, img, prelude::*, px, rgb, rgba, ClipboardItem, Context, Hsla, SharedString};
@@ -9,7 +9,7 @@ use crate::commands::{
     auth as auth_cmd, client as client_cmd, passkey as pk_cmd, system as sys_cmd,
     update as upd_cmd,
 };
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::models::config::{
     CloseBehavior, DefaultLoginView, Language, Theme, UpdateChannel,
 };
@@ -70,158 +70,476 @@ impl MapleLinkApp {
         let lang = &self.config.language;
         let compact = self.config.compact_ui;
 
-        let tabs = [
-            (ToolboxTab::Tools, "toolbox.tabs.tools", "toolbox"),
-            (ToolboxTab::Announcements, "toolbox.tabs.announcements", "megaphone"),
-            (ToolboxTab::AccountManager, "toolbox.tabs.account_manager", "users"),
-            (ToolboxTab::GamaPass, "toolbox.tabs.gamapass", "key"),
-            (ToolboxTab::Settings, "toolbox.tabs.settings", "settings"),
-            (ToolboxTab::Advanced, "toolbox.tabs.advanced", "sliders"),
-            (ToolboxTab::About, "toolbox.tabs.about", "info"),
+        let nav_groups: &[(&str, &[(ToolboxTab, &str, &str)])] = &[
+            (
+                "toolbox.nav_group.general",
+                &[
+                    (ToolboxTab::Tools, "toolbox.tabs.tools", "toolbox"),
+                    (
+                        ToolboxTab::Announcements,
+                        "toolbox.tabs.announcements",
+                        "megaphone",
+                    ),
+                ],
+            ),
+            (
+                "toolbox.nav_group.account",
+                &[
+                    (
+                        ToolboxTab::AccountManager,
+                        "toolbox.tabs.account_manager",
+                        "users",
+                    ),
+                    (ToolboxTab::GamaPass, "toolbox.tabs.gamapass", "key"),
+                ],
+            ),
+            (
+                "toolbox.nav_group.system",
+                &[
+                    (ToolboxTab::Settings, "toolbox.tabs.settings", "settings"),
+                    (ToolboxTab::About, "toolbox.tabs.about", "info"),
+                ],
+            ),
         ];
+
+        let mut sidebar_items: Vec<gpui::AnyElement> = Vec::new();
+        for (g_idx, (group_key, items)) in nav_groups.iter().enumerate() {
+            if compact {
+                if g_idx > 0 {
+                    sidebar_items.push(
+                        div()
+                            .mx(px(12.0))
+                            .my(px(4.0))
+                            .h(px(1.0))
+                            .bg(p.tb_border)
+                            .into_any_element(),
+                    );
+                }
+            } else {
+                sidebar_items.push(
+                    div()
+                        .px(px(14.0))
+                        .pt(px(if g_idx > 0 { 10.0 } else { 2.0 }))
+                        .pb(px(4.0))
+                        .text_size(px(p.fs(10.0)))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.text_faint)
+                        .child(t(lang, group_key))
+                        .into_any_element(),
+                );
+            }
+
+            for &(tab, key, icon_name) in *items {
+                let active = self.toolbox_tab == tab;
+                let fg = if active { p.accent } else { p.text_dim };
+                let label = t(lang, key);
+                sidebar_items.push(
+                    div()
+                        .id(SharedString::from(format!("tb-nav-{key}")))
+                        .relative()
+                        .flex()
+                        .when(compact, |d| {
+                            d.flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(2.0))
+                                .mx(px(6.0))
+                                .my(px(1.5))
+                                .px(px(2.0))
+                                .py(px(6.0))
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(if active {
+                                    p.accent_border
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .when(active, |d| d.bg(p.accent_soft))
+                        })
+                        .when(!compact, |d| {
+                            d.items_center()
+                                .gap(px(9.0))
+                                .mx(px(8.0))
+                                .my(px(1.0))
+                                .px(px(10.0))
+                                .py(px(7.5))
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(if active {
+                                    p.accent_border
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .when(active, |d| {
+                                    d.bg(p.accent_soft).child(
+                                        div()
+                                            .absolute()
+                                            .left(px(0.0))
+                                            .top(px(6.0))
+                                            .bottom(px(6.0))
+                                            .w(px(3.0))
+                                            .rounded(px(99.0))
+                                            .bg(p.accent),
+                                    )
+                                })
+                        })
+                        .text_color(fg)
+                        .text_size(px(if compact { 9.0 } else { p.fs(12.0) }))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .when(!active, |d| {
+                            d.hover(|s| s.bg(p.surface).text_color(p.text))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.toolbox_tab != tab {
+                                this.tab_anim_gen = this.tab_anim_gen.wrapping_add(1);
+                            }
+                            this.toolbox_tab = tab;
+                            this.toolbox.selected_announcement = None;
+                            if matches!(tab, ToolboxTab::AccountManager | ToolboxTab::GamaPass) {
+                                this.load_toolbox_data(cx);
+                            }
+                            cx.notify();
+                        }))
+                        .child(icons::icon(icon_name, 14.0).text_color(fg))
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(label),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        let page_header: gpui::AnyElement = match self.toolbox_tab {
+            ToolboxTab::Settings => self.render_settings_header(p, cx).into_any_element(),
+            ToolboxTab::Tools => widgets::toolbox_page_header(
+                t(lang, "toolbox.tabs.tools"),
+                if compact {
+                    None
+                } else {
+                    Some(t(lang, "toolbox.subtitle.tools"))
+                },
+                None,
+                p,
+            )
+            .into_any_element(),
+            ToolboxTab::Announcements => widgets::toolbox_page_header(
+                t(lang, "toolbox.tabs.announcements"),
+                if compact {
+                    None
+                } else {
+                    Some(t(lang, "toolbox.subtitle.announcements"))
+                },
+                None,
+                p,
+            )
+            .into_any_element(),
+            ToolboxTab::AccountManager => widgets::toolbox_page_header(
+                t(lang, "toolbox.tabs.account_manager"),
+                if compact {
+                    None
+                } else {
+                    Some(t(lang, "toolbox.subtitle.account_manager"))
+                },
+                None,
+                p,
+            )
+            .into_any_element(),
+            ToolboxTab::GamaPass => widgets::toolbox_page_header(
+                t(lang, "toolbox.tabs.gamapass"),
+                if compact {
+                    None
+                } else {
+                    Some(t(lang, "toolbox.subtitle.gamapass"))
+                },
+                None,
+                p,
+            )
+            .into_any_element(),
+            ToolboxTab::About => widgets::toolbox_page_header(
+                t(lang, "toolbox.tabs.about"),
+                if compact {
+                    None
+                } else {
+                    Some(t(lang, "toolbox.subtitle.about"))
+                },
+                None,
+                p,
+            )
+            .into_any_element(),
+        };
 
         div()
             .flex()
             .size_full()
             .bg(p.tb_bg)
-            // Left nav sidebar (`ToolboxPage.tsx`: w-[150px] py-4 / compact w-[64px] py-2)
+            // Left grouped nav sidebar (164px normal / 64px compact)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .w(px(if compact { 64.0 } else { 150.0 }))
+                    .w(px(if compact { 64.0 } else { 164.0 }))
                     .flex_shrink_0()
-                    .py(px(if compact { 8.0 } else { 16.0 }))
+                    .pt(px(if compact { 8.0 } else { 10.0 }))
+                    .pb(px(10.0))
                     .bg(p.tb_nav_bg)
                     .border_r_1()
                     .border_color(p.tb_border)
-                    .children(tabs.into_iter().map(|(tab, key, icon_name)| {
-                        let active = self.toolbox_tab == tab;
-                        let fg = if active { p.accent } else { p.text_dim };
-                        let label = t(lang, key);
-                        div()
-                            .id(SharedString::from(format!("tb-nav-{key}")))
-                            .flex()
-                            .when(compact, |d| {
-                                d.flex_col()
-                                    .items_center()
-                                    .gap(px(2.0))
-                                    .mx(px(6.0))
-                                    .my(px(2.0))
-                                    .px(px(2.0))
-                                    .py(px(6.0))
-                                    .rounded(px(8.0))
-                                    .when(active, |d| {
-                                        d.bg(gpui::hsla(p.accent.h, p.accent.s, p.accent.l, 0.10))
-                                            .border_1()
-                                            .border_color(gpui::hsla(
-                                                p.accent.h, p.accent.s, p.accent.l, 0.18,
-                                            ))
-                                    })
-                            })
-                            .when(!compact, |d| {
-                                d.items_center()
-                                    .gap(px(8.0))
-                                    .px(px(16.0))
-                                    .py(px(10.0))
-                                    .border_l_2()
-                                    .border_color(if active {
-                                        p.accent
-                                    } else {
-                                        gpui::transparent_black()
-                                    })
-                                    .when(active, |d| {
-                                        d.bg(gpui::hsla(p.accent.h, p.accent.s, p.accent.l, 0.06))
-                                    })
-                            })
-                            .text_color(fg)
-                            .text_size(px(if compact { 9.0 } else { 12.0 }))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .whitespace_nowrap()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(p.surface).text_color(p.text))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.toolbox_tab != tab {
-                                    this.tab_anim_gen = this.tab_anim_gen.wrapping_add(1);
-                                }
-                                this.toolbox_tab = tab;
-                                this.toolbox.selected_announcement = None;
-                                if matches!(tab, ToolboxTab::AccountManager | ToolboxTab::GamaPass) {
-                                    this.load_toolbox_data(cx);
-                                }
-                                cx.notify();
-                            }))
-                            .child(icons::icon(icon_name, 14.0).text_color(fg))
-                            .child(
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(label),
-                            )
-                    }))
-                    .child(div().flex_1())
-                    // Back button (`ToolboxPage.tsx`)
                     .child(
                         div()
-                            .px(px(if compact { 6.0 } else { 12.0 }))
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .children(sidebar_items),
+                    )
+                    // Pinned Back button
+                    .child(
+                        div()
+                            .pt(px(8.0))
+                            .px(px(if compact { 6.0 } else { 10.0 }))
+                            .border_t_1()
+                            .border_color(p.tb_border)
                             .child(
-                                widgets::secondary_btn(
-                                    "tb-back",
-                                    if compact {
-                                        "←".to_string()
-                                    } else {
-                                        t(lang, "shared.titlebar.back")
-                                    },
-                                    p,
-                                )
-                                .w_full()
-                                .border_color(p.tb_border)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.go_back(window, cx);
-                                })),
+                                div()
+                                    .id("tb-back")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(5.0))
+                                    .w_full()
+                                    .h(px(30.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.surface)
+                                    .border_1()
+                                    .border_color(p.tb_border)
+                                    .text_size(px(p.fs(11.5)))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(p.text_dim)
+                                    .whitespace_nowrap()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.surface_hover).text_color(p.text))
+                                    .active(|s| s.opacity(0.82))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.go_back(window, cx);
+                                    }))
+                                    .child(icons::icon("arrow-left", 12.0).text_color(p.text_dim))
+                                    .when(!compact, |d| {
+                                        d.child(t(lang, "shared.titlebar.back"))
+                                    }),
                             ),
                     ),
             )
-            // Right content area
+            // Right pane: fixed sticky header + smooth scrollable content body
             .child(
                 div()
-                    .id("tb-content-scroll")
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .p(px(16.0))
-                    .gap(px(14.0))
-                    .child(crate::ui::anim::fade_slide_in(
+                    .overflow_hidden()
+                    .child(page_header)
+                    .child(
+                        div()
+                            .id("tb-content-scroll")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(16.0))
+                            .gap(px(14.0))
+                            .child(crate::ui::anim::fade_slide_in(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .w_full()
+                                    .child(match self.toolbox_tab {
+                                        ToolboxTab::Tools => {
+                                            self.render_tools_tab(p, cx).into_any_element()
+                                        }
+                                        ToolboxTab::Announcements => {
+                                            self.render_announcements_tab(p, cx).into_any_element()
+                                        }
+                                        ToolboxTab::AccountManager => self
+                                            .render_account_manager_tab(p, cx)
+                                            .into_any_element(),
+                                        ToolboxTab::GamaPass => {
+                                            self.render_gamapass_tab(p, cx).into_any_element()
+                                        }
+                                        ToolboxTab::Settings => {
+                                            self.render_settings_tab(p, cx).into_any_element()
+                                        }
+                                        ToolboxTab::About => {
+                                            self.render_about_tab(p, cx).into_any_element()
+                                        }
+                                    }),
+                                ("tb-tab-anim", self.tab_anim_gen),
+                                150,
+                                4.0,
+                            )),
+                    ),
+            )
+    }
+
+    fn clear_settings_search(&mut self, cx: &mut Context<Self>) {
+        self.toolbox.settings_search_query.clear();
+        self.settings_search_input
+            .update(cx, |i, cx| i.set_text("", cx));
+        cx.notify();
+    }
+
+    fn render_settings_header(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = &self.config.language;
+        let compact = self.config.compact_ui;
+        let has_query = !self.toolbox.settings_search_query.trim().is_empty();
+
+        let categories = [
+            (SettingsCategory::All, "settings.category.all"),
+            (SettingsCategory::Appearance, "settings.category.appearance"),
+            (SettingsCategory::Game, "settings.category.game"),
+            (SettingsCategory::Launch, "settings.category.launch"),
+            (SettingsCategory::Network, "settings.category.network"),
+            (SettingsCategory::Privacy, "settings.category.privacy"),
+        ];
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(10.0))
+            .px(px(16.0))
+            .pt(px(11.0))
+            .pb(px(10.0))
+            .border_b_1()
+            .border_color(p.tb_border)
+            // Top bar: Title + Subtitle on left, Native Search Input on right
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
                         div()
                             .flex()
                             .flex_col()
-                            .w_full()
-                            .child(match self.toolbox_tab {
-                                ToolboxTab::Tools => self.render_tools_tab(p, cx).into_any_element(),
-                                ToolboxTab::Announcements => {
-                                    self.render_announcements_tab(p, cx).into_any_element()
-                                }
-                                ToolboxTab::AccountManager => {
-                                    self.render_account_manager_tab(p, cx).into_any_element()
-                                }
-                                ToolboxTab::GamaPass => {
-                                    self.render_gamapass_tab(p, cx).into_any_element()
-                                }
-                                ToolboxTab::Settings => {
-                                    self.render_settings_tab(p, cx).into_any_element()
-                                }
-                                ToolboxTab::Advanced => {
-                                    self.render_advanced_tab(p, cx).into_any_element()
-                                }
-                                ToolboxTab::About => self.render_about_tab(p, cx).into_any_element(),
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(p.fs(14.0)))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(p.text)
+                                    .child(t(lang, "toolbox.tabs.settings")),
+                            )
+                            .when(!compact, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(p.fs(10.5)))
+                                        .text_color(p.text_faint)
+                                        .child(t(lang, "toolbox.subtitle.settings")),
+                                )
                             }),
-                        ("tb-tab-anim", self.tab_anim_gen),
-                        160,
-                        4.0,
-                    )),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(if compact { 184.0 } else { 226.0 }))
+                            .flex_shrink_0()
+                            .child(self.settings_search_input.clone())
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(9.0))
+                                    .top(px(9.0))
+                                    .child(icons::icon("search", 12.0).text_color(if has_query {
+                                        p.accent
+                                    } else {
+                                        p.text_faint
+                                    })),
+                            )
+                            .when(has_query, |d| {
+                                d.child(
+                                    div()
+                                        .id("set-search-clear-x")
+                                        .absolute()
+                                        .right(px(5.0))
+                                        .top(px(5.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(20.0))
+                                        .h(px(20.0))
+                                        .rounded(px(5.0))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.surface_hover))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.clear_settings_search(cx);
+                                        }))
+                                        .child(icons::icon("close", 9.5).text_color(p.text_dim)),
+                                )
+                            }),
+                    ),
+            )
+            // Category filter pills (wraps cleanly on narrow / EN viewports, zero horizontal overflow)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(categories.into_iter().map(|(cat, key)| {
+                        let active = !has_query && self.toolbox.settings_category == cat;
+                        div()
+                            .id(SharedString::from(format!("set-cat-{key}")))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(7.0))
+                            .border_1()
+                            .border_color(if active { p.accent_border } else { p.border })
+                            .bg(if active {
+                                p.accent_soft
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .whitespace_nowrap()
+                            .text_size(px(p.fs(11.0)))
+                            .font_weight(if active {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::MEDIUM
+                            })
+                            .text_color(if active { p.accent } else { p.text_dim })
+                            .cursor_pointer()
+                            .when(!active, |d| {
+                                d.hover(|s| s.bg(p.surface_hover).text_color(p.text))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let had_search =
+                                    !this.toolbox.settings_search_query.trim().is_empty();
+                                if this.toolbox.settings_category != cat || had_search {
+                                    this.tab_anim_gen = this.tab_anim_gen.wrapping_add(1);
+                                }
+                                this.toolbox.settings_category = cat;
+                                if had_search {
+                                    this.clear_settings_search(cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            }))
+                            .child(t(lang, key))
+                    })),
             )
     }
 
@@ -1312,85 +1630,387 @@ impl MapleLinkApp {
     }
 
     // -----------------------------------------------------------------------
-    // Tab 5: Settings (`SettingsTab.tsx` — 100% localized & exact layout)
+    // Tab 5: Unified Settings (General + Advanced, with live search & categories)
     // -----------------------------------------------------------------------
     fn render_settings_tab(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let lang = &self.config.language;
         let cfg = &self.config;
-
-        let game_path_val = if cfg.game_path.is_empty() {
-            t(lang, "settings.game_path_auto")
-        } else {
-            cfg.game_path.clone()
-        };
-        let lr_val = if cfg.lr_fallback_dir.is_empty() {
-            t(lang, "settings.lr_fallback_auto")
-        } else {
-            cfg.lr_fallback_dir.clone()
-        };
-        let ngm_val = if cfg.classic_ngm_path.is_empty() {
-            t(lang, "settings.classic_ngm_auto")
-        } else {
-            cfg.classic_ngm_path.clone()
+        let compact = cfg.compact_ui;
+        let query = self.toolbox.settings_search_query.trim().to_lowercase();
+        let active_cat = self.toolbox.settings_category;
+        let show_cat = |cat: SettingsCategory| {
+            !query.is_empty() || active_cat == SettingsCategory::All || active_cat == cat
         };
 
-        let enter_opts = [
-            ("ask", t(lang, "settings.enter_action_ask")),
-            ("copy", t(lang, "settings.enter_action_copy")),
-            ("otp", t(lang, "settings.enter_action_otp")),
-        ];
-        let theme_opts = [
-            (Theme::System, "system", t(lang, "settings.theme.system")),
-            (Theme::Dark, "dark", t(lang, "settings.theme.dark")),
-            (Theme::Light, "light", t(lang, "settings.theme.light")),
-        ];
-        let lang_opts = [
-            (Language::EnUS, "en-US", "English"),
-            (Language::ZhTW, "zh-TW", "繁體中文"),
-            (Language::ZhCN, "zh-CN", "简体中文"),
-        ];
-        let chan_opts = [
-            (UpdateChannel::Release, "release", t(lang, "settings.update_channel.release")),
-            (
-                UpdateChannel::PreRelease,
-                "pre-release",
-                t(lang, "settings.update_channel.pre_release"),
-            ),
-        ];
-        let login_view_opts = [
-            (
-                DefaultLoginView::Normal,
-                "normal",
-                t(lang, "settings.default_login_view.normal"),
-            ),
-            (
-                DefaultLoginView::Qr,
-                "qr",
-                t(lang, "settings.default_login_view.qr"),
-            ),
-        ];
+        let mut sections: Vec<gpui::AnyElement> = Vec::new();
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            // Section 1: Game
-            .child(widgets::section_card(
-                t(lang, "settings.section.game"),
-                p,
-                vec![
+        // -------------------------------------------------------------------
+        // Section 1: Appearance (theme, language, accent_color, compact_ui, hw_accel)
+        // -------------------------------------------------------------------
+        if show_cat(SettingsCategory::Appearance) {
+            let sec_title = t(lang, "settings.section.appearance");
+            let mut rows: Vec<gpui::AnyElement> = Vec::new();
+
+            let theme_lbl = t(lang, "settings.theme");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &theme_lbl,
+                None,
+                "theme dark light system 主題 深色 淺色 系統 主题 浅色",
+            ) {
+                let theme_opts = [
+                    (Theme::System, "system", t(lang, "settings.theme.system")),
+                    (Theme::Dark, "dark", t(lang, "settings.theme.dark")),
+                    (Theme::Light, "light", t(lang, "settings.theme.light")),
+                ];
+                rows.push(
                     widgets::setting_row(
-                        t(lang, "settings.game_path"),
-                        if cfg.game_path.is_empty() {
-                            Some(t(lang, "settings.game_path_auto_desc"))
-                        } else {
-                            None
-                        },
+                        theme_lbl,
+                        None,
+                        widgets::segmented_box(
+                            p,
+                            theme_opts
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (th, val, lbl))| {
+                                    let v = *val;
+                                    widgets::segmented_item(
+                                        format!("thm-{val}"),
+                                        lbl.clone(),
+                                        cfg.theme == *th,
+                                        i + 1 < theme_opts.len(),
+                                        p,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_config_field("theme", v, cx);
+                                    }))
+                                    .into_any_element()
+                                })
+                                .collect(),
+                        )
+                        .into_any_element(),
+                        p,
+                        !rows.is_empty(),
+                    )
+                    .into_any_element(),
+                );
+            }
+
+            let lang_lbl = t(lang, "settings.language");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &lang_lbl,
+                None,
+                "language english zh-tw zh-cn 語言 繁體 簡體 语言 简体",
+            ) {
+                let lang_opts = [
+                    (Language::EnUS, "en-US", "English"),
+                    (Language::ZhTW, "zh-TW", "繁體中文"),
+                    (Language::ZhCN, "zh-CN", "简体中文"),
+                ];
+                rows.push(
+                    widgets::setting_row(
+                        lang_lbl,
+                        None,
+                        widgets::segmented_box(
+                            p,
+                            lang_opts
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (l, val, lbl))| {
+                                    let v = *val;
+                                    widgets::segmented_item(
+                                        format!("lng-{val}"),
+                                        *lbl,
+                                        cfg.language == *l,
+                                        i + 1 < lang_opts.len(),
+                                        p,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_config_field("language", v, cx);
+                                    }))
+                                    .into_any_element()
+                                })
+                                .collect(),
+                        )
+                        .into_any_element(),
+                        p,
+                        !rows.is_empty(),
+                    )
+                    .into_any_element(),
+                );
+            }
+
+            let acc_lbl = t(lang, "settings.accent_color");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &acc_lbl,
+                None,
+                "accent color maple blue teal green purple pink red 主題色 顏色 色票 楓葉橙 主题色 颜色",
+            ) {
+                let active_preset_name = ACCENT_PRESETS
+                    .iter()
+                    .find(|(name, hex)| {
+                        (cfg.accent_color.is_empty() && *name == "maple")
+                            || cfg.accent_color.eq_ignore_ascii_case(hex)
+                    })
+                    .map(|(name, _)| t(lang, &format!("settings.accent.{name}")))
+                    .unwrap_or_else(|| cfg.accent_color.clone());
+
+                rows.push(
+                    widgets::setting_row(
+                        acc_lbl,
+                        None,
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .when(!compact, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(p.fs(11.0)))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(p.text_dim)
+                                        .whitespace_nowrap()
+                                        .child(active_preset_name),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .children(ACCENT_PRESETS.iter().map(|(name, hex)| {
+                                        let active = (cfg.accent_color.is_empty()
+                                            && *name == "maple")
+                                            || cfg.accent_color.eq_ignore_ascii_case(hex);
+                                        let hex_val = if *name == "maple" { "" } else { *hex };
+                                        let color_u32 = u32::from_str_radix(&hex[1..], 16)
+                                            .unwrap_or(0xe8a23a);
+                                        let swatch_col: Hsla = rgb(color_u32).into();
+                                        div()
+                                            .id(SharedString::from(format!("acc-{name}")))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .w(px(26.0))
+                                            .h(px(26.0))
+                                            .p(px(2.0))
+                                            .rounded(px(99.0))
+                                            .border_2()
+                                            .border_color(if active {
+                                                swatch_col
+                                            } else {
+                                                gpui::transparent_black()
+                                            })
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.88))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_config_field("accentColor", hex_val, cx);
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .w(px(18.0))
+                                                    .h(px(18.0))
+                                                    .rounded(px(99.0))
+                                                    .bg(swatch_col)
+                                                    .border_1()
+                                                    .border_color(rgba(0x00000024))
+                                                    .when(active, |d| {
+                                                        d.child(
+                                                            icons::icon("check", 10.5)
+                                                                .text_color(rgb(0xffffff)),
+                                                        )
+                                                    }),
+                                            )
+                                    })),
+                            )
+                            .into_any_element(),
+                        p,
+                        !rows.is_empty(),
+                    )
+                    .into_any_element(),
+                );
+            }
+
+            let compact_lbl = t(lang, "settings.compact_ui");
+            let compact_desc = t(lang, "settings.compact_ui_desc");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &compact_lbl,
+                Some(&compact_desc),
+                "compact ui mini window launcher 精簡 精简 小巧 單欄",
+            ) {
+                rows.push(
+                    widgets::setting_row(
+                        compact_lbl,
+                        Some(compact_desc),
+                        widgets::toggle_switch("set-compact", cfg.compact_ui, p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let next = !this.config.compact_ui;
+                                this.set_config_field(
+                                    "compactUi",
+                                    if next { "true" } else { "false" },
+                                    cx,
+                                );
+                                this.sync_window_size(window);
+                            }))
+                            .into_any_element(),
+                        p,
+                        !rows.is_empty(),
+                    )
+                    .into_any_element(),
+                );
+            }
+
+            let hw_lbl = t(lang, "settings.disable_hardware_acceleration");
+            let hw_desc = t(lang, "settings.disable_hardware_acceleration_desc");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &hw_lbl,
+                Some(&hw_desc),
+                "gpu cpu hardware acceleration software render warp 硬體加速 硬件加速 重啟 重启 卡頓",
+            ) {
+                rows.push(
+                    widgets::setting_row_with_badge(
+                        hw_lbl,
+                        Some((
+                            t(lang, "settings.badge_restart"),
+                            p.warning_soft,
+                            p.warning,
+                        )),
+                        Some(hw_desc),
+                        widgets::toggle_switch(
+                            "set-disable-hw-accel",
+                            cfg.disable_hardware_acceleration,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let next = !this.config.disable_hardware_acceleration;
+                            this.set_config_field(
+                                "disableHardwareAcceleration",
+                                if next { "true" } else { "false" },
+                                cx,
+                            );
+                            let msg = t(&this.config.language, "settings.restart_required_toast")
+                                .to_string();
+                            this.push_toast(msg, ToastKind::Info, cx);
+                        }))
+                        .into_any_element(),
+                        p,
+                        !rows.is_empty(),
+                    )
+                    .into_any_element(),
+                );
+            }
+
+            if !rows.is_empty() {
+                sections.push(widgets::section_card(sec_title, p, rows).into_any_element());
+            }
+        }
+
+        // -------------------------------------------------------------------
+        // Section 2: Game & Paths (game_path, lr_fallback_dir, classic_ngm_path, enter_action)
+        // -------------------------------------------------------------------
+        if show_cat(SettingsCategory::Game) {
+            let sec_title = t(lang, "settings.section.game");
+            let mut rows: Vec<gpui::AnyElement> = Vec::new();
+
+            let gp_lbl = t(lang, "settings.game_path");
+            let gp_desc = t(lang, "settings.game_path_auto_desc");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &gp_lbl,
+                Some(&gp_desc),
+                "game path maplestory exe browse detect reset 遊戲路徑 游戏路径 自動偵測 瀏覽 重設",
+            ) {
+                let gp_custom = !cfg.game_path.is_empty();
+                let gp_display = if gp_custom {
+                    cfg.game_path.clone()
+                } else {
+                    t(lang, "settings.game_path_auto")
+                };
+                let gp_status = t(
+                    lang,
+                    if gp_custom {
+                        "settings.path_status_custom"
+                    } else {
+                        "settings.path_status_auto"
+                    },
+                );
+                let detecting = self.toolbox.detecting_game_path;
+
+                rows.push(
+                    widgets::path_setting_row(
+                        gp_lbl,
+                        gp_custom,
+                        gp_status,
+                        gp_display,
+                        Some(gp_desc),
                         div()
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(widgets::row_value(game_path_val, p))
+                            .child(
+                                widgets::accent_row_button(
+                                    "set-gp-detect",
+                                    Some("sparkles"),
+                                    if detecting {
+                                        t(lang, "settings.detecting")
+                                    } else {
+                                        t(lang, "settings.detect")
+                                    },
+                                    detecting,
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.toolbox.detecting_game_path {
+                                        return;
+                                    }
+                                    this.toolbox.detecting_game_path = true;
+                                    cx.notify();
+                                    let rt = this.rt.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let state = rt.state.clone();
+                                        let found = rt
+                                            .spawn(async move {
+                                                sys_cmd::detect_game_path(&state).await
+                                            })
+                                            .await;
+                                        let _ = this.update(cx, |a, cx| {
+                                            a.toolbox.detecting_game_path = false;
+                                            match found {
+                                                Ok(Ok(Some(path))) if !path.trim().is_empty() => {
+                                                    a.set_config_field("game_path", &path, cx);
+                                                    let msg = t(
+                                                        &a.config.language,
+                                                        "settings.detect_found",
+                                                    );
+                                                    a.push_toast(msg, ToastKind::Success, cx);
+                                                }
+                                                _ => {
+                                                    let msg = t(
+                                                        &a.config.language,
+                                                        "settings.detect_not_found",
+                                                    );
+                                                    a.push_toast(msg, ToastKind::Info, cx);
+                                                }
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                })),
+                            )
                             .child(
                                 widgets::row_button(
                                     "set-gp-browse",
@@ -1419,7 +2039,7 @@ impl MapleLinkApp {
                                     .detach();
                                 })),
                             )
-                            .when(!cfg.game_path.is_empty(), |d| {
+                            .when(gp_custom, |d| {
                                 d.child(
                                     widgets::row_button(
                                         "set-gp-reset",
@@ -1435,17 +2055,47 @@ impl MapleLinkApp {
                             })
                             .into_any_element(),
                         p,
-                        false,
+                        !rows.is_empty(),
                     )
                     .into_any_element(),
-                    widgets::setting_row(
-                        t(lang, "settings.lr_fallback_dir"),
-                        Some(t(lang, "settings.lr_fallback_dir_desc")),
+                );
+            }
+
+            let lr_lbl = t(lang, "settings.lr_fallback_dir");
+            let lr_desc = t(lang, "settings.lr_fallback_dir_desc");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &lr_lbl,
+                Some(&lr_desc),
+                "lr fallback dir locale remulator ascii 語系 備用資料夾 路径",
+            ) {
+                let lr_custom = !cfg.lr_fallback_dir.is_empty();
+                let lr_display = if lr_custom {
+                    cfg.lr_fallback_dir.clone()
+                } else {
+                    t(lang, "settings.lr_fallback_auto")
+                };
+                let lr_status = t(
+                    lang,
+                    if lr_custom {
+                        "settings.path_status_custom"
+                    } else {
+                        "settings.path_status_auto"
+                    },
+                );
+
+                rows.push(
+                    widgets::path_setting_row(
+                        lr_lbl,
+                        lr_custom,
+                        lr_status,
+                        lr_display,
+                        Some(lr_desc),
                         div()
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(widgets::row_value(lr_val, p))
                             .child(
                                 widgets::row_button(
                                     "set-lr-browse",
@@ -1473,7 +2123,7 @@ impl MapleLinkApp {
                                     .detach();
                                 })),
                             )
-                            .when(!cfg.lr_fallback_dir.is_empty(), |d| {
+                            .when(lr_custom, |d| {
                                 d.child(
                                     widgets::row_button(
                                         "set-lr-reset",
@@ -1489,17 +2139,47 @@ impl MapleLinkApp {
                             })
                             .into_any_element(),
                         p,
-                        true,
+                        !rows.is_empty(),
                     )
                     .into_any_element(),
-                    widgets::setting_row(
-                        t(lang, "settings.classic_ngm_path"),
-                        None,
+                );
+            }
+
+            let ngm_lbl = t(lang, "settings.classic_ngm_path");
+            let ngm_desc = t(lang, "settings.classic_ngm_desc");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &ngm_lbl,
+                Some(&ngm_desc),
+                "classic ngm nexon game manager path 經典版 懷舊服 经典版 路径",
+            ) {
+                let ngm_custom = !cfg.classic_ngm_path.is_empty();
+                let ngm_display = if ngm_custom {
+                    cfg.classic_ngm_path.clone()
+                } else {
+                    t(lang, "settings.classic_ngm_auto")
+                };
+                let ngm_status = t(
+                    lang,
+                    if ngm_custom {
+                        "settings.path_status_custom"
+                    } else {
+                        "settings.path_status_auto"
+                    },
+                );
+
+                rows.push(
+                    widgets::path_setting_row(
+                        ngm_lbl,
+                        ngm_custom,
+                        ngm_status,
+                        ngm_display,
+                        Some(ngm_desc),
                         div()
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(widgets::row_value(ngm_val, p))
                             .child(
                                 widgets::row_button(
                                     "set-ngm-browse",
@@ -1528,22 +2208,46 @@ impl MapleLinkApp {
                                     .detach();
                                 })),
                             )
-                            .when(!cfg.classic_ngm_path.is_empty(), |d| {
+                            .when(ngm_custom, |d| {
                                 d.child(
-                                    widgets::row_button("set-ngm-clr", "✕", true, false, p)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.set_config_field("classicNgmPath", "", cx);
-                                        })),
+                                    widgets::row_button(
+                                        "set-ngm-reset",
+                                        t(lang, "settings.reset"),
+                                        false,
+                                        false,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_config_field("classicNgmPath", "", cx);
+                                    })),
                                 )
                             })
                             .into_any_element(),
                         p,
-                        true,
+                        !rows.is_empty(),
                     )
                     .into_any_element(),
+                );
+            }
+
+            let enter_lbl = t(lang, "settings.enter_action");
+            let enter_desc = t(lang, "settings.enter_action_desc");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &enter_lbl,
+                Some(&enter_desc),
+                "enter key action ask copy otp 詢問 複製 帳號 取得",
+            ) {
+                let enter_opts = [
+                    ("ask", t(lang, "settings.enter_action_ask")),
+                    ("copy", t(lang, "settings.enter_action_copy")),
+                    ("otp", t(lang, "settings.enter_action_otp")),
+                ];
+                rows.push(
                     widgets::setting_row(
-                        t(lang, "settings.enter_action"),
-                        Some(t(lang, "settings.enter_action_desc")),
+                        enter_lbl,
+                        Some(enter_desc),
                         widgets::segmented_box(
                             p,
                             enter_opts
@@ -1567,160 +2271,227 @@ impl MapleLinkApp {
                         )
                         .into_any_element(),
                         p,
-                        true,
+                        !rows.is_empty(),
                     )
                     .into_any_element(),
-                ],
-            ))
-            // Section 2: Appearance
-            .child(widgets::section_card(
-                t(lang, "settings.section.appearance"),
-                p,
-                vec![
+                );
+            }
+
+            if !rows.is_empty() {
+                sections.push(widgets::section_card(sec_title, p, rows).into_any_element());
+            }
+        }
+
+        // -------------------------------------------------------------------
+        // Section 3: Launch behavior (skip_play_confirm, auto_launch_game, auto_kill_patcher, traditional_login)
+        // -------------------------------------------------------------------
+        if show_cat(SettingsCategory::Launch) {
+            let sec_title = t(lang, "settings.section.launch");
+            let mut rows: Vec<gpui::AnyElement> = Vec::new();
+
+            let skip_lbl = t(lang, "settings.skip_play_confirm");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &skip_lbl,
+                None,
+                "skip play confirm window 跳過 跳过 啟動 确认",
+            ) {
+                rows.push(
                     widgets::setting_row(
-                        t(lang, "settings.theme"),
+                        skip_lbl,
                         None,
-                        widgets::segmented_box(
-                            p,
-                            theme_opts
-                                .iter()
-                                .enumerate()
-                                .map(|(i, (th, val, lbl))| {
-                                    let v = *val;
-                                    widgets::segmented_item(
-                                        format!("thm-{val}"),
-                                        lbl.clone(),
-                                        cfg.theme == *th,
-                                        i + 1 < theme_opts.len(),
-                                        p,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_config_field("theme", v, cx);
-                                    }))
-                                    .into_any_element()
-                                })
-                                .collect(),
-                        )
-                        .into_any_element(),
-                        p,
-                        false,
-                    )
-                    .into_any_element(),
-                    widgets::setting_row(
-                        t(lang, "settings.language"),
-                        None,
-                        widgets::segmented_box(
-                            p,
-                            lang_opts
-                                .iter()
-                                .enumerate()
-                                .map(|(i, (l, val, lbl))| {
-                                    let v = *val;
-                                    widgets::segmented_item(
-                                        format!("lng-{val}"),
-                                        *lbl,
-                                        cfg.language == *l,
-                                        i + 1 < lang_opts.len(),
-                                        p,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_config_field("language", v, cx);
-                                    }))
-                                    .into_any_element()
-                                })
-                                .collect(),
-                        )
-                        .into_any_element(),
-                        p,
-                        true,
-                    )
-                    .into_any_element(),
-                    widgets::setting_row(
-                        t(lang, "settings.accent_color"),
-                        None,
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .children(ACCENT_PRESETS.iter().map(|(name, hex)| {
-                                let active = (cfg.accent_color.is_empty() && *name == "maple")
-                                    || cfg.accent_color.eq_ignore_ascii_case(hex);
-                                let hex_val = if *name == "maple" { "" } else { *hex };
-                                let color_u32 =
-                                    u32::from_str_radix(&hex[1..], 16).unwrap_or(0xe8a23a);
-                                div()
-                                    .id(SharedString::from(format!("acc-{name}")))
-                                    .w(px(20.0))
-                                    .h(px(20.0))
-                                    .rounded(px(99.0))
-                                    .bg(rgb(color_u32))
-                                    .border_2()
-                                    .border_color(if active {
-                                        p.text
-                                    } else {
-                                        rgba(0x00000022).into()
-                                    })
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_config_field("accentColor", hex_val, cx);
-                                    }))
-                            }))
-                            .into_any_element(),
-                        p,
-                        true,
-                    )
-                    .into_any_element(),
-                    widgets::setting_row(
-                        t(lang, "settings.compact_ui"),
-                        Some(t(lang, "settings.compact_ui_desc")),
-                        widgets::toggle_switch("set-compact", cfg.compact_ui, p)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let next = !this.config.compact_ui;
+                        widgets::toggle_switch("adv-skip", cfg.skip_play_confirm, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let n = !this.config.skip_play_confirm;
                                 this.set_config_field(
-                                    "compactUi",
-                                    if next { "true" } else { "false" },
+                                    "skip_play_confirm",
+                                    if n { "true" } else { "false" },
                                     cx,
                                 );
-                                this.sync_window_size(window);
                             }))
                             .into_any_element(),
                         p,
-                        true,
+                        !rows.is_empty(),
                     )
                     .into_any_element(),
+                );
+            }
+
+            let al_lbl = t(lang, "settings.auto_launch_game");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &al_lbl,
+                None,
+                "auto launch game after login 自動啟動 自动启动",
+            ) {
+                rows.push(
                     widgets::setting_row(
-                        t(lang, "settings.disable_hardware_acceleration"),
-                        Some(t(lang, "settings.disable_hardware_acceleration_desc")),
-                        widgets::toggle_switch(
-                            "set-disable-hw-accel",
-                            cfg.disable_hardware_acceleration,
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let next = !this.config.disable_hardware_acceleration;
-                            this.set_config_field(
-                                "disableHardwareAcceleration",
-                                if next { "true" } else { "false" },
-                                cx,
-                            );
-                            let msg = t(&this.config.language, "settings.restart_required_toast")
-                                .to_string();
-                            this.push_toast(msg, ToastKind::Info, cx);
-                        }))
-                        .into_any_element(),
+                        al_lbl,
+                        None,
+                        widgets::toggle_switch("adv-autolaunch", cfg.auto_launch_game, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let n = !this.config.auto_launch_game;
+                                this.set_config_field(
+                                    "autoLaunchGame",
+                                    if n { "true" } else { "false" },
+                                    cx,
+                                );
+                            }))
+                            .into_any_element(),
                         p,
-                        true,
+                        !rows.is_empty(),
                     )
                     .into_any_element(),
-                ],
-            ))
-            // Section 3: Updates
-            .child(widgets::section_card(
-                t(lang, "settings.section.updates"),
-                p,
-                vec![
+                );
+            }
+
+            let patcher_lbl = t(lang, "settings.auto_kill_patcher");
+            let patcher_desc = t(lang, "settings.auto_kill_patcher_desc");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &patcher_lbl,
+                Some(&patcher_desc),
+                "auto kill patcher exe block update 阻止 自動更新",
+            ) {
+                rows.push(
                     widgets::setting_row(
-                        t(lang, "settings.auto_update"),
+                        patcher_lbl,
+                        Some(patcher_desc),
+                        widgets::toggle_switch("adv-patcher", cfg.auto_kill_patcher, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let n = !this.config.auto_kill_patcher;
+                                this.set_config_field(
+                                    "auto_kill_patcher",
+                                    if n { "true" } else { "false" },
+                                    cx,
+                                );
+                            }))
+                            .into_any_element(),
+                        p,
+                        !rows.is_empty(),
+                    )
+                    .into_any_element(),
+                );
+            }
+
+            let trad_lbl = t(lang, "settings.traditional_login");
+            let trad_desc = t(lang, "settings.traditional_login_desc");
+            if matches_setting_query(
+                &query,
+                &sec_title,
+                &trad_lbl,
+                Some(&trad_desc),
+                "traditional login args otp 傳統模式 传统模式 連線參數",
+            ) {
+                rows.push(
+                    widgets::setting_row(
+                        trad_lbl,
+                        Some(trad_desc),
+                        widgets::toggle_switch("adv-trad", cfg.traditional_login, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let n = !this.config.traditional_login;
+                                this.set_config_field(
+                                    "traditional_login",
+                                    if n { "true" } else { "false" },
+                                    cx,
+                                );
+                            }))
+                            .into_any_element(),
+                        p,
+                        !rows.is_empty(),
+                    )
+                    .into_any_element(),
+                );
+            }
+
+            if !rows.is_empty() {
+                sections.push(widgets::section_card(sec_title, p, rows).into_any_element());
+            }
+
+            // Section 4: Login (TW only)
+            if cfg.region == Region::TW {
+                let login_sec = t(lang, "settings.section.login");
+                let dlv_lbl = t(lang, "settings.default_login_view");
+                if matches_setting_query(
+                    &query,
+                    &login_sec,
+                    &dlv_lbl,
+                    None,
+                    "default login view normal qr code tw 預設登入 一般登入 台灣",
+                ) {
+                    let login_view_opts = [
+                        (
+                            DefaultLoginView::Normal,
+                            "normal",
+                            t(lang, "settings.default_login_view.normal"),
+                        ),
+                        (
+                            DefaultLoginView::Qr,
+                            "qr",
+                            t(lang, "settings.default_login_view.qr"),
+                        ),
+                    ];
+                    sections.push(
+                        widgets::section_card(
+                            login_sec,
+                            p,
+                            vec![widgets::setting_row(
+                                dlv_lbl,
+                                None,
+                                widgets::segmented_box(
+                                    p,
+                                    login_view_opts
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, (dv, val, lbl))| {
+                                            let v = *val;
+                                            widgets::segmented_item(
+                                                format!("dlv-{val}"),
+                                                lbl.clone(),
+                                                cfg.default_login_view == *dv,
+                                                i + 1 < login_view_opts.len(),
+                                                p,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_config_field("defaultLoginView", v, cx);
+                                            }))
+                                            .into_any_element()
+                                        })
+                                        .collect(),
+                                )
+                                .into_any_element(),
+                                p,
+                                false,
+                            )
+                            .into_any_element()],
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
+        }
+
+        // -------------------------------------------------------------------
+        // Section 5 & 6: Updates + Network (auto_update, update_channel, github_hosts, webview_via_proxy)
+        // -------------------------------------------------------------------
+        if show_cat(SettingsCategory::Network) {
+            let upd_sec = t(lang, "settings.section.updates");
+            let mut upd_rows: Vec<gpui::AnyElement> = Vec::new();
+
+            let au_lbl = t(lang, "settings.auto_update");
+            if matches_setting_query(
+                &query,
+                &upd_sec,
+                &au_lbl,
+                None,
+                "auto update version 自動更新 自动更新",
+            ) {
+                upd_rows.push(
+                    widgets::setting_row(
+                        au_lbl,
                         None,
                         widgets::toggle_switch("set-autoupd", cfg.auto_update, p)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1733,11 +2504,35 @@ impl MapleLinkApp {
                             }))
                             .into_any_element(),
                         p,
-                        false,
+                        !upd_rows.is_empty(),
                     )
                     .into_any_element(),
+                );
+            }
+
+            let ch_lbl = t(lang, "settings.update_channel");
+            if matches_setting_query(
+                &query,
+                &upd_sec,
+                &ch_lbl,
+                None,
+                "update channel release pre-release beta 更新頻道 正式版 測試版 频道 测试版",
+            ) {
+                let chan_opts = [
+                    (
+                        UpdateChannel::Release,
+                        "release",
+                        t(lang, "settings.update_channel.release"),
+                    ),
+                    (
+                        UpdateChannel::PreRelease,
+                        "pre-release",
+                        t(lang, "settings.update_channel.pre_release"),
+                    ),
+                ];
+                upd_rows.push(
                     widgets::setting_row(
-                        t(lang, "settings.update_channel"),
+                        ch_lbl,
                         None,
                         widgets::segmented_box(
                             p,
@@ -1762,12 +2557,25 @@ impl MapleLinkApp {
                         )
                         .into_any_element(),
                         p,
-                        true,
+                        !upd_rows.is_empty(),
                     )
                     .into_any_element(),
+                );
+            }
+
+            let gh_lbl = t(lang, "settings.github_hosts");
+            let gh_desc = t(lang, "settings.github_hosts_desc");
+            if matches_setting_query(
+                &query,
+                &upd_sec,
+                &gh_lbl,
+                Some(&gh_desc),
+                "github hosts direct mirror ghproxy 直連 加速 直连",
+            ) {
+                upd_rows.push(
                     widgets::setting_row(
-                        t(lang, "settings.github_hosts"),
-                        Some(t(lang, "settings.github_hosts_desc")),
+                        gh_lbl,
+                        Some(gh_desc),
                         widgets::toggle_switch("set-gh-hosts", cfg.github_hosts, p)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let next = !this.config.github_hosts;
@@ -1779,170 +2587,132 @@ impl MapleLinkApp {
                             }))
                             .into_any_element(),
                         p,
-                        true,
+                        !upd_rows.is_empty(),
                     )
                     .into_any_element(),
-                ],
-            ))
-            // Section 4: Network / Connection
-            .child(widgets::section_card(
-                t(lang, "settings.section.network"),
-                p,
-                vec![widgets::setting_row(
-                    t(lang, "settings.webview_via_proxy"),
-                    Some(t(lang, "settings.webview_via_proxy_desc")),
-                    widgets::toggle_switch("set-wv-proxy", cfg.webview_via_proxy, p)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let next = !this.config.webview_via_proxy;
-                            this.set_config_field(
-                                "webviewViaProxy",
-                                if next { "true" } else { "false" },
-                                cx,
-                            );
-                        }))
-                        .into_any_element(),
-                    p,
-                    false,
-                )
-                .into_any_element()],
-            ))
-            // Section 5: Login (TW only, matching `SettingsTab.tsx`)
-            .when(cfg.region == Region::TW, |d| {
-                d.child(widgets::section_card(
-                    t(lang, "settings.section.login"),
-                    p,
-                    vec![widgets::setting_row(
-                        t(lang, "settings.default_login_view"),
-                        None,
-                        widgets::segmented_box(
+                );
+            }
+
+            if !upd_rows.is_empty() {
+                sections.push(widgets::section_card(upd_sec, p, upd_rows).into_any_element());
+            }
+
+            let net_sec = t(lang, "settings.section.network");
+            let wv_lbl = t(lang, "settings.webview_via_proxy");
+            let wv_desc = t(lang, "settings.webview_via_proxy_desc");
+            if matches_setting_query(
+                &query,
+                &net_sec,
+                &wv_lbl,
+                Some(&wv_desc),
+                "vpn proxy webview accelerator uu 加速器 連線修復 连接修复 代理",
+            ) {
+                sections.push(
+                    widgets::section_card(
+                        net_sec,
+                        p,
+                        vec![widgets::setting_row_with_badge(
+                            wv_lbl,
+                            Some((
+                                t(lang, "settings.badge_synced_client"),
+                                p.accent_soft,
+                                p.accent,
+                            )),
+                            Some(wv_desc),
+                            widgets::toggle_switch("set-wv-proxy", cfg.webview_via_proxy, p)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let next = !this.config.webview_via_proxy;
+                                    this.set_config_field(
+                                        "webviewViaProxy",
+                                        if next { "true" } else { "false" },
+                                        cx,
+                                    );
+                                }))
+                                .into_any_element(),
                             p,
-                            login_view_opts
-                                .iter()
-                                .enumerate()
-                                .map(|(i, (dv, val, lbl))| {
-                                    let v = *val;
-                                    widgets::segmented_item(
-                                        format!("dlv-{val}"),
-                                        lbl.clone(),
-                                        cfg.default_login_view == *dv,
-                                        i + 1 < login_view_opts.len(),
-                                        p,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_config_field("defaultLoginView", v, cx);
-                                    }))
-                                    .into_any_element()
-                                })
-                                .collect(),
+                            false,
                         )
-                        .into_any_element(),
-                        p,
-                        false,
+                        .into_any_element()],
                     )
-                    .into_any_element()],
-                ))
-            })
-    }
+                    .into_any_element(),
+                );
+            }
+        }
 
-    // -----------------------------------------------------------------------
-    // Tab 6: Advanced (`AdvancedTab.tsx` — 100% localized & 4 exact sections)
-    // -----------------------------------------------------------------------
-    fn render_advanced_tab(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let lang = &self.config.language;
-        let cfg = &self.config;
-        let close_opts = [
-            (CloseBehavior::Ask, "ask", t(lang, "settings.close_ask")),
-            (CloseBehavior::Quit, "quit", t(lang, "settings.close_quit")),
-            (CloseBehavior::Tray, "tray", t(lang, "settings.close_tray")),
-        ];
+        // -------------------------------------------------------------------
+        // Section 7, 8, 9: Window, Privacy, Debug
+        // (close_behavior, hide_account_names, gamepass_incognito, debug_logging)
+        // -------------------------------------------------------------------
+        if show_cat(SettingsCategory::Privacy) {
+            let win_sec = t(lang, "settings.section.window");
+            let cb_lbl = t(lang, "settings.close_behavior");
+            let cb_desc = t(lang, "settings.close_behavior_desc");
+            if matches_setting_query(
+                &query,
+                &win_sec,
+                &cb_lbl,
+                Some(&cb_desc),
+                "close behavior ask quit tray 關閉視窗 系統匣 托盤 托盘 最小化",
+            ) {
+                let close_opts = [
+                    (CloseBehavior::Ask, "ask", t(lang, "settings.close_ask")),
+                    (CloseBehavior::Quit, "quit", t(lang, "settings.close_quit")),
+                    (CloseBehavior::Tray, "tray", t(lang, "settings.close_tray")),
+                ];
+                sections.push(
+                    widgets::section_card(
+                        win_sec,
+                        p,
+                        vec![widgets::setting_row(
+                            cb_lbl,
+                            Some(cb_desc),
+                            widgets::segmented_box(
+                                p,
+                                close_opts
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, (cb, val, lbl))| {
+                                        let v = *val;
+                                        widgets::segmented_item(
+                                            format!("cb-{val}"),
+                                            lbl.clone(),
+                                            cfg.close_behavior == *cb,
+                                            i + 1 < close_opts.len(),
+                                            p,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_config_field("closeBehavior", v, cx);
+                                        }))
+                                        .into_any_element()
+                                    })
+                                    .collect(),
+                            )
+                            .into_any_element(),
+                            p,
+                            false,
+                        )
+                        .into_any_element()],
+                    )
+                    .into_any_element(),
+                );
+            }
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            // Launch
-            .child(widgets::section_card(
-                t(lang, "settings.section.launch"),
-                p,
-                vec![
+            let priv_sec = t(lang, "settings.section.privacy");
+            let mut priv_rows: Vec<gpui::AnyElement> = Vec::new();
+
+            let hide_lbl = t(lang, "settings.hide_account_names");
+            let hide_desc = t(lang, "settings.hide_account_names_desc");
+            if matches_setting_query(
+                &query,
+                &priv_sec,
+                &hide_lbl,
+                Some(&hide_desc),
+                "hide account names blur privacy screenshot 隱藏 帳號 模糊 截圖 隐私",
+            ) {
+                priv_rows.push(
                     widgets::setting_row(
-                        t(lang, "settings.skip_play_confirm"),
-                        None,
-                        widgets::toggle_switch("adv-skip", cfg.skip_play_confirm, p)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let n = !this.config.skip_play_confirm;
-                                this.set_config_field(
-                                    "skip_play_confirm",
-                                    if n { "true" } else { "false" },
-                                    cx,
-                                );
-                            }))
-                            .into_any_element(),
-                        p,
-                        false,
-                    )
-                    .into_any_element(),
-                    widgets::setting_row(
-                        t(lang, "settings.auto_launch_game"),
-                        None,
-                        widgets::toggle_switch("adv-autolaunch", cfg.auto_launch_game, p)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let n = !this.config.auto_launch_game;
-                                this.set_config_field(
-                                    "autoLaunchGame",
-                                    if n { "true" } else { "false" },
-                                    cx,
-                                );
-                            }))
-                            .into_any_element(),
-                        p,
-                        true,
-                    )
-                    .into_any_element(),
-                    widgets::setting_row(
-                        t(lang, "settings.auto_kill_patcher"),
-                        Some(t(lang, "settings.auto_kill_patcher_desc")),
-                        widgets::toggle_switch("adv-patcher", cfg.auto_kill_patcher, p)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let n = !this.config.auto_kill_patcher;
-                                this.set_config_field(
-                                    "auto_kill_patcher",
-                                    if n { "true" } else { "false" },
-                                    cx,
-                                );
-                            }))
-                            .into_any_element(),
-                        p,
-                        true,
-                    )
-                    .into_any_element(),
-                    widgets::setting_row(
-                        t(lang, "settings.traditional_login"),
-                        Some(t(lang, "settings.traditional_login_desc")),
-                        widgets::toggle_switch("adv-trad", cfg.traditional_login, p)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let n = !this.config.traditional_login;
-                                this.set_config_field(
-                                    "traditional_login",
-                                    if n { "true" } else { "false" },
-                                    cx,
-                                );
-                            }))
-                            .into_any_element(),
-                        p,
-                        true,
-                    )
-                    .into_any_element(),
-                ],
-            ))
-            // Privacy
-            .child(widgets::section_card(
-                t(lang, "settings.section.privacy"),
-                p,
-                vec![
-                    widgets::setting_row(
-                        t(lang, "settings.hide_account_names"),
-                        Some(t(lang, "settings.hide_account_names_desc")),
+                        hide_lbl,
+                        Some(hide_desc),
                         widgets::toggle_switch("adv-hide", cfg.hide_account_names, p)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let n = !this.config.hide_account_names;
@@ -1956,11 +2726,23 @@ impl MapleLinkApp {
                             }))
                             .into_any_element(),
                         p,
-                        false,
+                        !priv_rows.is_empty(),
                     )
                     .into_any_element(),
+                );
+            }
+
+            let incog_lbl = t(lang, "settings.gamepass_incognito");
+            if matches_setting_query(
+                &query,
+                &priv_sec,
+                &incog_lbl,
+                None,
+                "gamapass gamepass incognito private 無痕 无痕",
+            ) {
+                priv_rows.push(
                     widgets::setting_row(
-                        t(lang, "settings.gamepass_incognito"),
+                        incog_lbl,
                         None,
                         widgets::toggle_switch("adv-incog", cfg.gamepass_incognito, p)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1973,68 +2755,102 @@ impl MapleLinkApp {
                             }))
                             .into_any_element(),
                         p,
-                        true,
+                        !priv_rows.is_empty(),
                     )
                     .into_any_element(),
-                ],
-            ))
-            // Window
-            .child(widgets::section_card(
-                t(lang, "settings.section.window"),
-                p,
-                vec![widgets::setting_row(
-                    t(lang, "settings.close_behavior"),
-                    Some(t(lang, "settings.close_behavior_desc")),
-                    widgets::segmented_box(
+                );
+            }
+
+            if !priv_rows.is_empty() {
+                sections.push(widgets::section_card(priv_sec, p, priv_rows).into_any_element());
+            }
+
+            let dbg_sec = t(lang, "settings.section.debug");
+            let dbg_lbl = t(lang, "settings.debug_console");
+            if matches_setting_query(
+                &query,
+                &dbg_sec,
+                &dbg_lbl,
+                None,
+                "debug console logging logs 除錯 主控台 调试 控制台 日誌",
+            ) {
+                sections.push(
+                    widgets::section_card(
+                        dbg_sec,
                         p,
-                        close_opts
-                            .iter()
-                            .enumerate()
-                            .map(|(i, (cb, val, lbl))| {
-                                let v = *val;
-                                widgets::segmented_item(
-                                    format!("cb-{val}"),
-                                    lbl.clone(),
-                                    cfg.close_behavior == *cb,
-                                    i + 1 < close_opts.len(),
-                                    p,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_config_field("closeBehavior", v, cx);
+                        vec![widgets::setting_row(
+                            dbg_lbl,
+                            None,
+                            widgets::toggle_switch("adv-dbg", cfg.debug_logging, p)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let n = !this.config.debug_logging;
+                                    this.set_config_field(
+                                        "debug_logging",
+                                        if n { "true" } else { "false" },
+                                        cx,
+                                    );
+                                    sys_cmd::toggle_debug_window(n, &this.rt);
                                 }))
-                                .into_any_element()
-                            })
-                            .collect(),
+                                .into_any_element(),
+                            p,
+                            false,
+                        )
+                        .into_any_element()],
                     )
                     .into_any_element(),
-                    p,
-                    false,
+                );
+            }
+        }
+
+        if sections.is_empty() {
+            let raw_q = self.toolbox.settings_search_query.trim().to_string();
+            return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .py(px(40.0))
+                .px(px(16.0))
+                .rounded(px(10.0))
+                .bg(p.tb_card)
+                .border_1()
+                .border_color(p.tb_border)
+                .child(icons::icon("search", 20.0).text_color(p.text_faint))
+                .child(
+                    div()
+                        .text_size(px(p.fs(12.5)))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(tf(lang, "settings.search_empty", &[("query", &raw_q)])),
                 )
-                .into_any_element()],
-            ))
-            // Debugging
-            .child(widgets::section_card(
-                t(lang, "settings.section.debug"),
-                p,
-                vec![widgets::setting_row(
-                    t(lang, "settings.debug_console"),
-                    None,
-                    widgets::toggle_switch("adv-dbg", cfg.debug_logging, p)
+                .child(
+                    div()
+                        .text_size(px(p.fs(11.0)))
+                        .text_color(p.text_faint)
+                        .child(t(lang, "settings.search_empty_hint")),
+                )
+                .child(
+                    div().pt(px(4.0)).child(
+                        widgets::accent_row_button(
+                            "set-search-clear-empty",
+                            None,
+                            t(lang, "settings.search_clear"),
+                            false,
+                            p,
+                        )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let n = !this.config.debug_logging;
-                            this.set_config_field(
-                                "debug_logging",
-                                if n { "true" } else { "false" },
-                                cx,
-                            );
-                            sys_cmd::toggle_debug_window(n, &this.rt);
-                        }))
-                        .into_any_element(),
-                    p,
-                    false,
-                )
-                .into_any_element()],
-            ))
+                            this.clear_settings_search(cx);
+                        })),
+                    ),
+                );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .children(sections)
     }
 
     // -----------------------------------------------------------------------
@@ -2814,4 +3630,20 @@ fn check_row(label: String, value: String, ok: bool, p: &Palette, border_top: bo
         p,
         border_top,
     )
+}
+
+fn matches_setting_query(
+    query: &str,
+    section: &str,
+    title: &str,
+    desc: Option<&str>,
+    extra_keywords: &str,
+) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    section.to_lowercase().contains(query)
+        || title.to_lowercase().contains(query)
+        || desc.is_some_and(|d| d.to_lowercase().contains(query))
+        || extra_keywords.to_lowercase().contains(query)
 }

@@ -115,6 +115,7 @@ pub struct MapleLinkApp {
     pub export_pass_input: Entity<TextInput>,
     pub import_pass_input: Entity<TextInput>,
     pub accent_hex_input: Entity<TextInput>,
+    pub settings_search_input: Entity<TextInput>,
 
     // App-level overlays & modals
     pub announcement_open: bool,
@@ -198,6 +199,37 @@ impl MapleLinkApp {
             let hex = config.accent_color.clone();
             accent_hex_input.update(cx, |i, cx| i.set_text(hex, cx));
         }
+        let settings_search_input = cx.new(|cx| {
+            let mut inp = TextInput::new(t(lang, "settings.search_placeholder"), false, cx);
+            inp.apply_palette(&palette);
+            inp.bg_color = palette.tb_input_bg;
+            inp.focus_bg_color = palette.tb_input_bg;
+            inp.font_size = 11.5;
+            inp.height = 30.0;
+            inp.left_padding = 28.0;
+            inp.right_padding = 24.0;
+            inp.radius = 8.0;
+            inp
+        });
+        cx.subscribe(&settings_search_input, |this, _, ev: &TextInputEvent, cx| match ev {
+            TextInputEvent::Changed(q) => {
+                this.toolbox.settings_search_query = q.clone();
+                cx.notify();
+            }
+            TextInputEvent::Cancel => {
+                this.toolbox.settings_search_query.clear();
+                cx.spawn(async move |this, cx| {
+                    let _ = this.update(cx, |app, cx| {
+                        app.settings_search_input.update(cx, |i, cx| i.set_text("", cx));
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
 
         // Keyboard navigation (Tab / Enter / Up-Down saved account cycle / Escape)
         cx.subscribe_in(&account_input, window, |this, _, ev: &TextInputEvent, window, cx| {
@@ -354,6 +386,7 @@ impl MapleLinkApp {
             export_pass_input,
             import_pass_input,
             accent_hex_input,
+            settings_search_input,
             announcement_open,
             announcement_forced,
             announcement_countdown,
@@ -488,12 +521,19 @@ impl MapleLinkApp {
             &self.export_pass_input,
             &self.import_pass_input,
             &self.accent_hex_input,
+            &self.settings_search_input,
         ] {
             inp.update(cx, |i, cx| {
                 i.apply_palette(&p);
                 cx.notify();
             });
         }
+        let search_ph = t(&self.config.language, "settings.search_placeholder");
+        self.settings_search_input.update(cx, |i, cx| {
+            i.bg_color = p.tb_input_bg;
+            i.focus_bg_color = p.tb_input_bg;
+            i.set_placeholder(search_ph, cx);
+        });
         self.tab_rename_input.update(cx, |i, cx| {
             i.bg_color = p.surface_hover;
             i.focus_bg_color = p.surface_hover;
@@ -1005,6 +1045,13 @@ impl MapleLinkApp {
                 self.page = Page::Login;
                 self.login_view = LoginView::Verify;
                 self.verify.re_logging = true;
+                self.sync_window_size(window);
+            }
+            "toolbox_settings" | "toolbox_settings_compact" => {
+                self.config.compact_ui = mode.ends_with("_compact");
+                self.config.region = Region::TW;
+                self.page = Page::Toolbox;
+                self.toolbox_tab = ToolboxTab::Settings;
                 self.sync_window_size(window);
             }
             _ => {}

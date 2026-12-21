@@ -358,4 +358,20 @@ mod tests {
             assert!(ZH_CN.contains_key(key), "zh-CN missing {key}");
         }
     }
+
+    #[test]
+    fn all_three_locales_share_identical_keys() {
+        for key in EN_US.keys() {
+            assert!(ZH_TW.contains_key(key), "zh-TW missing {key}");
+            assert!(ZH_CN.contains_key(key), "zh-CN missing {key}");
+        }
+        for key in ZH_TW.keys() {
+            assert!(EN_US.contains_key(key), "en-US missing {key}");
+            assert!(ZH_CN.contains_key(key), "zh-CN missing {key}");
+        }
+        for key in ZH_CN.keys() {
+            assert!(EN_US.contains_key(key), "en-US missing {key}");
+            assert!(ZH_TW.contains_key(key), "zh-TW missing {key}");
+        }
+    }
 }

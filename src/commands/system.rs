@@ -133,7 +133,7 @@ pub fn page_logical_size(
         "main" => (760.0, 530.0 + bar),
         "main-tall" => (760.0, 568.0 + bar),
         "toolbox" if compact => (620.0, 450.0 + bar),
-        "toolbox" => (750.0, 490.0 + bar),
+        "toolbox" => (780.0, 520.0 + bar),
         "web_launch" => (560.0, 640.0 + bar),
         "announcement" if compact => (600.0, 620.0),
         "announcement" => (640.0, 780.0),
