@@ -50,6 +50,7 @@ open = "5.3.4"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6"
+retour = "=0.4.0-alpha.4"
 tray-icon = { version = "0.28", default-features = false }
 winreg = "0.56"
 windows-sys = { version = "0.61", features = [
