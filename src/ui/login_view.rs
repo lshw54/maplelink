@@ -996,7 +996,7 @@ impl MapleLinkApp {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(p.surface_hover).text_color(p.accent))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.game_running {
+                                    if this.refresh_game_running_now() {
                                         this.pending_launch_id = Some("__direct__".into());
                                         this.show_relaunch_confirm = true;
                                         cx.notify();

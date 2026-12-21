@@ -88,40 +88,14 @@ impl AppState {
         sessions.clear();
     }
 
-    /// Check if any session has a running game process.
+    /// Check if any game process is currently running (tracked by any session
+    /// or already running on the system, e.g. launched before MapleLink started).
     pub async fn is_any_game_running(&self) -> bool {
-        let session_states: Vec<Arc<SessionState>> =
-            self.sessions.read().await.values().cloned().collect();
-
-        for ss in session_states {
-            let pids: Vec<u32> = ss.active_processes.read().await.keys().copied().collect();
-            let mut dead_pids = Vec::new();
-
-            for pid in pids {
-                if pid == 0 {
-                    dead_pids.push(pid);
-                    continue;
-                }
-
-                if crate::services::process_service::is_process_running(pid) {
-                    return true;
-                }
-
-                dead_pids.push(pid);
-            }
-
-            if !dead_pids.is_empty() {
-                let mut active = ss.active_processes.write().await;
-                for pid in dead_pids {
-                    active.remove(&pid);
-                }
-            }
-        }
-
-        false
+        self.get_any_game_pid().await > 0
     }
 
-    /// Get the PID of any running game across all sessions.
+    /// Get the PID of any running game across all sessions, falling back to
+    /// scanning for an already-running `MapleStory.exe` process on the system.
     pub async fn get_any_game_pid(&self) -> u32 {
         let session_states: Vec<Arc<SessionState>> =
             self.sessions.read().await.values().cloned().collect();
@@ -151,7 +125,8 @@ impl AppState {
             }
         }
 
-        0
+        let game_path = self.config.read().await.game_path.clone();
+        crate::services::game_launch_service::find_running_game_pid(&game_path).unwrap_or(0)
     }
 }
 

@@ -453,8 +453,10 @@ pub async fn kill_game(state: &AppState) -> Result<bool, ErrorDto> {
     // user, or one that outranks us) must not hang the command for ever.
     #[cfg(target_os = "windows")]
     {
+        let configured_game_path = state.config.read().await.game_path.clone();
         for attempt in 0..KILL_ATTEMPTS {
-            let Some(pid) = game_launch_service::find_process_pid_by_name("MapleStory.exe") else {
+            let Some(pid) = game_launch_service::find_running_game_pid(&configured_game_path)
+            else {
                 tracing::info!("all game processes killed and tracking cleared");
                 return Ok(true);
             };

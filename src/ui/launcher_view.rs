@@ -183,6 +183,28 @@ impl MapleLinkApp {
         .detach();
     }
 
+    /// Perform a live, sub-millisecond check for a running game process so
+    /// clicking Play immediately detects games started outside MapleLink (or
+    /// already closed since the last 3s poll) on the very first click.
+    pub fn refresh_game_running_now(&mut self) -> bool {
+        if let Some(pid) =
+            crate::services::game_launch_service::find_running_game_pid(&self.config.game_path)
+        {
+            self.game_running = true;
+            self.game_pid = Some(pid);
+            return true;
+        }
+        if let Some(pid) = self.game_pid {
+            if pid > 0 && crate::services::process_service::is_process_running(pid) {
+                self.game_running = true;
+                return true;
+            }
+        }
+        self.game_running = false;
+        self.game_pid = None;
+        false
+    }
+
     pub fn handle_play_click(&mut self, cx: &mut Context<Self>) {
         if self.launching {
             return;
@@ -207,8 +229,10 @@ impl MapleLinkApp {
             return;
         }
 
+        let is_running = self.refresh_game_running_now();
+
         if self.config.traditional_login {
-            if self.game_running {
+            if is_running {
                 self.pending_launch_id = Some("__direct__".into());
                 self.show_relaunch_confirm = true;
                 cx.notify();
@@ -221,7 +245,7 @@ impl MapleLinkApp {
         let Some(acct_id) = self.selected_account_id.clone() else {
             return;
         };
-        if self.game_running {
+        if is_running {
             self.pending_launch_id = Some(acct_id);
             self.show_relaunch_confirm = true;
             cx.notify();

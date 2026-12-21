@@ -287,6 +287,27 @@ pub fn find_process_pid_by_name(_name: &str) -> Option<u32> {
     None
 }
 
+/// Find a running MapleStory process PID by checking the configured executable
+/// filename (if any) and falling back to `MapleStory.exe`.
+///
+/// Automatically excludes MapleLink's own `--vpn-proxy` helper process.
+pub fn find_running_game_pid(configured_game_path: &str) -> Option<u32> {
+    let trimmed = configured_game_path.trim();
+    if !trimmed.is_empty() {
+        if let Some(name) = std::path::Path::new(trimmed)
+            .file_name()
+            .and_then(|n| n.to_str())
+        {
+            if !name.is_empty() && !name.eq_ignore_ascii_case("MapleStory.exe") {
+                if let Some(pid) = find_process_pid_by_name(name) {
+                    return Some(pid);
+                }
+            }
+        }
+    }
+    find_process_pid_by_name("MapleStory.exe")
+}
+
 /// Auto-close MapleStory's "Play" startup window (StartUpDlgClass).
 ///
 /// The game shows a launcher window with a Play button before the actual

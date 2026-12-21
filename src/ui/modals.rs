@@ -1386,6 +1386,7 @@ impl MapleLinkApp {
                             danger_btn("rl-confirm", t(lang, "launcher.relaunch_confirm"), p)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_relaunch_confirm = false;
+                                    this.launching = true;
                                     let target = this.pending_launch_id.take();
                                     let rt = this.rt.clone();
                                     cx.notify();
@@ -1397,10 +1398,16 @@ impl MapleLinkApp {
                                             )
                                             .await;
                                         let _ = this.update(cx, |app, cx| {
-                                            if let Some(acc_id) = target {
-                                                app.launch_for_account(acc_id, cx);
-                                            } else {
-                                                app.do_direct_launch(cx);
+                                            app.launching = false;
+                                            app.game_running = false;
+                                            app.game_pid = None;
+                                            match target.as_deref() {
+                                                None | Some("__direct__") => {
+                                                    app.do_direct_launch(cx);
+                                                }
+                                                Some(_) => {
+                                                    app.launch_for_account(target.unwrap(), cx);
+                                                }
                                             }
                                         });
                                     })

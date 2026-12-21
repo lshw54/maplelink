@@ -1211,20 +1211,14 @@ impl MapleLinkApp {
         })
         .detach();
 
-        // 4. Game running status poll (every 3s)
+        // 4. Game running status poll (immediately on startup, then every 3s)
         let rt_game = self.rt.clone();
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_secs(3)).await;
             let state = rt_game.state.clone();
             let (running, pid) = rt_game
                 .spawn(async move {
-                    let r = launch_cmd::is_game_running(&state).await.unwrap_or(false);
-                    let p = if r {
-                        launch_cmd::get_game_pid(&state).await.unwrap_or(0)
-                    } else {
-                        0
-                    };
-                    (r, (p > 0).then_some(p))
+                    let p = launch_cmd::get_game_pid(&state).await.unwrap_or(0);
+                    (p > 0, (p > 0).then_some(p))
                 })
                 .await
                 .unwrap_or((false, None));
@@ -1241,6 +1235,7 @@ impl MapleLinkApp {
             {
                 break;
             }
+            cx.background_executor().timer(Duration::from_secs(3)).await;
         })
         .detach();
 
