@@ -1082,7 +1082,14 @@ impl MapleLinkApp {
                             .px(px(10.0))
                             .rounded(px(6.0))
                             .bg(p.play_gradient())
-                            .shadow(p.accent_shadow(8.0, 2.0))
+                            .when(self.onboarding_spotlight() == Some("play"), |d| {
+                                d.border_2()
+                                    .border_color(p.on_accent)
+                                    .shadow(p.accent_shadow(18.0, 0.0))
+                            })
+                            .when(self.onboarding_spotlight() != Some("play"), |d| {
+                                d.shadow(p.accent_shadow(8.0, 2.0))
+                            })
                             .whitespace_nowrap()
                             .text_size(px(10.5))
                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
@@ -1093,6 +1100,15 @@ impl MapleLinkApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.handle_play_click(cx);
                             }))
+                            .when(self.onboarding_spotlight() == Some("play"), |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                        .text_color(p.on_accent)
+                                        .child("②"),
+                                )
+                            })
                             .child(if self.launching {
                                 crate::ui::anim::spinner("cmp-play-spin", 10.0, p.on_accent)
                             } else {
@@ -1242,11 +1258,35 @@ impl MapleLinkApp {
                     .min_h_0()
                     .when(acct_can_scroll, |d| d.overflow_y_scroll())
                     .when(!acct_can_scroll, |d| d.overflow_hidden())
-                    .border_t_1()
-                    .border_color(p.border)
-                    .px(px(8.0))
-                    .pt(px(5.0))
-                    .pb(px(3.0))
+                    .when(self.onboarding_spotlight() == Some("play"), |d| {
+                        d.m(px(5.0))
+                            .p(px(6.0))
+                            .rounded(px(8.0))
+                            .bg(p.accent_soft)
+                            .border_2()
+                            .border_color(p.accent)
+                            .shadow(p.accent_shadow(14.0, 0.0))
+                            .child(
+                                div().mb(px(3.0)).flex().items_center().child(
+                                    div()
+                                        .px(px(7.0))
+                                        .py(px(1.5))
+                                        .rounded(px(99.0))
+                                        .bg(p.accent)
+                                        .text_color(p.on_accent)
+                                        .text_size(px(9.5))
+                                        .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                        .child(format!("① {}", t(lang, "login.username"))),
+                                ),
+                            )
+                    })
+                    .when(self.onboarding_spotlight() != Some("play"), |d| {
+                        d.border_t_1()
+                            .border_color(p.border)
+                            .px(px(8.0))
+                            .pt(px(5.0))
+                            .pb(px(3.0))
+                    })
                     .child(self.render_account_grid(true, p, cx)),
             )
             // Compact OTP footer (`CompactMain.tsx`)
@@ -1538,6 +1578,36 @@ impl MapleLinkApp {
                                 )
                             })
                     }))
+                    // Demo tab during interactive onboarding when user hasn't signed in yet
+                    .when(
+                        self.onboarding_spotlight() == Some("play") && self.sessions.is_empty(),
+                        |d| {
+                            let dot = if self.config.region == crate::models::session::Region::TW {
+                                rgb(0x60a5fa)
+                            } else {
+                                rgb(0x4ade80)
+                            };
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded_t(px(6.0))
+                                    .bg(p.surface)
+                                    .child(div().w(px(6.0)).h(px(6.0)).rounded(px(99.0)).bg(dot))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(p.accent)
+                                            .child("MapleStory"),
+                                    ),
+                            )
+                        },
+                    )
                     // `+` add-session button right after the last tab (matches original `SessionTabs.tsx`)
                     .child(
                         div()
@@ -1784,8 +1854,11 @@ impl MapleLinkApp {
                 // Card View: true CSS 2-column grid (zero wrapping or misalignment!)
                 div().grid().grid_cols(2).gap(px(8.0)).w_full().children(
                     accounts.iter().enumerate().map(|(idx, acct)| {
-                        let selected =
-                            self.selected_account_id.as_deref() == Some(acct.id.as_str());
+                        let selected = if is_tour_demo {
+                            idx == 0
+                        } else {
+                            self.selected_account_id.as_deref() == Some(acct.id.as_str())
+                        };
                         let acct_id_sel = acct.id.clone();
                         let acct_id_copy = acct.id.clone();
                         let acct_for_ctx = acct.clone();
@@ -1965,8 +2038,11 @@ impl MapleLinkApp {
                     .gap(px(if compact { 3.0 } else { 5.0 }))
                     .w_full()
                     .children(accounts.iter().enumerate().map(|(idx, acct)| {
-                        let selected =
-                            self.selected_account_id.as_deref() == Some(acct.id.as_str());
+                        let selected = if is_tour_demo {
+                            idx == 0
+                        } else {
+                            self.selected_account_id.as_deref() == Some(acct.id.as_str())
+                        };
                         let banned = acct.status == "banned";
                         let acct_id_sel = acct.id.clone();
                         let acct_id_copy = acct.id.clone();
@@ -2473,6 +2549,7 @@ impl MapleLinkApp {
             inset: true,
         }];
 
+        let spot_play = self.onboarding_spotlight() == Some("play");
         div()
             .relative()
             .flex()
@@ -2482,8 +2559,12 @@ impl MapleLinkApp {
             .mb(px(12.0))
             .p(px(14.0))
             .rounded(px(12.0))
-            .border_1()
-            .border_color(p.border)
+            .when(spot_play, |d| {
+                d.border_2()
+                    .border_color(p.accent)
+                    .shadow(p.accent_shadow(12.0, 0.0))
+            })
+            .when(!spot_play, |d| d.border_1().border_color(p.border))
             .bg(p.surface)
             // Header
             .child(
@@ -2499,6 +2580,19 @@ impl MapleLinkApp {
                             .text_size(px(11.0))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(p.text_dim)
+                            .when(spot_play, |d| {
+                                d.child(
+                                    div()
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(99.0))
+                                        .bg(p.accent)
+                                        .text_color(p.on_accent)
+                                        .text_size(px(9.5))
+                                        .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                        .child("③"),
+                                )
+                            })
                             .child(icons::icon("lock", 12.0).text_color(p.accent))
                             .child(t(lang, "launcher.otp")),
                     )
@@ -2683,11 +2777,16 @@ impl MapleLinkApp {
     // -----------------------------------------------------------------------
     fn render_compact_otp_footer(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let lang = &self.config.language;
-        let current_otp = self
-            .selected_account_id
-            .as_ref()
-            .and_then(|id| self.otp_by_account.get(id))
-            .map(|c| c.otp.clone());
+        let spot_play = self.onboarding_spotlight() == Some("play");
+        let is_tour_demo = spot_play && self.sessions.is_empty();
+        let current_otp = if is_tour_demo {
+            Some("842916".to_string())
+        } else {
+            self.selected_account_id
+                .as_ref()
+                .and_then(|id| self.otp_by_account.get(id))
+                .map(|c| c.otp.clone())
+        };
         let has_otp = current_otp.is_some();
         let copied = self.otp_copied && has_otp;
         let raw_otp = current_otp
@@ -2713,7 +2812,7 @@ impl MapleLinkApp {
             .px(px(12.0))
             .py(px(7.0))
             .border_t_1()
-            .border_color(p.border)
+            .border_color(if spot_play { p.accent } else { p.border })
             .child(
                 div()
                     .id("cmp-otp-readout")
@@ -2723,7 +2822,7 @@ impl MapleLinkApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .pl(px(8.0))
+                    .pl(px(if spot_play { 26.0 } else { 8.0 }))
                     .pr(px(26.0))
                     .rounded(px(8.0))
                     .bg(if copied {
@@ -2732,6 +2831,11 @@ impl MapleLinkApp {
                         gpui::hsla(p.accent.h, p.accent.s, p.accent.l, 0.08)
                     } else {
                         p.surface
+                    })
+                    .when(spot_play, |d| {
+                        d.border_2()
+                            .border_color(p.accent)
+                            .shadow(p.accent_shadow(10.0, 0.0))
                     })
                     .when(has_otp, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2742,6 +2846,21 @@ impl MapleLinkApp {
                             this.push_toast(msg, ToastKind::Success, cx);
                         }
                     }))
+                    .when(spot_play, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(6.0))
+                                .px(px(4.5))
+                                .py(px(0.5))
+                                .rounded(px(99.0))
+                                .bg(p.accent)
+                                .text_color(p.on_accent)
+                                .text_size(px(9.0))
+                                .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                .child("③"),
+                        )
+                    })
                     .child(
                         div()
                             .overflow_hidden()

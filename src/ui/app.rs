@@ -578,6 +578,28 @@ impl MapleLinkApp {
         }
     }
 
+    /// Returns `(right_dock_w, bottom_dock_h, top_ribbon_h)` for the non-overlapping
+    /// interactive onboarding tour panel so it NEVER covers the live page on any mode.
+    pub fn onboarding_dock_layout(&self) -> (f32, f32, f32) {
+        if !self.onboarding_open || self.announcement_open {
+            return (0.0, 0.0, 0.0);
+        }
+        let (base_w, _) =
+            sys_cmd::page_logical_size(self.page_size_key(), self.config.compact_ui, false, false);
+        if base_w < 500.0 {
+            // Narrow pages (Login, Classic Login, Compact Main): dock cleanly on the right
+            (308.0, 0.0, 0.0)
+        } else {
+            // Wide pages (Full Main, Toolbox): dock cleanly along the bottom + slim titlebar pointer ribbon for Toolbox
+            let ribbon_h = if self.onboarding_spotlight() == Some("toolbox") {
+                26.0
+            } else {
+                0.0
+            };
+            (0.0, 160.0, ribbon_h)
+        }
+    }
+
     pub fn start_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.onboarding_return.is_none() {
             self.onboarding_return = Some(OnboardingReturnState {
@@ -721,11 +743,12 @@ impl MapleLinkApp {
     }
 
     pub fn sync_window_size(&mut self, window: &mut Window) {
-        let (w, mut h) = sys_cmd::page_logical_size(
+        let onboarding_active = self.onboarding_open && !self.announcement_open;
+        let (mut w, mut h) = sys_cmd::page_logical_size(
             self.page_size_key(),
             self.config.compact_ui,
-            self.announcement_bar_shown(),
-            self.update_bar_shown(),
+            !onboarding_active && self.announcement_bar_shown(),
+            !onboarding_active && self.update_bar_shown(),
         );
         if self.page == Page::Login
             && matches!(self.login_view, LoginView::Normal)
@@ -733,6 +756,9 @@ impl MapleLinkApp {
         {
             h += 28.0;
         }
+        let (dock_r, dock_b, ribbon_h) = self.onboarding_dock_layout();
+        w += dock_r;
+        h += dock_b + ribbon_h;
         if (w - self.last_window_size.0).abs() > 0.5 || (h - self.last_window_size.1).abs() > 0.5 {
             self.last_window_size = (w, h);
             window.resize(size(px(w), px(h)));
@@ -1552,6 +1578,7 @@ impl MapleLinkApp {
         let spot_classic = ob_spot == Some("classic");
         let spot_region = ob_spot == Some("region");
         let spot_toolbox = ob_spot == Some("toolbox");
+        let dim_other_tb = ob_spot.is_some();
 
         div()
             .flex()
@@ -1614,7 +1641,7 @@ impl MapleLinkApp {
                                                 cx.notify();
                                             }))
                                     })
-                                    .when(onboarding_active && !spot_classic, |d| d.opacity(0.35))
+                                    .when(dim_other_tb && !spot_classic, |d| d.opacity(0.35))
                                     .child(
                                         div()
                                             .flex()
@@ -1679,7 +1706,7 @@ impl MapleLinkApp {
                                                 cx.notify();
                                             }))
                                     })
-                                    .when(onboarding_active && !spot_region, |d| d.opacity(0.35))
+                                    .when(dim_other_tb && !spot_region, |d| d.opacity(0.35))
                                     .child(
                                         div()
                                             .flex()
@@ -1729,7 +1756,7 @@ impl MapleLinkApp {
                                     .justify_center()
                                     .w(px(34.0))
                                     .h(px(34.0))
-                                    .when(onboarding_active && !spot_region, |d| d.opacity(0.35))
+                                    .when(dim_other_tb && !spot_region, |d| d.opacity(0.35))
                                     .child(
                                         div()
                                             .flex()
@@ -1774,7 +1801,7 @@ impl MapleLinkApp {
                                             );
                                         }))
                                 })
-                                .when(onboarding_active, |d| d.opacity(0.35))
+                                .when(dim_other_tb, |d| d.opacity(0.35))
                                 .child(icons::icon("client", 15.0).text_color(p.text_dim)),
                         )
                         .child(
@@ -1797,7 +1824,7 @@ impl MapleLinkApp {
                                             }
                                         }))
                                 })
-                                .when(onboarding_active && !spot_toolbox, |d| d.opacity(0.35))
+                                .when(dim_other_tb && !spot_toolbox, |d| d.opacity(0.35))
                                 .child(
                                     div()
                                         .flex()
@@ -2073,8 +2100,10 @@ impl Render for MapleLinkApp {
         let p = self.palette();
         let lang = &self.config.language;
         let font = crate::ui::theme::ui_font_family(lang);
-        let show_ann_banner = self.announcement_bar_shown();
-        let show_upd_banner = self.update_bar_shown();
+        let onboarding_active = self.onboarding_open && !self.announcement_open;
+        let (ob_dock_r, ob_dock_b, ob_ribbon_h) = self.onboarding_dock_layout();
+        let show_ann_banner = !onboarding_active && self.announcement_bar_shown();
+        let show_upd_banner = !onboarding_active && self.update_bar_shown();
 
         let show_ambient_glow = matches!(self.page, Page::Login | Page::Main);
         let win_bounds = window.viewport_size();
@@ -2212,30 +2241,70 @@ impl Render for MapleLinkApp {
                         ),
                 )
             })
-            // Main routed page (smooth 120fps ease-out transition on page switch)
+            // Optional slim top ribbon aligning titlebar spotlight badge cleanly below 34px titlebar
+            .when(ob_ribbon_h > 0.0, |d| {
+                d.child(self.render_onboarding_top_ribbon(ob_ribbon_h, &p))
+            })
+            // Main workspace area: live routed page + optional non-overlapping onboarding dock
             .child(
                 div()
-                    .relative()
                     .flex()
-                    .flex_col()
+                    .when(ob_dock_r > 0.0, |d| d.flex_row())
+                    .when(ob_dock_r <= 0.0, |d| d.flex_col())
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(crate::ui::anim::fade_slide_in(
-                        div().flex().flex_col().size_full().child(match self.page {
-                            Page::Login => {
-                                self.render_login_page(&p, window, cx).into_any_element()
-                            }
-                            Page::Main => self.render_main_page(&p, cx).into_any_element(),
-                            Page::Toolbox => self.render_toolbox_page(&p, cx).into_any_element(),
-                            Page::WebLaunch => {
-                                self.render_web_launch_page(&p, cx).into_any_element()
-                            }
-                        }),
-                        ("page-fade", self.page_anim_gen),
-                        180,
-                        5.0,
-                    )),
+                    // Main routed page (100% unobstructed; transparent click-shield during tour)
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(crate::ui::anim::fade_slide_in(
+                                div().flex().flex_col().size_full().child(match self.page {
+                                    Page::Login => {
+                                        self.render_login_page(&p, window, cx).into_any_element()
+                                    }
+                                    Page::Main => self.render_main_page(&p, cx).into_any_element(),
+                                    Page::Toolbox => {
+                                        self.render_toolbox_page(&p, cx).into_any_element()
+                                    }
+                                    Page::WebLaunch => {
+                                        self.render_web_launch_page(&p, cx).into_any_element()
+                                    }
+                                }),
+                                ("page-fade", self.page_anim_gen),
+                                180,
+                                5.0,
+                            ))
+                            .when(onboarding_active, |d| {
+                                d.child(
+                                    div()
+                                        .id("ob-page-shield")
+                                        .absolute()
+                                        .inset_0()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        }),
+                                )
+                            }),
+                    )
+                    // Non-overlapping Right Side Tour Dock (for narrow pages: Login, Classic, Compact Main)
+                    .when(ob_dock_r > 0.0, |d| {
+                        d.child(self.render_onboarding_dock_right(ob_dock_r, &p, cx))
+                    })
+                    // Non-overlapping Bottom Tour Dock (for wide pages: Full Main, Toolbox)
+                    .when(ob_dock_b > 0.0, |d| {
+                        d.child(self.render_onboarding_dock_bottom(ob_dock_b, &p, cx))
+                    }),
             )
             // Root-level floating right-click context menu (clamped to window, ZERO layout shift!)
             .when_some(self.context_menu.clone(), |d, ctx_menu| {
