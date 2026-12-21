@@ -280,6 +280,9 @@ fn apply_config_field(config: &mut AppConfig, key: &str, value: &str) -> Result<
             }
             config.accent_color = v.to_lowercase();
         }
+        "disableHardwareAcceleration" | "disable_hardware_acceleration" => {
+            config.disable_hardware_acceleration = parse_bool(value)?;
+        }
         "__reset__" => {
             *config = AppConfig::default();
         }
