@@ -1,8 +1,8 @@
 fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
-    println!("cargo:rerun-if-changed=crates/rslocalehook-hook/Cargo.toml");
-    println!("cargo:rerun-if-changed=crates/rslocalehook-hook/src/lib.rs");
-    println!("cargo:rerun-if-changed=crates/rslocalehook-hook/src/common.rs");
+    println!("cargo:rerun-if-changed=crates/maplelink-le/Cargo.toml");
+    println!("cargo:rerun-if-changed=crates/maplelink-le/src/lib.rs");
+    println!("cargo:rerun-if-changed=crates/maplelink-le/src/common.rs");
 
     compress_locales();
 
@@ -33,8 +33,8 @@ fn build_and_embed_locale_hook() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
 
-    let hook_manifest = manifest_dir.join("crates/rslocalehook-hook/Cargo.toml");
-    let hook_target_dir = out_dir.join("rslocalehook-target");
+    let hook_manifest = manifest_dir.join("crates/maplelink-le/Cargo.toml");
+    let hook_target_dir = out_dir.join("maplele-target");
 
     let status = Command::new(&cargo)
         .arg("build")
@@ -46,24 +46,24 @@ fn build_and_embed_locale_hook() {
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("RUSTFLAGS")
         .status()
-        .expect("failed to invoke cargo for crates/rslocalehook-hook");
+        .expect("failed to invoke cargo for crates/maplelink-le");
 
     assert!(
         status.success(),
-        "building crates/rslocalehook-hook failed with {status}"
+        "building crates/maplelink-le failed with {status}"
     );
 
-    let dll_path = hook_target_dir.join("release/rslocalehook_hook.dll");
+    let dll_path = hook_target_dir.join("release/maple_le.dll");
     let dll_bytes = fs::read(&dll_path)
-        .unwrap_or_else(|e| panic!("failed to read built hook DLL {}: {e}", dll_path.display()));
+        .unwrap_or_else(|e| panic!("failed to read built MapleLE DLL {}: {e}", dll_path.display()));
 
-    let gz_path = out_dir.join("rslocalehook_hook.dll.gz");
+    let gz_path = out_dir.join("maple_le.dll.gz");
     let mut encoder =
         flate2::write::GzEncoder::new(Vec::with_capacity(dll_bytes.len() / 2), flate2::Compression::best());
     encoder
         .write_all(&dll_bytes)
-        .expect("gzip compress rslocalehook_hook.dll");
-    let gz_bytes = encoder.finish().expect("finish gzip rslocalehook_hook.dll");
+        .expect("gzip compress maple_le.dll");
+    let gz_bytes = encoder.finish().expect("finish gzip maple_le.dll");
 
     // Only rewrite if changed so incremental builds stay fast.
     if fs::read(&gz_path).ok().as_deref() != Some(gz_bytes.as_slice()) {

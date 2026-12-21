@@ -60,7 +60,7 @@ The original [Beanfun launcher](https://github.com/pungin/Beanfun) served well b
 | | Multi-session | Log into multiple accounts simultaneously, cross-region |
 | | Direct launch | Start the game from login page without signing in |
 | 🎮 Launch | One-click OTP | Auto-copy or auto-paste into game window |
-| | Native locale hook | Embedded Rust `rslocalehook` DLL injection (zh-TW locale, IME support, built-in anti-cheat exclusions) |
+| | Native locale hook | Embedded **MapleLE** (`maple_le.dll`) injection (zh-TW locale, IME fixes, built-in anti-cheat exclusions) |
 | | Block auto-update | Optionally kill Patcher.exe on launch |
 | 📦 Client | Client Manager | Dedicated GPUI window for game client downloads, delta updates, resume, and SHA-256 verification |
 | 🌐 Web | Beanfun browser | On-demand Win32 WebView2 popup with address bar, history, and shortcuts — one sign-in reaches official & event pages |
@@ -93,7 +93,7 @@ First time here? Walk through the [getting-started guide](https://lshw54.github.
 | Language & Runtime | [Rust](https://www.rust-lang.org/) + [Tokio](https://tokio.rs/) |
 | Networking & Crypto | `reqwest` + `native-tls` (Schannel), Windows DPAPI, `aes-gcm`, `argon2`, `minisign-verify` |
 | Web Popups (on-demand) | Native Win32 + `webview2-com` (zero Tauri, zero startup load) |
-| Locale Emulation | Embedded Rust `rslocalehook` (`crates/rslocalehook-hook` + `retour`) |
+| Locale Emulation | **MapleLE** (`crates/maplelink-le` + `retour`, derived from [rslocalehook](https://github.com/HikariCalyx/rslocalehook)) |
 | OS Integration | `windows-sys` / `windows-core`, `tray-icon`, `rfd`, `winreg` |
 
 <details>
@@ -107,7 +107,7 @@ The entire application ships as a single native Rust executable: GPUI handles GP
 2. **Layered architecture** — `ui/` → `commands/` → `core/` → `services/` → `models/`, following Clean Architecture.
 3. **INI config round-trip guarantee** — serialize then parse back = identical values (verified by property tests).
 4. **Sessions never touch disk** — session tokens live in memory only and are cleared on exit/logout. Saved passwords are DPAPI-encrypted, readable only by the same Windows account.
-5. **Embedded locale hook & locales** — `rslocalehook_hook.dll` and locale dictionaries are gzip-compressed and embedded at compile time via `build.rs`, with no external files to download.
+5. **Embedded locale hook & locales** — **MapleLE** (`maple_le.dll`) and locale dictionaries are gzip-compressed and embedded at compile time via `build.rs`, with no external files to download.
 
 ### High-Level Architecture
 
@@ -130,7 +130,7 @@ graph TB
     subgraph External ["External & OS"]
         Beanfun[Beanfun API]
         FS[File System / DPAPI]
-        Process[OS Processes / rslocalehook]
+        Process[OS Processes / MapleLE]
         WebView[On-demand Win32 WebView2 Popups]
         Updater[GitHub Releases]
     end
@@ -176,7 +176,7 @@ sequenceDiagram
 
 ```
 Cargo.toml                     # App manifest (GPUI + Tokio + size-optimized release profile)
-build.rs                       # Builds & embeds rslocalehook_hook.dll.gz, gzips locales, embeds icon.ico
+build.rs                       # Builds & embeds MapleLE (maple_le.dll.gz), gzips locales, embeds icon.ico
 src/
 ├── main.rs                    # Entry point (Windows GUI subsystem)
 ├── lib.rs                     # Startup flow, subprocess modes, elevation, background tasks
@@ -195,12 +195,12 @@ src/
 │   └── tray.rs / win32_window.rs # System tray & Win32 borderless DWM integration
 ├── commands/                  # Command layer (auth, account, launcher, client, config, browser, passkey, update, system)
 ├── core/                      # Pure business logic (auth, config_parser, game_launcher, game_intercept, error)
-├── services/                  # Side effects (Beanfun API, DPAPI storage, rslocalehook injection, native WebView2, client downloads, updater, local proxy)
+├── services/                  # Side effects (Beanfun API, DPAPI storage, MapleLE injection, native WebView2, client downloads, updater, local proxy)
 ├── models/                    # Domain structs and state models (incl. multi-session support)
 └── utils/                     # Helpers (DPAPI, DES, clipboard, ASCII short paths)
 
 crates/
-└── rslocalehook-hook/         # Standalone cdylib: injected locale / timezone / IME emulation DLL
+└── maplelink-le/              # MapleLE standalone cdylib: injected locale / timezone / IME emulation DLL (LGPL-3.0)
 
 locales/                       # en-US / zh-TW / zh-CN translations
 icons/                         # App & game icon assets
@@ -251,8 +251,9 @@ Fork → branch → test → PR.
 
 ## Credits
 
-Inspired by [pungin/Beanfun](https://github.com/pungin/Beanfun).
+- Inspired by [pungin/Beanfun](https://github.com/pungin/Beanfun).
+- **MapleLE** (`crates/maplelink-le`) is derived from [HikariCalyx/rslocalehook](https://github.com/HikariCalyx/rslocalehook) (LGPL-3.0) with MapleLink's Big5 and IME fixes.
 
 ## License
 
-MIT
+MapleLink is licensed under MIT; the embedded `crates/maplelink-le` locale hook DLL is licensed under LGPL-3.0-only.

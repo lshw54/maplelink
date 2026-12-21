@@ -1,16 +1,16 @@
 [package]
-name = "rslocalehook-hook"
+name = "maplelink-le"
 version = "0.1.0"
 edition = "2024"
 license = "LGPL-3.0-only"
-description = "Injected DLL that emulates an ANSI code page, locale, time zone, and IME"
+description = "MapleLE — Injected DLL that emulates an ANSI code page, locale, time zone, and IME"
 
 # Standalone package so MapleLink's root Cargo build can compile this cdylib
 # cleanly from build.rs into an isolated target-dir without workspace lock conflicts.
 [workspace]
 
 [lib]
-name = "rslocalehook_hook"
+name = "maple_le"
 crate-type = ["cdylib"]
 
 [dependencies]

@@ -60,7 +60,7 @@
 | | 多 Session 登入 | 同一視窗內同時登入多個帳號，支援跨地區 |
 | | 免登入啟動 | 登入頁面直接啟動遊戲，無需先登入帳號 |
 | 🎮 啟動 | OTP 一鍵取得 | 取得後自動複製或貼入遊戲視窗 |
-| | 原生區域模擬 | 內嵌自研 Rust `rslocalehook` DLL 自動注入（支援繁中語系、IME 與反外掛排除） |
+| | 原生區域模擬 | 內嵌 **MapleLE**（`maple_le.dll`）自動注入，支援繁中語系、IME 輸入法修正與反外掛排除 |
 | | 阻止自動更新 | 可選擇自動關閉 Patcher.exe |
 | 📦 客戶端 | 遊戲客戶端管理 | 獨立 GPUI 視窗，支援官方客戶端下載、差異更新、斷點續傳與 SHA-256 校驗 |
 | 🌐 網頁 | Beanfun 瀏覽器 | 原生 Win32 WebView2 彈窗，內建網址列、前進後退與常用連結，登入一次直達官網與活動頁 |
@@ -93,7 +93,7 @@
 | 語言與執行環境 | [Rust](https://www.rust-lang.org/) + [Tokio](https://tokio.rs/) |
 | 網路與安全 | `reqwest` + `native-tls`（Schannel）、Windows DPAPI、`aes-gcm`、`argon2`、`minisign-verify` |
 | 網頁彈窗（按需） | 原生 Win32 + `webview2-com`（零 Tauri / 零啟動載入） |
-| 區域模擬 | 內嵌 Rust `rslocalehook`（`crates/rslocalehook-hook` + `retour`） |
+| 區域模擬 | **MapleLE**（`crates/maplelink-le` + `retour`，基於 [rslocalehook](https://github.com/HikariCalyx/rslocalehook) 改進） |
 | 系統整合 | `windows-sys` / `windows-core`、`tray-icon`、`rfd`、`winreg` |
 
 <details>
@@ -107,7 +107,7 @@
 2. **分層架構** — `ui/` → `commands/` → `core/` → `services/` → `models/`，依照 Clean Architecture 劃分職責
 3. **設定檔讀寫一致** — INI 設定檔序列化後再解析保證完全等價（附 property tests 驗證）
 4. **Session 不落地** — Session token 只存在記憶體中，登出或關閉程式立即清除；已儲存密碼經 DPAPI 加密，僅同一 Windows 帳戶可解開
-5. **區域模擬與語系隨程式內嵌** — `rslocalehook_hook.dll` 與多語言字典皆於 `build.rs` 編譯期 gzip 壓縮內嵌，不依賴外部檔案
+5. **區域模擬與語系隨程式內嵌** — **MapleLE**（`maple_le.dll`）與多語言字典皆於 `build.rs` 編譯期 gzip 壓縮內嵌，不依賴外部檔案
 
 ### 整體架構圖
 
@@ -130,7 +130,7 @@ graph TB
     subgraph External ["外部與系統介面"]
         Beanfun[Beanfun API]
         FS[檔案系統 / DPAPI]
-        Process[OS 程序 / rslocalehook]
+        Process[OS 程序 / MapleLE]
         WebView[按需 Win32 WebView2 彈窗]
         Updater[GitHub Releases]
     end
@@ -176,7 +176,7 @@ sequenceDiagram
 
 ```
 Cargo.toml                     # 主程式設定（GPUI + Tokio + release 體積優化）
-build.rs                       # 編譯內嵌 rslocalehook_hook.dll.gz、壓縮 locales、嵌入 icon.ico
+build.rs                       # 編譯內嵌 MapleLE (maple_le.dll.gz)、壓縮 locales、嵌入 icon.ico
 src/
 ├── main.rs                    # 進入點（Windows GUI subsystem）
 ├── lib.rs                     # 啟動流程、子程序模式、自動提權與背景工作
@@ -195,12 +195,12 @@ src/
 │   └── tray.rs / win32_window.rs # 系統匣與 Win32 無邊框 DWM 整合
 ├── commands/                  # 指令層（auth、account、launcher、client、config、browser、passkey、update、system）
 ├── core/                      # 純業務邏輯（auth、config_parser、game_launcher、game_intercept、error）
-├── services/                  # 副作用封裝（Beanfun API、DPAPI 儲存、rslocalehook 注入、native WebView2、客戶端下載、自動更新、本機代理）
+├── services/                  # 副作用封裝（Beanfun API、DPAPI 儲存、MapleLE 注入、native WebView2、客戶端下載、自動更新、本機代理）
 ├── models/                    # 領域結構與狀態模型（含多 session 支援）
 └── utils/                     # 工具函式（DPAPI、DES、剪貼簿、ASCII 短路徑等）
 
 crates/
-└── rslocalehook-hook/         # 獨立 cdylib：注入遊戲程序的語系／時區／IME 模擬 DLL
+└── maplelink-le/              # MapleLE 獨立 cdylib：注入遊戲程序的語系／時區／IME 模擬 DLL（LGPL-3.0）
 
 locales/                       # en-US / zh-TW / zh-CN 翻譯字典
 icons/                         # 應用程式與遊戲圖示資產
@@ -251,8 +251,9 @@ Fork → 建立分支 → 測試 → 發送 PR。
 
 ## 致謝
 
-靈感來自 [pungin/Beanfun](https://github.com/pungin/Beanfun)。
+- 靈感來自 [pungin/Beanfun](https://github.com/pungin/Beanfun)。
+- **MapleLE**（`crates/maplelink-le`）基於 [HikariCalyx/rslocalehook](https://github.com/HikariCalyx/rslocalehook)（LGPL-3.0）改進並加入 Big5 / IME 修正。
 
 ## 授權條款
 
-MIT
+MapleLink 主程式採用 MIT 授權；內嵌的 `crates/maplelink-le` 區域模擬 DLL 遵循 LGPL-3.0-only 授權。

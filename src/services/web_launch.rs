@@ -501,7 +501,7 @@ async fn test_launch_gamania() -> &'static str {
     "ok"
 }
 
-/// Spawn the game through `rslocalehook_hook.dll` (non-zh-TW) or directly, capturing the child PID.
+/// Spawn the game through MapleLE (`maple_le.dll`, non-zh-TW) or directly, capturing the child PID.
 #[cfg(target_os = "windows")]
 fn spawn_game_capture(game_path: &str, raw_args: &[String]) -> Option<u32> {
     let cwd = std::path::Path::new(game_path).parent();
@@ -518,7 +518,7 @@ fn spawn_game_capture(game_path: &str, raw_args: &[String]) -> Option<u32> {
         ) {
             Ok(pid) => Some(pid),
             Err(e) => {
-                tracing::warn!("web-launch self-test: rslocalehook spawn failed: {e}");
+                tracing::warn!("web-launch self-test: MapleLE spawn failed: {e}");
                 None
             }
         };
@@ -819,11 +819,11 @@ fn launch_game(game_path: &str, raw_args: &[String]) -> bool {
             true,
         ) {
             Ok(pid) => {
-                tracing::info!("web-launch: launched game (rslocalehook) pid={pid}");
+                tracing::info!("web-launch: launched game (MapleLE) pid={pid}");
                 true
             }
             Err(e) => {
-                tracing::error!("web-launch: rslocalehook launch failed: {e}");
+                tracing::error!("web-launch: MapleLE launch failed: {e}");
                 false
             }
         };

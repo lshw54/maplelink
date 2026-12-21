@@ -1,7 +1,7 @@
-//! Rust Locale Hook (`rslocalehook`) file management & in-process DLL injection.
+//! MapleLE (`maple_le.dll`) file management & in-process DLL injection.
 //!
 //! Replaces legacy Locale Remulator (`LRProc.exe` + 4 files) with a single
-//! gzip-compressed x64 `rslocalehook_hook.dll` (~132 KB) extracted at runtime
+//! gzip-compressed x64 `maple_le.dll` (~134 KB) extracted at runtime
 //! and injected directly by MapleLink via `CreateProcessW(CREATE_SUSPENDED)` +
 //! `CreateRemoteThread(LoadLibraryW)`.
 //!
@@ -18,15 +18,18 @@ use std::sync::OnceLock;
 use crate::core::error::ProcessError;
 use crate::utils::ascii_path;
 
-/// Extracted hook DLL filename (64-bit `rslocalehook_hook.dll`).
-pub const HOOK_DLL_NAME: &str = "rslocalehook_hook.dll";
+/// Extracted MapleLE hook DLL filename (64-bit `maple_le.dll`).
+pub const HOOK_DLL_NAME: &str = "maple_le.dll";
 
-/// Traditional Chinese (Taiwan) locale parameters passed to `rslocalehook_hook.dll`.
+/// Legacy DLL filename from pre-rename builds, cleaned up best-effort on extraction.
+const LEGACY_HOOK_DLL_NAME: &str = "rslocalehook_hook.dll";
+
+/// Traditional Chinese (Taiwan) locale parameters passed to MapleLE (`maple_le.dll`).
 pub const TW_CODEPAGE: u32 = 950;
 pub const TW_LCID: u32 = 0x0404; // 1028
 pub const TW_BIAS_MINUTES: i32 = 480; // UTC+8 (Taipei), east-positive
 
-/// Built-in anti-cheat / DRM / packer exclusions (from `rslocalehook-common`).
+/// Built-in anti-cheat / DRM / packer exclusions (originally from `rslocalehook-common`).
 pub const DEFAULT_ANTICHEAT: &[&str] = &[
     // INCA nProtect GameGuard
     "gameguard",
@@ -90,20 +93,20 @@ const ASCII_ROOTS: [&str; 3] = ["ProgramData", "ALLUSERSPROFILE", "SystemDrive"]
 /// uninstaller (`installer/hooks.nsh`), which deletes it.
 const ASCII_FALLBACK_DIR: &str = "MapleLink";
 
-/// The bundled x64 `rslocalehook_hook.dll` imports the MSVC runtime.
+/// The bundled x64 `maple_le.dll` imports the MSVC runtime.
 #[cfg(any(target_os = "windows", test))]
 const VC_RUNTIME_DLL: &str = "VCRUNTIME140.dll";
 
-/// Gzip-compressed x64 `rslocalehook_hook.dll` compiled from in-tree source
-/// (`crates/rslocalehook-hook`) by `build.rs` and embedded into `maplelink.exe`.
+/// Gzip-compressed x64 `maple_le.dll` compiled from in-tree source
+/// (`crates/maplelink-le`) by `build.rs` and embedded into `maplelink.exe`.
 #[cfg(target_os = "windows")]
 const EMBEDDED_HOOK_DLL_GZ: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/rslocalehook_hook.dll.gz"));
+    include_bytes!(concat!(env!("OUT_DIR"), "/maple_le.dll.gz"));
 
 #[cfg(not(target_os = "windows"))]
 const EMBEDDED_HOOK_DLL_GZ: &[u8] = &[];
 
-/// Decompress and cache the embedded hook DLL bytes once per process.
+/// Decompress and cache the embedded MapleLE DLL bytes once per process.
 pub fn hook_dll_bytes() -> &'static [u8] {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
     BYTES.get_or_init(|| {
@@ -111,7 +114,7 @@ pub fn hook_dll_bytes() -> &'static [u8] {
         let mut out = Vec::with_capacity(300 * 1024);
         decoder
             .read_to_end(&mut out)
-            .expect("embedded rslocalehook_hook.dll.gz must be valid gzip");
+            .expect("embedded maple_le.dll.gz must be valid gzip");
         out
     })
 }
@@ -205,10 +208,11 @@ fn prepare_lr_dir(dir: &Path) -> io::Result<()> {
     let dll = hook_dll_bytes();
     sync_lr_file(dir, HOOK_DLL_NAME, dll)
         .map_err(|error| io::Error::new(error.kind(), format!("{HOOK_DLL_NAME}: {error}")))?;
+    let _ = fs::remove_file(dir.join(LEGACY_HOOK_DLL_NAME));
     Ok(())
 }
 
-/// Extract `rslocalehook_hook.dll` into the best available directory and return
+/// Extract MapleLE (`maple_le.dll`) into the best available directory and return
 /// its full path.
 pub fn ensure_lr_files_in(
     app_data_dir: &Path,
@@ -228,11 +232,11 @@ fn prepare_lr_from_candidates(
     for dir in candidates {
         match prepare_lr_dir(dir) {
             Ok(()) => {
-                tracing::debug!(dir = %dir.display(), "rslocalehook DLL ready");
+                tracing::debug!(dir = %dir.display(), "MapleLE DLL ready");
                 return Ok(dir.join(HOOK_DLL_NAME));
             }
             Err(error) => {
-                tracing::warn!(dir = %dir.display(), "could not prepare rslocalehook DLL: {error}");
+                tracing::warn!(dir = %dir.display(), "could not prepare MapleLE DLL: {error}");
                 failures.push(format!("{}: {error}", dir.display()));
             }
         }
@@ -240,10 +244,10 @@ fn prepare_lr_from_candidates(
 
     let primary = app_data_dir.join("lr");
     let reason = if failures.is_empty() {
-        "No absolute ASCII directory is available for rslocalehook".to_owned()
+        "No absolute ASCII directory is available for MapleLE".to_owned()
     } else {
         format!(
-            "Failed to prepare rslocalehook: {}",
+            "Failed to prepare MapleLE: {}",
             failures.join("; ")
         )
     };
@@ -253,7 +257,7 @@ fn prepare_lr_from_candidates(
     })
 }
 
-/// Prepare `rslocalehook_hook.dll` for the in-app launcher without blocking the
+/// Prepare MapleLE (`maple_le.dll`) for the in-app launcher without blocking the
 /// async runtime.
 pub async fn ensure_lr_files(
     app_data_dir: PathBuf,
@@ -263,11 +267,11 @@ pub async fn ensure_lr_files(
         .await
         .map_err(|error| ProcessError::SpawnFailed {
             path: HOOK_DLL_NAME.to_owned(),
-            reason: format!("rslocalehook extraction task failed: {error}"),
+            reason: format!("MapleLE extraction task failed: {error}"),
         })?
 }
 
-/// Report readiness only when a current `rslocalehook_hook.dll` exists.
+/// Report readiness only when a current `maple_le.dll` exists.
 #[cfg(target_os = "windows")]
 pub fn find_lr_proc(app_data_dir: &Path, fallback_root: &str) -> Option<PathBuf> {
     lr_proc_in(&lr_dir_candidates(app_data_dir, fallback_root))
@@ -312,7 +316,7 @@ fn ascii_temp_dir_for_hook(current: &str, hook_dll: &Path) -> Option<String> {
 }
 
 /// Build the UTF-16 double-NUL-terminated environment block passed to
-/// `CreateProcessW(..., CREATE_UNICODE_ENVIRONMENT, ...)` for `rslocalehook`.
+/// `CreateProcessW(..., CREATE_UNICODE_ENVIRONMENT, ...)` for MapleLE.
 ///
 /// Using an explicit child environment block avoids mutating MapleLink's own
 /// process environment (thread-safe across concurrent tasks).
@@ -328,7 +332,7 @@ pub(crate) fn build_hook_env_block(hook_dll: &Path) -> Vec<u16> {
                     var = %orig_k,
                     from = %orig_v,
                     to = %safe,
-                    "redirected non-ASCII temp directory to ASCII path for rslocalehook"
+                    "redirected non-ASCII temp directory to ASCII path for MapleLE"
                 );
                 vars.insert(key.to_string(), (orig_k, safe));
             }
@@ -336,13 +340,13 @@ pub(crate) fn build_hook_env_block(hook_dll: &Path) -> Vec<u16> {
     }
     let no_hook = DEFAULT_ANTICHEAT.join("\n");
     let overrides = [
-        ("RSLOCALEHOOK_CODEPAGE", TW_CODEPAGE.to_string()),
-        ("RSLOCALEHOOK_LCID", TW_LCID.to_string()),
-        ("RSLOCALEHOOK_BIAS", TW_BIAS_MINUTES.to_string()),
-        ("RSLOCALEHOOK_HOOKIME", "1".to_string()),
-        ("RSLOCALEHOOK_HOOKLCID", "0".to_string()),
-        ("RSLOCALEHOOK_DLL", hook_dll.to_string_lossy().into_owned()),
-        ("RSLOCALEHOOK_NOHOOK", no_hook),
+        ("MAPLELE_CODEPAGE", TW_CODEPAGE.to_string()),
+        ("MAPLELE_LCID", TW_LCID.to_string()),
+        ("MAPLELE_BIAS", TW_BIAS_MINUTES.to_string()),
+        ("MAPLELE_HOOKIME", "1".to_string()),
+        ("MAPLELE_HOOKLCID", "0".to_string()),
+        ("MAPLELE_DLL", hook_dll.to_string_lossy().into_owned()),
+        ("MAPLELE_NOHOOK", no_hook),
     ];
     for (k, v) in overrides {
         vars.insert(k.to_ascii_uppercase(), (k.to_string(), v));
@@ -359,7 +363,7 @@ pub(crate) fn build_hook_env_block(hook_dll: &Path) -> Vec<u16> {
     block
 }
 
-/// Spawn `executable` suspended, inject `rslocalehook_hook.dll` via
+/// Spawn `executable` suspended, inject MapleLE (`maple_le.dll`) via
 /// `LoadLibraryW`, resume its main thread, and return the real game PID.
 #[cfg(target_os = "windows")]
 pub fn spawn_with_locale_hook(
@@ -534,7 +538,7 @@ pub fn spawn_with_locale_hook(
         }
         return Err(ProcessError::SpawnFailed {
             path: hook_dll.display().to_string(),
-            reason: format!("rslocalehook injection failed: {reason}"),
+            reason: format!("MapleLE injection failed: {reason}"),
         });
     }
 
@@ -549,7 +553,7 @@ pub fn spawn_with_locale_hook(
         pid,
         dll = %hook_dll.display(),
         game = executable,
-        "launched game with rslocalehook_hook.dll (CP950 / zh-TW / IME)"
+        "launched game with MapleLE (maple_le.dll: CP950 / zh-TW / IME)"
     );
     Ok(pid)
 }
@@ -564,11 +568,11 @@ pub fn spawn_with_locale_hook(
 ) -> Result<u32, ProcessError> {
     Err(ProcessError::SpawnFailed {
         path: executable.to_string(),
-        reason: "rslocalehook launch is only supported on Windows".to_string(),
+        reason: "MapleLE launch is only supported on Windows".to_string(),
     })
 }
 
-/// Catch a missing runtime before Windows loads `rslocalehook_hook.dll`.
+/// Catch a missing runtime before Windows loads `maple_le.dll`.
 /// The game directory and inherited PATH also support app-local runtimes.
 #[cfg(target_os = "windows")]
 pub fn check_launch_runtime(game_path: &Path) -> Result<(), ProcessError> {
@@ -674,13 +678,13 @@ mod tests {
 
     #[test]
     fn env_block_sets_tw_cp950_and_ngs_exclusions() {
-        let block = build_hook_env_block(Path::new(r"C:\ProgramData\MapleLink\lr\rslocalehook_hook.dll"));
+        let block = build_hook_env_block(Path::new(r"C:\ProgramData\MapleLink\lr\maple_le.dll"));
         assert!(block.ends_with(&[0, 0]));
         let decoded = String::from_utf16_lossy(&block);
-        assert!(decoded.contains("RSLOCALEHOOK_CODEPAGE=950\0"));
-        assert!(decoded.contains("RSLOCALEHOOK_LCID=1028\0"));
-        assert!(decoded.contains("RSLOCALEHOOK_BIAS=480\0"));
-        assert!(decoded.contains("RSLOCALEHOOK_HOOKIME=1\0"));
+        assert!(decoded.contains("MAPLELE_CODEPAGE=950\0"));
+        assert!(decoded.contains("MAPLELE_LCID=1028\0"));
+        assert!(decoded.contains("MAPLELE_BIAS=480\0"));
+        assert!(decoded.contains("MAPLELE_HOOKIME=1\0"));
         assert!(decoded.contains("blackcipher"));
         assert!(decoded.contains("blackxchg"));
     }

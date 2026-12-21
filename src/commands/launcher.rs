@@ -330,7 +330,7 @@ pub async fn launch_game_direct(
     }
 
     // Background monitor: track the real MapleStory.exe PID immediately
-    // (rslocalehook injects directly into MapleStory.exe without LRProc.exe).
+    // (MapleLE injects directly into MapleStory.exe without LRProc.exe).
     {
         let ss_clone = ss.clone();
         let initial_pid = (pid > 0).then_some(pid);

@@ -329,7 +329,7 @@ pub async fn skip_play_window_loop() {
     }
 }
 
-/// Launch the game directly with `rslocalehook_hook.dll` injected into the
+/// Launch the game directly with MapleLE (`maple_le.dll`) injected into the
 /// suspended game process (zero intermediate `LRProc.exe` process).
 ///
 /// TW non-traditional mode passes server/port/account/otp args.
@@ -365,7 +365,7 @@ pub async fn launch_with_lr(
         hook_dll = %hook_dll.display(),
         game = %launch_cmd.executable,
         traditional_login,
-        "launching game via rslocalehook direct DLL injection"
+        "launching game via MapleLE direct DLL injection"
     );
 
     let exe = launch_cmd.executable.clone();
@@ -376,6 +376,6 @@ pub async fn launch_with_lr(
     .await
     .map_err(|e| ProcessError::SpawnFailed {
         path: launch_cmd.executable.clone(),
-        reason: format!("rslocalehook launch task failed: {e}"),
+        reason: format!("MapleLE launch task failed: {e}"),
     })?
 }

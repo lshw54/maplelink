@@ -1,5 +1,6 @@
-//! Shared config and child-process DLL injection helpers derived from
-//! `rslocalehook-common` (https://github.com/HikariCalyx/rslocalehook).
+//! MapleLE (`maple_le.dll`) shared config and child-process DLL injection
+//! helpers, derived from `rslocalehook-common`
+//! (https://github.com/HikariCalyx/rslocalehook, LGPL-3.0-only).
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -16,18 +17,18 @@ use windows_sys::Win32::System::Threading::{
     LPTHREAD_START_ROUTINE,
 };
 
-/// Environment variable names used to hand the configuration to the hook DLL.
+/// Environment variable names used to hand the configuration to MapleLE.
 pub mod env {
-    pub const CODEPAGE: &str = "RSLOCALEHOOK_CODEPAGE";
-    pub const LCID: &str = "RSLOCALEHOOK_LCID";
-    pub const BIAS: &str = "RSLOCALEHOOK_BIAS";
-    pub const HOOK_IME: &str = "RSLOCALEHOOK_HOOKIME";
-    pub const HOOK_LCID: &str = "RSLOCALEHOOK_HOOKLCID";
+    pub const CODEPAGE: &str = "MAPLELE_CODEPAGE";
+    pub const LCID: &str = "MAPLELE_LCID";
+    pub const BIAS: &str = "MAPLELE_BIAS";
+    pub const HOOK_IME: &str = "MAPLELE_HOOKIME";
+    pub const HOOK_LCID: &str = "MAPLELE_HOOKLCID";
     /// Full path to the hook DLL, so a hooked child process can re-inject it.
-    pub const DLL: &str = "RSLOCALEHOOK_DLL";
+    pub const DLL: &str = "MAPLELE_DLL";
     /// Newline-separated substrings; child processes whose command line matches
     /// one are launched without injecting the hook DLL.
-    pub const NO_HOOK: &str = "RSLOCALEHOOK_NOHOOK";
+    pub const NO_HOOK: &str = "MAPLELE_NOHOOK";
 }
 
 const NO_HOOK_SEPARATOR: char = '\n';

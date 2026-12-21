@@ -618,7 +618,7 @@ impl DebugConsoleView {
                     timestamp: "2026-12-18T02:41:08.693+08:00".into(),
                     level: "INFO".into(),
                     target: "maplelink_lib::services::lr_service".into(),
-                    message: "LR hook ready at C:\\Users\\william\\AppData\\Roaming\\com.maplelink.app\\lr\\rslocalehook_hook.dll".into(),
+                    message: "MapleLE hook ready at C:\\Users\\william\\AppData\\Roaming\\com.maplelink.app\\lr\\maple_le.dll".into(),
                 },
                 LogEntry {
                     timestamp: "2026-12-18T02:41:08.712+08:00".into(),

@@ -1,12 +1,13 @@
-//! `rslocalehook` hook DLL (in-tree Rust source for MapleLink testing & upstream PR).
+//! MapleLE (`maple_le.dll`) — MapleLink's in-tree locale & IME emulation hook DLL.
 //!
-//! Based on https://github.com/HikariCalyx/rslocalehook (`crates/hook/src/lib.rs`).
+//! Derived from https://github.com/HikariCalyx/rslocalehook (`crates/hook/src/lib.rs`,
+//! licensed under LGPL-3.0-only).
 //! When injected into a target process this DLL installs inline detours (via the
 //! `retour` crate) over the ANSI/Unicode Win32 APIs so that the process behaves
 //! as if it were running under a different system locale, ANSI code page, time
 //! zone, and IME environment.
 //!
-//! ## IME & Typing Fixes (candidate PR for `HikariCalyx/rslocalehook`)
+//! ## MapleLE IME & Typing Fixes (also upstreamable to `HikariCalyx/rslocalehook`)
 //! 1. Proper `GCS_*` dispatch in `ImmGetCompositionStringA`:
 //!    - String indices (`GCS_COMPSTR`, `GCS_RESULTSTR`, `GCS_COMPREADSTR`,
 //!      `GCS_RESULTREADSTR`) are converted from UTF-16 via `ImmGetCompositionStringW`
