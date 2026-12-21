@@ -31,6 +31,7 @@ pub mod passkey_manager;
 pub mod prefs;
 pub mod process_service;
 pub mod recaptcha_window;
+pub mod software_render;
 pub mod system_proxy;
 pub mod tls_info;
 pub mod update_service;
