@@ -3,7 +3,7 @@
 //! Delegates all parsing/serialization to [`crate::core::config_parser`] and
 //! handles only the async file system operations via [`tokio::fs`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::core::config_parser::{parse_ini, serialize_ini};
 use crate::core::error::ConfigError;
@@ -76,6 +76,103 @@ pub async fn run_startup_migrations(config_dir: &Path, config_path: &Path, confi
             crate::services::prefs::set(config_dir, MIGRATION_DISABLE_GAMEPASS_INCOGNITO, "1")
         {
             tracing::warn!("failed to record gamepass_incognito migration pref: {e}");
+        }
+    }
+}
+
+/// Pref key recording that the one-time cleanup of legacy Tauri WebView2 caches
+/// and legacy Locale Remulator files has already run for this profile.
+pub const MIGRATION_CLEANUP_LEGACY_LR_WEBVIEW: &str = "migration.cleanup_legacy_lr_webview_v1";
+
+const LEGACY_WEBVIEW_STAGING: &str = "EBWebView.legacy-cleanup";
+
+/// Fast synchronous phase of the one-time legacy LR + Tauri WebView2 cleanup.
+///
+/// - Removes legacy Locale Remulator files (`LRProc.exe`, `LRHookx32/64.dll`,
+///   `LRConfig.xml`, `LRSubMenus.dll`, `rslocalehook_hook.dll`) immediately.
+/// - Atomically renames `%APPDATA%\com.maplelink.app\EBWebView` to a staging
+///   folder so any native WebView2 popup opened right after launch gets a clean
+///   profile with zero lock contention.
+/// - Returns the list of heavy directories/files to delete asynchronously on a
+///   background thread via [`finish_legacy_cleanup_targets`].
+///
+/// Never touches `config.ini`, `accounts.json`, `display_overrides.json`,
+/// `announcement.json`, `prefs.json`, `passkey-profile`, `logs`, or `maple_le.dll`.
+pub fn prepare_legacy_cleanup(
+    roaming_app_dir: &Path,
+    local_app_dir: Option<&Path>,
+    temp_root: &Path,
+    lr_fallback_dir: &str,
+) -> Option<Vec<PathBuf>> {
+    let already_done =
+        crate::services::prefs::get(roaming_app_dir, MIGRATION_CLEANUP_LEGACY_LR_WEBVIEW).is_some();
+    let staged_roaming = roaming_app_dir.join(LEGACY_WEBVIEW_STAGING);
+
+    if already_done {
+        // Finish deleting a leftover staged folder if a previous run exited mid-cleanup.
+        return staged_roaming.exists().then(|| vec![staged_roaming]);
+    }
+
+    // 1. Clean legacy LR files across all known candidate directories (<1ms).
+    let _ = crate::services::lr_service::cleanup_legacy_lr_files(roaming_app_dir, lr_fallback_dir);
+
+    // 2. Collect legacy WebView2 cache paths for background deletion.
+    let mut targets: Vec<PathBuf> = Vec::new();
+
+    let roaming_eb = roaming_app_dir.join("EBWebView");
+    if roaming_eb.exists() {
+        if !staged_roaming.exists() && std::fs::rename(&roaming_eb, &staged_roaming).is_ok() {
+            targets.push(staged_roaming.clone());
+        } else {
+            targets.push(roaming_eb);
+        }
+    }
+    if staged_roaming.exists() && !targets.contains(&staged_roaming) {
+        targets.push(staged_roaming);
+    }
+
+    if let Some(local) = local_app_dir {
+        let local_eb = local.join("EBWebView");
+        if local_eb.exists() {
+            targets.push(local_eb);
+        }
+        let marker = local.join(".webview_build");
+        if marker.exists() {
+            targets.push(marker);
+        }
+    }
+
+    let temp_app = temp_root.join("MapleLink");
+    for sub in ["gamepass-incognito", "recaptcha-incognito"] {
+        let p = temp_app.join(sub);
+        if p.exists() {
+            targets.push(p);
+        }
+    }
+
+    if let Err(e) =
+        crate::services::prefs::set(roaming_app_dir, MIGRATION_CLEANUP_LEGACY_LR_WEBVIEW, "1")
+    {
+        tracing::warn!("failed to record legacy LR/WebView2 cleanup pref: {e}");
+    }
+
+    (!targets.is_empty()).then_some(targets)
+}
+
+/// Delete the heavy legacy WebView2 directories/files collected by
+/// [`prepare_legacy_cleanup`] on a background blocking thread.
+pub fn finish_legacy_cleanup_targets(targets: Vec<PathBuf>) {
+    for path in targets {
+        let res = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else if path.exists() {
+            std::fs::remove_file(&path)
+        } else {
+            Ok(())
+        };
+        match res {
+            Ok(()) => tracing::info!("cleaned legacy artifact: {}", path.display()),
+            Err(e) => tracing::warn!("could not clean legacy artifact {}: {e}", path.display()),
         }
     }
 }
@@ -223,5 +320,114 @@ mod tests {
         assert!(next_boot.gamepass_incognito);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_lr_and_webview_cleanup_removes_stale_files_once_and_preserves_active_data() {
+        let root = std::env::temp_dir().join(format!(
+            "maplelink_mig_legacy_cleanup_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let roaming = root.join("roaming").join("com.maplelink.app");
+        let local = root.join("local").join("com.maplelink.app");
+        let temp = root.join("temp");
+        let fallback = root.join("fallback");
+        std::fs::create_dir_all(roaming.join("lr")).unwrap();
+        std::fs::create_dir_all(roaming.join("EBWebView").join("Default")).unwrap();
+        std::fs::create_dir_all(roaming.join("passkey-profile")).unwrap();
+        std::fs::create_dir_all(local.join("EBWebView").join("Cache")).unwrap();
+        std::fs::create_dir_all(
+            temp.join("MapleLink")
+                .join("gamepass-incognito")
+                .join("123"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(
+            temp.join("MapleLink")
+                .join("recaptcha-incognito")
+                .join("abc"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(fallback.join("MapleLink").join("lr")).unwrap();
+
+        // Populate legacy LR files + active maple_le.dll + active user data.
+        for f in [
+            "LRProc.exe",
+            "LRHookx32.dll",
+            "LRHookx64.dll",
+            "LRConfig.xml",
+            "LRSubMenus.dll",
+            "rslocalehook_hook.dll",
+        ] {
+            std::fs::write(roaming.join("lr").join(f), b"legacy").unwrap();
+            std::fs::write(fallback.join("MapleLink").join("lr").join(f), b"legacy").unwrap();
+        }
+        std::fs::write(roaming.join("lr").join("maple_le.dll"), b"active-dll").unwrap();
+        std::fs::write(roaming.join("config.ini"), b"[general]\n").unwrap();
+        std::fs::write(roaming.join("accounts.json"), b"[]").unwrap();
+        std::fs::write(roaming.join("passkey-profile").join("ext.bin"), b"keep").unwrap();
+        std::fs::write(
+            roaming.join("EBWebView").join("Default").join("Cookies"),
+            b"old",
+        )
+        .unwrap();
+        std::fs::write(local.join("EBWebView").join("Cache").join("f_001"), b"old").unwrap();
+        std::fs::write(local.join(".webview_build"), b"12345").unwrap();
+        std::fs::write(
+            temp.join("MapleLink")
+                .join("gamepass-incognito")
+                .join("123")
+                .join("data"),
+            b"old",
+        )
+        .unwrap();
+
+        // First startup: synchronous prep + background delete.
+        let targets =
+            prepare_legacy_cleanup(&roaming, Some(&local), &temp, fallback.to_str().unwrap())
+                .expect("should return legacy webview targets");
+        // Roaming EBWebView was immediately moved aside so new popups start clean.
+        assert!(!roaming.join("EBWebView").exists());
+        finish_legacy_cleanup_targets(targets);
+
+        // Legacy LR files gone; active maple_le.dll preserved; empty fallback MapleLink/lr removed.
+        for f in [
+            "LRProc.exe",
+            "LRHookx32.dll",
+            "LRHookx64.dll",
+            "LRConfig.xml",
+            "LRSubMenus.dll",
+            "rslocalehook_hook.dll",
+        ] {
+            assert!(
+                !roaming.join("lr").join(f).exists(),
+                "{f} should be deleted"
+            );
+        }
+        assert!(roaming.join("lr").join("maple_le.dll").exists());
+        assert!(!fallback.join("MapleLink").join("lr").exists());
+
+        // Legacy WebView2 caches & temp dirs gone; user data preserved.
+        assert!(!roaming.join("EBWebView.legacy-cleanup").exists());
+        assert!(!local.join("EBWebView").exists());
+        assert!(!local.join(".webview_build").exists());
+        assert!(!temp.join("MapleLink").join("gamepass-incognito").exists());
+        assert!(!temp.join("MapleLink").join("recaptcha-incognito").exists());
+        assert!(roaming.join("config.ini").exists());
+        assert!(roaming.join("accounts.json").exists());
+        assert!(roaming.join("passkey-profile").join("ext.bin").exists());
+
+        // Second startup: user has a fresh EBWebView login session — must NOT be wiped!
+        std::fs::create_dir_all(roaming.join("EBWebView")).unwrap();
+        std::fs::write(roaming.join("EBWebView").join("session"), b"new").unwrap();
+        assert!(
+            prepare_legacy_cleanup(&roaming, Some(&local), &temp, fallback.to_str().unwrap(),)
+                .is_none()
+        );
+        assert!(roaming.join("EBWebView").join("session").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

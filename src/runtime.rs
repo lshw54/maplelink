@@ -174,6 +174,19 @@ impl AppRuntime {
             display_overrides.names.len()
         );
 
+        // One-time upgrade cleanup: remove legacy Locale Remulator files and old Tauri
+        // WebView2 caches (heavy recursive deletion runs off the startup critical path).
+        if let Some(cleanup_targets) = config_service::prepare_legacy_cleanup(
+            &dirs.config_dir,
+            dirs.log_dir.parent(),
+            &std::env::temp_dir(),
+            &config.lr_fallback_dir,
+        ) {
+            tokio.spawn_blocking(move || {
+                config_service::finish_legacy_cleanup_targets(cleanup_targets);
+            });
+        }
+
         if !config.web_launch_keep_on {
             crate::services::web_launch::reset_on_startup();
         }

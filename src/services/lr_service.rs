@@ -21,8 +21,15 @@ use crate::utils::ascii_path;
 /// Extracted MapleLE hook DLL filename (64-bit `maple_le.dll`).
 pub const HOOK_DLL_NAME: &str = "maple_le.dll";
 
-/// Legacy DLL filename from pre-rename builds, cleaned up best-effort on extraction.
-const LEGACY_HOOK_DLL_NAME: &str = "rslocalehook_hook.dll";
+/// Legacy Locale Remulator (5 files) & pre-rename hook DLL removed on upgrade/extraction.
+const LEGACY_LR_FILES: &[&str] = &[
+    "LRProc.exe",
+    "LRHookx32.dll",
+    "LRHookx64.dll",
+    "LRConfig.xml",
+    "LRSubMenus.dll",
+    "rslocalehook_hook.dll",
+];
 
 /// Traditional Chinese (Taiwan) locale parameters passed to MapleLE (`maple_le.dll`).
 pub const TW_CODEPAGE: u32 = 950;
@@ -201,13 +208,69 @@ pub(crate) fn check_lr_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn remove_legacy_files_in_dir(dir: &Path) -> usize {
+    if !dir.is_dir() {
+        return 0;
+    }
+    let mut removed = 0;
+    for filename in LEGACY_LR_FILES {
+        let path = dir.join(filename);
+        if path.exists() && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Remove legacy Locale Remulator files (`LRProc.exe`, `LRHookx32/64.dll`,
+/// `LRConfig.xml`, `LRSubMenus.dll`, `rslocalehook_hook.dll`) from all known
+/// extraction directories (including non-ASCII user profiles from older builds).
+/// Preserves the active `maple_le.dll` and removes empty `lr` folders.
+pub fn cleanup_legacy_lr_files(app_data_dir: &Path, fallback_root: &str) -> usize {
+    let mut dirs = vec![app_data_dir.join("lr")];
+    if !fallback_root.is_empty() {
+        let dir = Path::new(fallback_root).join(ASCII_FALLBACK_DIR).join("lr");
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    for var in ASCII_ROOTS {
+        if let Some(root) = ascii_path::env_root(var) {
+            let dir = root.join(ASCII_FALLBACK_DIR).join("lr");
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+
+    let mut total_removed = 0;
+    for dir in dirs {
+        let removed = remove_legacy_files_in_dir(&dir);
+        total_removed += removed;
+        if removed > 0 {
+            tracing::info!(dir = %dir.display(), removed, "cleaned legacy LR files");
+        }
+        // Only succeeds if the folder is now completely empty (never deletes maple_le.dll).
+        if fs::remove_dir(&dir).is_ok() {
+            if let Some(parent) = dir.parent() {
+                if parent != app_data_dir
+                    && parent.file_name().and_then(|n| n.to_str()) == Some(ASCII_FALLBACK_DIR)
+                {
+                    let _ = fs::remove_dir(parent);
+                }
+            }
+        }
+    }
+    total_removed
+}
+
 fn prepare_lr_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     check_lr_dir(dir)?;
     let dll = hook_dll_bytes();
     sync_lr_file(dir, HOOK_DLL_NAME, dll)
         .map_err(|error| io::Error::new(error.kind(), format!("{HOOK_DLL_NAME}: {error}")))?;
-    let _ = fs::remove_file(dir.join(LEGACY_HOOK_DLL_NAME));
+    let _ = remove_legacy_files_in_dir(dir);
     Ok(())
 }
 
