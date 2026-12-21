@@ -84,51 +84,40 @@ pub async fn run_startup_migrations(config_dir: &Path, config_path: &Path, confi
 /// and legacy Locale Remulator files has already run for this profile.
 pub const MIGRATION_CLEANUP_LEGACY_LR_WEBVIEW: &str = "migration.cleanup_legacy_lr_webview_v1";
 
-const LEGACY_WEBVIEW_STAGING: &str = "EBWebView.legacy-cleanup";
-
 /// Fast synchronous phase of the one-time legacy LR + Tauri WebView2 cleanup.
 ///
 /// - Removes legacy Locale Remulator files (`LRProc.exe`, `LRHookx32/64.dll`,
 ///   `LRConfig.xml`, `LRSubMenus.dll`, `rslocalehook_hook.dll`) immediately.
-/// - Atomically renames `%APPDATA%\com.maplelink.app\EBWebView` to a staging
-///   folder so any native WebView2 popup opened right after launch gets a clean
-///   profile with zero lock contention.
-/// - Returns the list of heavy directories/files to delete asynchronously on a
-///   background thread via [`finish_legacy_cleanup_targets`].
+/// - Collects legacy Tauri main-window WebView2 caches (`%LOCALAPPDATA%\com.maplelink.app\EBWebView`,
+///   `.webview_build`), throwaway incognito temp dirs (`%TEMP%\MapleLink\*-incognito`), and any
+///   double-nested `EBWebView\EBWebView` folder for background deletion via
+///   [`finish_legacy_cleanup_targets`].
 ///
-/// Never touches `config.ini`, `accounts.json`, `display_overrides.json`,
-/// `announcement.json`, `prefs.json`, `passkey-profile`, `logs`, or `maple_le.dll`.
+/// **Preserves** `%APPDATA%\com.maplelink.app\EBWebView` (persistent GamaPass "remember me"
+/// cookies), `passkey-profile`, `config.ini`, `accounts.json`, `display_overrides.json`,
+/// `announcement.json`, `prefs.json`, `logs`, and `maple_le.dll`.
 pub fn prepare_legacy_cleanup(
     roaming_app_dir: &Path,
     local_app_dir: Option<&Path>,
     temp_root: &Path,
     lr_fallback_dir: &str,
 ) -> Option<Vec<PathBuf>> {
-    let already_done =
-        crate::services::prefs::get(roaming_app_dir, MIGRATION_CLEANUP_LEGACY_LR_WEBVIEW).is_some();
-    let staged_roaming = roaming_app_dir.join(LEGACY_WEBVIEW_STAGING);
-
-    if already_done {
-        // Finish deleting a leftover staged folder if a previous run exited mid-cleanup.
-        return staged_roaming.exists().then(|| vec![staged_roaming]);
+    if crate::services::prefs::get(roaming_app_dir, MIGRATION_CLEANUP_LEGACY_LR_WEBVIEW).is_some() {
+        return None;
     }
 
     // 1. Clean legacy LR files across all known candidate directories (<1ms).
     let _ = crate::services::lr_service::cleanup_legacy_lr_files(roaming_app_dir, lr_fallback_dir);
 
     // 2. Collect legacy WebView2 cache paths for background deletion.
+    //    NOTE: `%APPDATA%\com.maplelink.app\EBWebView` is intentionally preserved so
+    //    existing users keep their non-incognito GamaPass "remember me" login cookies.
     let mut targets: Vec<PathBuf> = Vec::new();
 
-    let roaming_eb = roaming_app_dir.join("EBWebView");
-    if roaming_eb.exists() {
-        if !staged_roaming.exists() && std::fs::rename(&roaming_eb, &staged_roaming).is_ok() {
-            targets.push(staged_roaming.clone());
-        } else {
-            targets.push(roaming_eb);
-        }
-    }
-    if staged_roaming.exists() && !targets.contains(&staged_roaming) {
-        targets.push(staged_roaming);
+    // Clean any double-nested `EBWebView\EBWebView` from earlier GPUI preview builds.
+    let nested_eb = roaming_app_dir.join("EBWebView").join("EBWebView");
+    if nested_eb.exists() {
+        targets.push(nested_eb);
     }
 
     if let Some(local) = local_app_dir {
@@ -336,6 +325,7 @@ mod tests {
         let fallback = root.join("fallback");
         std::fs::create_dir_all(roaming.join("lr")).unwrap();
         std::fs::create_dir_all(roaming.join("EBWebView").join("Default")).unwrap();
+        std::fs::create_dir_all(roaming.join("EBWebView").join("EBWebView")).unwrap();
         std::fs::create_dir_all(roaming.join("passkey-profile")).unwrap();
         std::fs::create_dir_all(local.join("EBWebView").join("Cache")).unwrap();
         std::fs::create_dir_all(
@@ -370,7 +360,12 @@ mod tests {
         std::fs::write(roaming.join("passkey-profile").join("ext.bin"), b"keep").unwrap();
         std::fs::write(
             roaming.join("EBWebView").join("Default").join("Cookies"),
-            b"old",
+            b"remembered-gamepass",
+        )
+        .unwrap();
+        std::fs::write(
+            roaming.join("EBWebView").join("EBWebView").join("stale"),
+            b"nested",
         )
         .unwrap();
         std::fs::write(local.join("EBWebView").join("Cache").join("f_001"), b"old").unwrap();
@@ -388,8 +383,12 @@ mod tests {
         let targets =
             prepare_legacy_cleanup(&roaming, Some(&local), &temp, fallback.to_str().unwrap())
                 .expect("should return legacy webview targets");
-        // Roaming EBWebView was immediately moved aside so new popups start clean.
-        assert!(!roaming.join("EBWebView").exists());
+        // Persistent roaming EBWebView ("remember me" GamaPass cookies) must stay untouched!
+        assert!(roaming
+            .join("EBWebView")
+            .join("Default")
+            .join("Cookies")
+            .exists());
         finish_legacy_cleanup_targets(targets);
 
         // Legacy LR files gone; active maple_le.dll preserved; empty fallback MapleLink/lr removed.
@@ -409,8 +408,14 @@ mod tests {
         assert!(roaming.join("lr").join("maple_le.dll").exists());
         assert!(!fallback.join("MapleLink").join("lr").exists());
 
-        // Legacy WebView2 caches & temp dirs gone; user data preserved.
-        assert!(!roaming.join("EBWebView.legacy-cleanup").exists());
+        // Legacy Tauri main-window WebView2 caches, nested EBWebView, & temp dirs gone;
+        // persistent GamaPass cookies & user data 100% preserved!
+        assert!(roaming
+            .join("EBWebView")
+            .join("Default")
+            .join("Cookies")
+            .exists());
+        assert!(!roaming.join("EBWebView").join("EBWebView").exists());
         assert!(!local.join("EBWebView").exists());
         assert!(!local.join(".webview_build").exists());
         assert!(!temp.join("MapleLink").join("gamepass-incognito").exists());
@@ -419,14 +424,11 @@ mod tests {
         assert!(roaming.join("accounts.json").exists());
         assert!(roaming.join("passkey-profile").join("ext.bin").exists());
 
-        // Second startup: user has a fresh EBWebView login session — must NOT be wiped!
-        std::fs::create_dir_all(roaming.join("EBWebView")).unwrap();
-        std::fs::write(roaming.join("EBWebView").join("session"), b"new").unwrap();
+        // Second startup is a complete no-op.
         assert!(
-            prepare_legacy_cleanup(&roaming, Some(&local), &temp, fallback.to_str().unwrap(),)
+            prepare_legacy_cleanup(&roaming, Some(&local), &temp, fallback.to_str().unwrap())
                 .is_none()
         );
-        assert!(roaming.join("EBWebView").join("session").exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }

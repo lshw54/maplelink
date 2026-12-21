@@ -207,7 +207,10 @@ pub async fn open_gamepass_login_window(rt: Arc<AppRuntime>) -> Result<String, E
     } else if manager.is_some() {
         crate::services::gamepass_extensions::profile_dir(&data_dir)
     } else {
-        data_dir.join("EBWebView")
+        // WebView2 appends `EBWebView\` inside `user_data_folder`, so passing
+        // `data_dir` reuses `%APPDATA%\com.maplelink.app\EBWebView` (preserving
+        // persistent GamaPass "remember me" cookies across upgrades).
+        data_dir.clone()
     };
 
     let rt_msg = rt.clone();

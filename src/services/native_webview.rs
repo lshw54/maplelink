@@ -506,11 +506,13 @@ mod win {
             }
             let env_opts_iface: ICoreWebView2EnvironmentOptions = env_options.into();
 
-            let data_dir = opts.user_data_folder.clone().unwrap_or_else(|| {
-                crate::runtime::AppDirs::resolve()
-                    .data_dir
-                    .join("EBWebView")
-            });
+            // WebView2 appends `EBWebView\` inside `user_data_folder`, so passing
+            // `data_dir` directly stores the profile at `%APPDATA%\com.maplelink.app\EBWebView`
+            // (matching the legacy Tauri WebView2 profile path for GamaPass "remember me").
+            let data_dir = opts
+                .user_data_folder
+                .clone()
+                .unwrap_or_else(|| crate::runtime::AppDirs::resolve().data_dir);
             let _ = std::fs::create_dir_all(&data_dir);
             let data_dir_h = HSTRING::from(data_dir.as_path());
 

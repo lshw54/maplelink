@@ -348,7 +348,7 @@ pub async fn open(
         height: 780,
         resizable: true,
         visible: false,
-        user_data_folder: Some(rt.dirs.data_dir.join("EBWebView")),
+        user_data_folder: Some(rt.dirs.data_dir.clone()),
         browser_args,
         user_agent: Some(WEBVIEW_USER_AGENT.to_string()),
         init_script: Some(format!(
