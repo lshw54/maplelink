@@ -488,6 +488,12 @@ impl MapleLinkApp {
             return;
         };
         self.login_view = LoginView::Verify;
+        // Reset both inputs before fetching so a previous login's captcha code
+        // or another account's verification info never lingers. Only the saved
+        // phone/email (`verify_info`) is restored below; captcha always starts blank.
+        self.verify_auth_input.update(cx, |i, cx| i.set_text("", cx));
+        self.verify_captcha_input
+            .update(cx, |i, cx| i.set_text("", cx));
         self.verify = VerifyUiState {
             url: (!url.is_empty()).then_some(url.clone()),
             loading: true,
@@ -566,6 +572,8 @@ impl MapleLinkApp {
         self.verify.loading = true;
         self.verify.error = None;
         let rt = self.rt.clone();
+        let refresh_sid = pending.session_id.clone();
+        let refresh_sample = st.samplecaptcha.clone();
         cx.spawn(async move |this, cx| {
             let state = rt.state.clone();
             let res = rt
@@ -586,8 +594,24 @@ impl MapleLinkApp {
                     Ok::<(), crate::models::error::ErrorDto>(())
                 })
                 .await;
+            let refreshed_captcha = if matches!(res, Ok(Err(_))) {
+                let state = rt.state.clone();
+                rt.spawn(async move {
+                    auth_cmd::refresh_advance_check_captcha(refresh_sid, refresh_sample, &state)
+                        .await
+                        .ok()
+                })
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
             let _ = this.update(cx, |app, cx| {
                 app.verify.loading = false;
+                // Always clear the one-time captcha code after submission.
+                app.verify_captcha_input
+                    .update(cx, |i, cx| i.set_text("", cx));
                 match res {
                     Ok(Ok(())) => {
                         // Stay on VerifyForm and show original reLogging spinner + "登入中..."
@@ -596,6 +620,9 @@ impl MapleLinkApp {
                     }
                     Ok(Err(e)) => {
                         app.verify.error = Some(app.err_msg(&e));
+                        if let Some(uri) = refreshed_captcha {
+                            app.verify.captcha_image = assets::decode_data_uri(&uri);
+                        }
                     }
                     Err(e) => app.verify.error = Some(app.err_text(&e.to_string())),
                 }
