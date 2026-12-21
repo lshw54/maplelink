@@ -283,6 +283,7 @@ mod tests {
                         github_hosts: true,
                         compact_ui: false,
                         accent_color: String::new(),
+                        disable_hardware_acceleration: false,
                     }
                 },
             )
