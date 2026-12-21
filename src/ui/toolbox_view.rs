@@ -1688,6 +1688,30 @@ impl MapleLinkApp {
                         true,
                     )
                     .into_any_element(),
+                    widgets::setting_row(
+                        t(lang, "settings.disable_hardware_acceleration"),
+                        Some(t(lang, "settings.disable_hardware_acceleration_desc")),
+                        widgets::toggle_switch(
+                            "set-disable-hw-accel",
+                            cfg.disable_hardware_acceleration,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let next = !this.config.disable_hardware_acceleration;
+                            this.set_config_field(
+                                "disableHardwareAcceleration",
+                                if next { "true" } else { "false" },
+                                cx,
+                            );
+                            let msg = t(&this.config.language, "settings.restart_required_toast")
+                                .to_string();
+                            this.push_toast(msg, ToastKind::Info, cx);
+                        }))
+                        .into_any_element(),
+                        p,
+                        true,
+                    )
+                    .into_any_element(),
                 ],
             ))
             // Section 3: Updates
