@@ -130,6 +130,7 @@ fn arb_app_config() -> impl Strategy<Value = AppConfig> {
                 github_hosts: true,
                 compact_ui: false,
                 accent_color: String::new(),
+                disable_hardware_acceleration: false,
             }
         },
     )
