@@ -43,6 +43,11 @@ pub fn run_gpui(rt: Arc<AppRuntime>) {
     let lang = initial_cfg.language.clone();
     let open_debug_on_start = initial_cfg.debug_logging;
 
+    // Must run before GPUI initializes its Direct3D 11 adapter/device.
+    crate::services::software_render::enable_if_requested(
+        initial_cfg.disable_hardware_acceleration,
+    );
+
     // Start the native Windows system tray icon on its own message thread.
     tray::start_tray(rt.clone(), lang);
 
