@@ -149,6 +149,13 @@ pub fn parse_ini(input: &str) -> Result<AppConfig, ConfigError> {
         if let Some(v) = general.get("accent_color") {
             config.accent_color = v.clone();
         }
+        if let Some(v) = general.get("disable_hardware_acceleration") {
+            config.disable_hardware_acceleration = parse_bool(
+                v,
+                "disable_hardware_acceleration",
+                defaults.disable_hardware_acceleration,
+            );
+        }
     }
 
     // --- [game] ---
@@ -276,6 +283,10 @@ pub fn serialize_ini(config: &AppConfig) -> String {
     out.push_str(&format!("github_hosts = {}\n", config.github_hosts));
     out.push_str(&format!("compact_ui = {}\n", config.compact_ui));
     out.push_str(&format!("accent_color = {}\n", config.accent_color));
+    out.push_str(&format!(
+        "disable_hardware_acceleration = {}\n",
+        config.disable_hardware_acceleration
+    ));
     out.push('\n');
 
     // [game]
@@ -633,6 +644,7 @@ x = not_a_number
             github_hosts: false,
             compact_ui: true,
             accent_color: "#3b82f6".into(),
+            disable_hardware_acceleration: true,
         };
         let ini = serialize_ini(&original);
         let parsed = parse_ini(&ini).unwrap();
