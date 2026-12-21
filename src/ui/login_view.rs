@@ -54,8 +54,10 @@ impl MapleLinkApp {
                     app.password_input.update(cx, |i, cx| i.set_text(pwd, cx));
                     app.remember_password = rem;
 
-                    // One-shot auto-login on startup (disabled in café mode)
+                    // One-shot auto-login on startup (disabled in café mode or while mandatory tour/announcement is open)
                     if !app.auto_login_attempted
+                        && !app.onboarding_open
+                        && !app.announcement_open
                         && app.config.auto_login
                         && !app.config.cafe_mode
                         && !detail.account.is_empty()

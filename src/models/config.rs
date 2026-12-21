@@ -24,7 +24,7 @@ pub struct AppConfig {
     pub window_height: Option<u32>,
     pub region: Region,
     pub debug_logging: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub gamepass_incognito: bool,
     #[serde(default = "default_font_size")]
     pub font_size: FontSize,
@@ -169,7 +169,7 @@ impl Default for AppConfig {
             window_height: None,
             region: Region::HK,
             debug_logging: false,
-            gamepass_incognito: true,
+            gamepass_incognito: false,
             font_size: FontSize::Medium,
             traditional_login: true,
             auto_kill_patcher: true,

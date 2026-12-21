@@ -54,6 +54,32 @@ pub async fn save_config(path: &Path, config: &AppConfig) -> Result<(), ConfigEr
     Ok(())
 }
 
+/// Pref key recording that the one-time migration turning off `gamepass_incognito`
+/// (which previously defaulted to `true`) has already run for this profile.
+pub const MIGRATION_DISABLE_GAMEPASS_INCOGNITO: &str = "migration.disable_gamepass_incognito_v1";
+
+/// Run one-time startup migrations on a freshly loaded [`AppConfig`].
+///
+/// Migrations are recorded in `prefs.json` so they execute once per profile and
+/// never overwrite a choice the user deliberately re-enables afterwards.
+pub async fn run_startup_migrations(config_dir: &Path, config_path: &Path, config: &mut AppConfig) {
+    if crate::services::prefs::get(config_dir, MIGRATION_DISABLE_GAMEPASS_INCOGNITO).is_none() {
+        if config.gamepass_incognito {
+            config.gamepass_incognito = false;
+            if let Err(e) = save_config(config_path, config).await {
+                tracing::warn!("failed to persist gamepass_incognito migration: {e}");
+                return;
+            }
+            tracing::info!("migrated config: disabled gamepass_incognito (one-time)");
+        }
+        if let Err(e) =
+            crate::services::prefs::set(config_dir, MIGRATION_DISABLE_GAMEPASS_INCOGNITO, "1")
+        {
+            tracing::warn!("failed to record gamepass_incognito migration pref: {e}");
+        }
+    }
+}
+
 /// Ensure a default config file exists at the given path.
 ///
 /// If the file already exists this is a no-op. Otherwise a default config is
@@ -158,5 +184,44 @@ mod tests {
 
         // cleanup
         std::fs::remove_dir_all(temp_dir().join("nested")).ok();
+    }
+
+    #[tokio::test]
+    async fn migration_disables_gamepass_incognito_once_and_respects_later_opt_in() {
+        let dir = std::env::temp_dir().join(format!("maplelink_mig_incog_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.ini");
+
+        // Fresh default must have gamepass_incognito = false.
+        assert!(!AppConfig::default().gamepass_incognito);
+
+        // Simulate an existing user upgrading with `gamepass_incognito = true`.
+        let legacy = AppConfig {
+            gamepass_incognito: true,
+            ..AppConfig::default()
+        };
+        save_config(&config_path, &legacy).await.unwrap();
+
+        let mut loaded = load_config(&config_path).await.unwrap();
+        assert!(loaded.gamepass_incognito);
+
+        // First startup after update turns it off and persists to config.ini.
+        run_startup_migrations(&dir, &config_path, &mut loaded).await;
+        assert!(!loaded.gamepass_incognito);
+        let reloaded = load_config(&config_path).await.unwrap();
+        assert!(!reloaded.gamepass_incognito);
+
+        // If the user explicitly turns it back on later, subsequent startups keep it on.
+        let opted_in = AppConfig {
+            gamepass_incognito: true,
+            ..reloaded
+        };
+        save_config(&config_path, &opted_in).await.unwrap();
+        let mut next_boot = load_config(&config_path).await.unwrap();
+        run_startup_migrations(&dir, &config_path, &mut next_boot).await;
+        assert!(next_boot.gamepass_incognito);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

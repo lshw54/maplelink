@@ -152,12 +152,15 @@ impl AppRuntime {
         let (config, saved_accounts, display_overrides) = tokio.block_on(async {
             let cfg_fut = async {
                 let _ = config_service::ensure_default_config(&config_path).await;
-                config_service::load_config(&config_path)
+                let mut cfg = config_service::load_config(&config_path)
                     .await
                     .unwrap_or_else(|e| {
                         tracing::warn!("failed to load config, using defaults: {e}");
                         AppConfig::default()
-                    })
+                    });
+                config_service::run_startup_migrations(&dirs.config_dir, &config_path, &mut cfg)
+                    .await;
+                cfg
             };
             let acct_fut = account_storage::load_accounts(&accounts_path);
             let ovr_fut = account_storage::load_display_overrides(&overrides_path);

@@ -16,7 +16,7 @@ use crate::services::exe_rename_service::BeanfunRenameCheck;
 
 pub const ANNOUNCEMENT_ID: &str = "2026-09-download-source";
 pub const ANNOUNCEMENT_FORCED_SECONDS: u32 = 10;
-pub const ONBOARDING_ID: &str = "v1";
+pub const ONBOARDING_ID: &str = "v2";
 
 pub const ANNOUNCEMENT_ARCHIVE: &[(&str, &str)] = &[
     ("2026-09-download-source", "2026-09"),

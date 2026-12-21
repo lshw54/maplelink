@@ -343,7 +343,11 @@ impl MapleLinkApp {
             classic_accounts: None,
             classic_check: None,
             show_classic_check_modal: false,
-            login_view: initial_login_view,
+            login_view: if onboarding_open {
+                LoginView::Normal
+            } else {
+                initial_login_view
+            },
             account_input,
             password_input,
             totp_digits: std::array::from_fn(|_| String::new()),
@@ -420,7 +424,12 @@ impl MapleLinkApp {
             onboarding_open,
             onboarding_pending,
             onboarding_step: 0,
-            onboarding_return: None,
+            onboarding_return: onboarding_open.then_some(OnboardingReturnState {
+                page: Page::Login,
+                classic_mode: false,
+                login_view: initial_login_view,
+                toolbox_tab: ToolboxTab::Tools,
+            }),
             close_prompt: false,
             close_remember: false,
             rename_check: None,
@@ -514,7 +523,7 @@ impl MapleLinkApp {
 
         app.start_background_loops(window, cx);
         app.load_saved_accounts_for_region(cx);
-        if app.login_view == LoginView::Qr {
+        if app.login_view == LoginView::Qr && !app.onboarding_open {
             app.start_qr_login(cx);
         }
 
@@ -667,6 +676,21 @@ impl MapleLinkApp {
             self.page_anim_gen = self.page_anim_gen.wrapping_add(1);
         }
         let _ = sys_cmd::onboarding_mark_seen(ONBOARDING_ID, &self.rt);
+        if self.page == Page::Login && self.login_view == LoginView::Qr && self.qr.data.is_none() {
+            self.start_qr_login(cx);
+        } else if self.page == Page::Login
+            && self.sessions.is_empty()
+            && !self.auto_login_attempted
+            && self.config.auto_login
+            && !self.config.cafe_mode
+        {
+            let acct = self.account_input.read(cx).text().trim().to_string();
+            let pwd = self.password_input.read(cx).text().to_string();
+            if !acct.is_empty() && !pwd.is_empty() {
+                self.auto_login_attempted = true;
+                self.submit_normal_login(cx);
+            }
+        }
         self.sync_window_size(window);
         cx.notify();
     }
