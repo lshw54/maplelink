@@ -126,6 +126,12 @@ pub struct AppConfig {
     /// UI accent colour as `#rrggbb`. Empty = the built-in maple orange.
     #[serde(default)]
     pub accent_color: String,
+    /// Disable GPU hardware acceleration for both the GPUI Direct3D 11 UI
+    /// (forces Microsoft Basic Render Driver / WARP CPU software renderer)
+    /// and embedded WebView2 popups (`--disable-gpu`). Requires restart to
+    /// take effect for the main UI. Default: false.
+    #[serde(default)]
+    pub disable_hardware_acceleration: bool,
 }
 
 fn default_enter_action() -> String {
@@ -187,6 +193,7 @@ impl Default for AppConfig {
             github_hosts: true,
             compact_ui: false,
             accent_color: String::new(),
+            disable_hardware_acceleration: false,
         }
     }
 }
