@@ -1285,11 +1285,14 @@ impl MapleLinkApp {
                     .children(self.sessions.iter().enumerate().map(|(i, s)| {
                         let active =
                             self.active_session_id.as_deref() == Some(s.session_id.as_str());
+                        let is_editing =
+                            self.editing_tab_id.as_deref() == Some(s.session_id.as_str());
                         let is_src = self.dragging_tab_idx == Some(i);
                         let is_drop_target = self.dragging_tab_idx.is_some()
                             && self.drag_over_tab_idx == Some(i)
                             && !is_src;
                         let sid_sel = s.session_id.clone();
+                        let sid_ren = s.session_id.clone();
                         let sid_cls = s.session_id.clone();
                         let dot = if s.session.region == "TW" {
                             rgb(0x60a5fa)
@@ -1305,12 +1308,17 @@ impl MapleLinkApp {
                             s.session.account_name.clone()
                         };
                         let mask_key_hover = mask_key.clone();
+                        let grp: SharedString = SharedString::from(format!("stab-grp-{i}"));
+                        let grp_edit = grp.clone();
+                        let grp_close = grp.clone();
+                        let show_actions = !compact || active;
                         div()
                             .id(SharedString::from(format!("stab-wrap-{i}")))
+                            .group(grp)
                             .flex()
                             .flex_shrink_0()
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(px(4.0))
                             .px(px(if compact { 6.0 } else { 8.0 }))
                             .py(px(4.0))
                             .rounded_t(px(6.0))
@@ -1339,6 +1347,9 @@ impl MapleLinkApp {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
+                                    if this.editing_tab_id.is_some() {
+                                        return;
+                                    }
                                     this.dragging_tab_idx = Some(i);
                                     this.drag_over_tab_idx = Some(i);
                                     cx.notify();
@@ -1353,6 +1364,12 @@ impl MapleLinkApp {
                                 }
                             }))
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.editing_tab_id.as_deref() == Some(sid_sel.as_str()) {
+                                    return;
+                                }
+                                if this.editing_tab_id.is_some() {
+                                    this.commit_tab_rename(cx);
+                                }
                                 this.active_session_id = Some(sid_sel.clone());
                                 this.selected_account_id = this
                                     .active_session()
@@ -1372,9 +1389,17 @@ impl MapleLinkApp {
                                     .rounded(px(99.0))
                                     .bg(dot),
                             )
-                            .child(
+                            .child(if is_editing {
                                 div()
-                                    .max_w(px(if compact { 64.0 } else { 104.0 }))
+                                    .w(px(80.0))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(self.tab_rename_input.clone())
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .max_w(px(if compact { 64.0 } else { 100.0 }))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_size(px(11.0))
@@ -1384,8 +1409,9 @@ impl MapleLinkApp {
                                         gpui::FontWeight::MEDIUM
                                     })
                                     .text_color(if active { p.accent } else { p.text_dim })
-                                    .child(label),
-                            )
+                                    .child(label)
+                                    .into_any_element()
+                            })
                             .when(!compact, |d| {
                                 d.child(
                                     div()
@@ -1394,26 +1420,83 @@ impl MapleLinkApp {
                                         .child(s.session.region.clone()),
                                 )
                             })
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("stab-x-{i}")))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .p(px(2.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(p.danger_soft))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.remove_session_tab(&sid_cls, cx);
-                                        this.sync_window_size(window);
-                                    }))
-                                    .child(icons::icon("close", 9.0).text_color(p.text_faint)),
-                            )
+                            .when(!is_editing && show_actions, |d| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("stab-edit-{i}")))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .p(px(2.0))
+                                        .rounded(px(4.0))
+                                        .opacity(if active { 0.55 } else { 0.0 })
+                                        .group_hover(grp_edit, |s| s.opacity(1.0))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.accent_soft))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.start_tab_rename(&sid_ren, window, cx);
+                                        }))
+                                        .child(icons::icon("pencil", 11.0).text_color(p.text_faint)),
+                                )
+                            })
+                            .when(show_actions, |d| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("stab-x-{i}")))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .p(px(2.0))
+                                        .rounded(px(4.0))
+                                        .opacity(if active { 0.65 } else { 0.0 })
+                                        .group_hover(grp_close, |s| s.opacity(1.0))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.danger_soft))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if this.editing_tab_id.as_deref()
+                                                == Some(sid_cls.as_str())
+                                            {
+                                                this.editing_tab_id = None;
+                                            }
+                                            this.remove_session_tab(&sid_cls, cx);
+                                            this.sync_window_size(window);
+                                        }))
+                                        .child(icons::icon("close", 10.0).text_color(p.text_faint)),
+                                )
+                            })
                     }))
+                    // `+` add-session button right after the last tab (matches original `SessionTabs.tsx`)
+                    .child(
+                        div()
+                            .id("stab-add")
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.surface_hover))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.editing_tab_id.is_some() {
+                                    this.commit_tab_rename(cx);
+                                }
+                                this.adding_session = true;
+                                this.login_view = LoginView::Normal;
+                                this.navigate(Page::Login, window, cx);
+                            }))
+                            .child(icons::icon("plus", 12.0).text_color(p.text_faint)),
+                    )
                     // Drag area on remaining empty space inside strip
                     .child(
                         div()
@@ -1452,26 +1535,6 @@ impl MapleLinkApp {
                         .child("›"),
                 )
             })
-            // Pinned `+` button always visible even when tabs overflow
-            .child(
-                div()
-                    .id("stab-add")
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_center()
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.surface_hover))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.adding_session = true;
-                        this.login_view = LoginView::Normal;
-                        this.navigate(Page::Login, window, cx);
-                    }))
-                    .child(icons::icon("plus", 12.0).text_color(p.text_faint)),
-            )
     }
 
     // -----------------------------------------------------------------------
