@@ -25,7 +25,7 @@ on:
         required: false
         default: ""
       dry_run:
-        description: "Dry run (build & upload unsigned artifacts only; skip signing, GitHub Release & version commit)"
+        description: "Dry run (build, and on main sign/verify & upload artifacts only; skip GitHub Release & version commit)"
         required: false
         default: false
         type: boolean
@@ -161,21 +161,22 @@ jobs:
       - name: Upload build artifacts for signing / dry-run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.dry_run && format('maplelink-dry-run-v{0}', steps.version.outputs.version) || format('maplelink-build-v{0}', steps.version.outputs.version) }}
-          retention-days: ${{ inputs.dry_run && 7 || 1 }}
+          name: ${{ (inputs.dry_run && github.ref != 'refs/heads/main') && format('maplelink-dry-run-v{0}', steps.version.outputs.version) || format('maplelink-build-v{0}', steps.version.outputs.version) }}
+          retention-days: ${{ (inputs.dry_run && github.ref != 'refs/heads/main') && 7 || 1 }}
           path: |
             MapleLink.exe
             MapleLink-Setup.exe
             Cargo.toml
             Cargo.lock
 
-  # Privileged signing & publishing job: restricted to `refs/heads/main`,
-  # skipped on dry runs, and bound to the `release` GitHub Environment so
-  # `UPDATE_SIGNING_KEY` cannot be accessed from feature branches or untrusted builds.
+  # Privileged signing & publishing job: restricted to `refs/heads/main` and
+  # bound to the `release` GitHub Environment so `UPDATE_SIGNING_KEY` cannot be
+  # accessed from feature branches. On `dry_run`, signs & self-verifies the
+  # binary and uploads a dry-run artifact without publishing or bumping main.
   sign-and-release:
     name: Sign and Release
     needs: build
-    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: windows-latest
     environment: release
     permissions:
@@ -309,12 +310,29 @@ jobs:
               Write-Error "Signature self-verification against UPDATE_PUBLIC_KEY failed (exit=$verifyExit)"
               exit 1
             }
-            Write-Host "signature verified: $((Get-Item 'MapleLink.exe.sig').Length) bytes"
+            $decodedText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($decodedSigPath))
+            if ($decodedText -notmatch "trusted comment:.*file:MapleLink\.exe" -or $decodedText -notmatch ("trusted comment:.*version:" + [regex]::Escape($env:RELEASE_VERSION))) {
+              Write-Error "Verified signature trusted_comment is missing expected file/version bindings"
+              exit 1
+            }
+            Write-Host "signature + trusted_comment verified: $((Get-Item 'MapleLink.exe.sig').Length) bytes"
           } finally {
             Remove-Item -Path $keyPath, $rawSigPath, $pubPath, $decodedSigPath -Force -ErrorAction SilentlyContinue
           }
 
+      - name: Upload signed dry-run artifacts
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: maplelink-dry-run-v${{ needs.build.outputs.version }}
+          retention-days: 7
+          path: |
+            MapleLink.exe
+            MapleLink.exe.sig
+            MapleLink-Setup.exe
+
       - name: Prepare release notes
+        if: ${{ !inputs.dry_run }}
         id: notes
         shell: pwsh
         env:
@@ -380,6 +398,7 @@ jobs:
           "count=$commitCount" >> $env:GITHUB_OUTPUT
 
       - name: Create Release
+        if: ${{ !inputs.dry_run }}
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -439,6 +458,7 @@ jobs:
           make_latest: ${{ github.event.inputs.release_type == 'release' && 'true' || 'false' }}
 
       - name: Commit version bump (verified)
+        if: ${{ !inputs.dry_run }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
