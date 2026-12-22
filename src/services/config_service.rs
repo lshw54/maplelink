@@ -152,14 +152,7 @@ pub fn prepare_legacy_cleanup(
 /// [`prepare_legacy_cleanup`] on a background blocking thread.
 pub fn finish_legacy_cleanup_targets(targets: Vec<PathBuf>) {
     for path in targets {
-        let res = if path.is_dir() {
-            std::fs::remove_dir_all(&path)
-        } else if path.exists() {
-            std::fs::remove_file(&path)
-        } else {
-            Ok(())
-        };
-        match res {
+        match crate::utils::fs_guard::safe_remove_path(&path) {
             Ok(()) => tracing::info!("cleaned legacy artifact: {}", path.display()),
             Err(e) => tracing::warn!("could not clean legacy artifact {}: {e}", path.display()),
         }

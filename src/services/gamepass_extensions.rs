@@ -136,6 +136,15 @@ pub fn ensure_loaded(
 
         let loaded_versions = loaded_versions(&profile_dir);
         for dir in dirs {
+            if crate::utils::fs_guard::is_reparse_point(&dir)
+                || crate::utils::fs_guard::is_reparse_point(&dir.join("manifest.json"))
+            {
+                tracing::warn!(
+                    "GamePass extensions: refusing to load symlink/junction {}",
+                    dir.display()
+                );
+                continue;
+            }
             let Some(id) = expected_id(&dir) else {
                 tracing::warn!(
                     "GamePass extensions: {} has no manifest `key`; skipped",
@@ -143,6 +152,13 @@ pub fn ensure_loaded(
                 );
                 continue;
             };
+            if !super::passkey_manager::is_allowed_extension_id(&id) {
+                tracing::warn!(
+                    "GamePass extensions: refusing untrusted extension id {id} at {}",
+                    dir.display()
+                );
+                continue;
+            }
             let version = manifest_version(&dir);
             match present.iter().find(|e| e.id == id) {
                 None => add(profile, dir, version),

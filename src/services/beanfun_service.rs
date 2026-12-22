@@ -3066,7 +3066,11 @@ impl GgmTicket {
     }
 }
 
-/// Read the launch ticket out of a game-start page.
+/// Read and validate the launch ticket out of a game-start page.
+///
+/// Strictly validates `region`, `sn`, and `data` characters so an untrusted
+/// page cannot inject extra `gamaniagames://` parameters (`&&&&`), quotes,
+/// whitespace, or control characters into `ShellExecuteW`.
 fn extract_ggm_ticket(html: &str) -> Option<GgmTicket> {
     let field = |name: &str| -> Option<String> {
         let re = Regex::new(&format!(
@@ -3080,7 +3084,22 @@ fn extract_ggm_ticket(html: &str) -> Option<GgmTicket> {
         sn: field("sn")?,
         data: field("data")?,
     };
-    (!ticket.sn.is_empty() && !ticket.data.is_empty()).then_some(ticket)
+    let valid_region = !ticket.region.is_empty()
+        && ticket.region.len() <= 64
+        && ticket
+            .region
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b';'));
+    let valid_sn = !ticket.sn.is_empty()
+        && ticket.sn.len() <= 64
+        && ticket
+            .sn
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    let valid_data = !ticket.data.is_empty()
+        && ticket.data.len() <= 4096
+        && ticket.data.bytes().all(|b| b.is_ascii_hexdigit());
+    (valid_region && valid_sn && valid_data).then_some(ticket)
 }
 
 /// Return at most the last `max_chars` Unicode scalar values of `s`, safe for

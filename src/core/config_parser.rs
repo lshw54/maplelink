@@ -216,6 +216,15 @@ pub fn parse_ini(input: &str) -> Result<AppConfig, ConfigError> {
     Ok(config)
 }
 
+/// Strip control line-breakers and NUL from free-form INI string values so
+/// a single value cannot inject extra keys or `[section]` headers on save.
+fn sanitize_ini_value(value: &str) -> String {
+    value
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+        .collect()
+}
+
 /// Serialize an [`AppConfig`] into a pretty-printed INI string.
 pub fn serialize_ini(config: &AppConfig) -> String {
     let mut out = String::new();
@@ -261,10 +270,13 @@ pub fn serialize_ini(config: &AppConfig) -> String {
         config.beanfun_rename_dismissed
     ));
     out.push_str(&format!("cafe_mode = {}\n", config.cafe_mode));
-    out.push_str(&format!("classic_ngm_path = {}\n", config.classic_ngm_path));
+    out.push_str(&format!(
+        "classic_ngm_path = {}\n",
+        sanitize_ini_value(&config.classic_ngm_path)
+    ));
     out.push_str(&format!(
         "announcement_dismissed_id = {}\n",
-        config.announcement_dismissed_id
+        sanitize_ini_value(&config.announcement_dismissed_id)
     ));
     out.push_str(&format!(
         "webview_via_proxy = {}\n",
@@ -275,14 +287,20 @@ pub fn serialize_ini(config: &AppConfig) -> String {
         config.webview_proxy_auto_applied
     ));
     out.push_str(&format!("otp_auto_input = {}\n", config.otp_auto_input));
-    out.push_str(&format!("enter_action = {}\n", config.enter_action));
+    out.push_str(&format!(
+        "enter_action = {}\n",
+        sanitize_ini_value(&config.enter_action)
+    ));
     out.push_str(&format!(
         "default_login_view = {}\n",
         default_login_view_to_str(&config.default_login_view)
     ));
     out.push_str(&format!("github_hosts = {}\n", config.github_hosts));
     out.push_str(&format!("compact_ui = {}\n", config.compact_ui));
-    out.push_str(&format!("accent_color = {}\n", config.accent_color));
+    out.push_str(&format!(
+        "accent_color = {}\n",
+        sanitize_ini_value(&config.accent_color)
+    ));
     out.push_str(&format!(
         "disable_hardware_acceleration = {}\n",
         config.disable_hardware_acceleration
@@ -291,8 +309,14 @@ pub fn serialize_ini(config: &AppConfig) -> String {
 
     // [game]
     out.push_str("[game]\n");
-    out.push_str(&format!("path = {}\n", config.game_path));
-    out.push_str(&format!("lr_fallback_dir = {}\n", config.lr_fallback_dir));
+    out.push_str(&format!(
+        "path = {}\n",
+        sanitize_ini_value(&config.game_path)
+    ));
+    out.push_str(&format!(
+        "lr_fallback_dir = {}\n",
+        sanitize_ini_value(&config.lr_fallback_dir)
+    ));
     out.push_str(&format!(
         "skip_play_confirm = {}\n",
         config.skip_play_confirm

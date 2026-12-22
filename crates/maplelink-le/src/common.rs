@@ -24,8 +24,6 @@ pub mod env {
     pub const BIAS: &str = "MAPLELE_BIAS";
     pub const HOOK_IME: &str = "MAPLELE_HOOKIME";
     pub const HOOK_LCID: &str = "MAPLELE_HOOKLCID";
-    /// Full path to the hook DLL, so a hooked child process can re-inject it.
-    pub const DLL: &str = "MAPLELE_DLL";
     /// Newline-separated substrings; child processes whose command line matches
     /// one are launched without injecting the hook DLL.
     pub const NO_HOOK: &str = "MAPLELE_NOHOOK";

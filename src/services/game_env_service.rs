@@ -117,12 +117,14 @@ fn read_registered_game_paths(
     };
     use winreg::RegKey;
 
-    let user = RegKey::predef(HKEY_CURRENT_USER);
+    // Query HKLM (admin-writable) BEFORE HKCU so a low/medium-integrity
+    // process cannot hijack auto-detection when MapleLink runs elevated.
     let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let user = RegKey::predef(HKEY_CURRENT_USER);
     for (hive, flags) in [
-        (&user, KEY_READ),
         (&machine, KEY_READ | KEY_WOW64_64KEY),
         (&machine, KEY_READ | KEY_WOW64_32KEY),
+        (&user, KEY_READ),
     ] {
         for &(key, name) in candidates {
             let value = hive
@@ -138,6 +140,54 @@ fn read_registered_game_paths(
         }
     }
     None
+}
+
+#[cfg(target_os = "windows")]
+fn read_hklm_game_paths(
+    candidates: &[(&str, &str)],
+    exe_name: &str,
+    launcher_exe: Option<&Path>,
+) -> Option<String> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+    use winreg::RegKey;
+
+    let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
+    for flags in [KEY_READ | KEY_WOW64_64KEY, KEY_READ | KEY_WOW64_32KEY] {
+        for &(key, name) in candidates {
+            let value = machine
+                .open_subkey_with_flags(key, flags)
+                .and_then(|key| key.get_value::<String, _>(name));
+            if let Some(path) = value
+                .ok()
+                .and_then(|value| registered_game_exe(&value, exe_name, launcher_exe))
+            {
+                tracing::debug!(%path, "detected game path in HKLM registry");
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_safe_remote_exe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.to_ascii_lowercase().ends_with(".exe")
+        && !name.contains(['\\', '/', ':', '<', '>', '"', '|', '?', '*'])
+        && !name.chars().any(char::is_control)
+        && name != ".exe"
+        && !name.contains("..")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_allowed_remote_subkey(subkey: &str) -> bool {
+    if subkey.is_empty() || subkey.contains("..") || subkey.chars().any(char::is_control) {
+        return false;
+    }
+    let upper = subkey.to_ascii_uppercase();
+    upper.starts_with(r"SOFTWARE\GAMANIA\")
+        || upper.starts_with(r"SOFTWARE\WIZET\")
+        || upper.starts_with(r"SOFTWARE\NEXON\")
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -181,14 +231,18 @@ pub async fn detect_game_path(state: &AppState) -> Result<Option<String>, ErrorD
                 let exe_name = exe_field
                     .as_deref()
                     .and_then(|field| field.split_whitespace().next())
-                    .filter(|name| name.to_ascii_lowercase().ends_with(".exe"))
+                    .filter(|name| is_safe_remote_exe_name(name))
                     .unwrap_or(GAME_EXE);
 
                 if let (Some(subkey), Some(value_name)) = (subkey, value_name) {
                     let subkey = subkey
                         .strip_prefix("HKEY_LOCAL_MACHINE\\")
                         .unwrap_or(&subkey);
-                    return Ok(read_registered_game_paths(
+                    if !is_allowed_remote_subkey(subkey) {
+                        tracing::warn!(%subkey, "ignoring untrusted remote INI registry subkey");
+                        return Ok(None);
+                    }
+                    return Ok(read_hklm_game_paths(
                         &[(subkey, value_name.as_str())],
                         exe_name,
                         launcher_exe.as_deref(),

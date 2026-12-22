@@ -79,7 +79,10 @@ async fn apply_and_persist(
 /// Map a flat key + string value onto the corresponding [`AppConfig`] field.
 fn apply_config_field(config: &mut AppConfig, key: &str, value: &str) -> Result<(), ConfigError> {
     match key {
-        "game_path" => config.game_path = value.to_string(),
+        "game_path" => {
+            reject_ini_control_chars(key, value)?;
+            config.game_path = value.to_string();
+        }
         "lrFallbackDir" | "lr_fallback_dir" => {
             let dir = value.trim();
             if !dir.is_empty() {
@@ -227,9 +230,11 @@ fn apply_config_field(config: &mut AppConfig, key: &str, value: &str) -> Result<
             config.cafe_mode = parse_bool(value)?;
         }
         "classicNgmPath" | "classic_ngm_path" => {
+            reject_ini_control_chars(key, value)?;
             config.classic_ngm_path = value.to_string();
         }
         "announcementDismissedId" | "announcement_dismissed_id" => {
+            reject_ini_control_chars(key, value)?;
             config.announcement_dismissed_id = value.to_string();
         }
         "webviewViaProxy" | "webview_via_proxy" => {
@@ -291,6 +296,15 @@ fn apply_config_field(config: &mut AppConfig, key: &str, value: &str) -> Result<
                 reason: format!("unknown config key: {key}"),
             });
         }
+    }
+    Ok(())
+}
+
+fn reject_ini_control_chars(key: &str, value: &str) -> Result<(), ConfigError> {
+    if value.contains(['\r', '\n', '\0']) {
+        return Err(ConfigError::ParseError {
+            reason: format!("config key '{key}' contains forbidden control characters"),
+        });
     }
     Ok(())
 }

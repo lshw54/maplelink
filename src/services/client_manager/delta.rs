@@ -299,12 +299,16 @@ fn commit(
             break;
         }
         if let Ok(target) = safe_join(root, path) {
+            if crate::utils::fs_guard::any_reparse_point_between(root, &target) {
+                continue;
+            }
             if let Some(parent) = target.parent() {
                 let _ = std::fs::create_dir_all(parent);
-                if parent
-                    .canonicalize()
-                    .ok()
-                    .is_some_and(|p| p.starts_with(root))
+                if !crate::utils::fs_guard::any_reparse_point_between(root, &target)
+                    && parent
+                        .canonicalize()
+                        .ok()
+                        .is_some_and(|p| p.starts_with(root))
                     && temp.persist(&target).is_ok()
                 {
                     done.insert(path.to_owned());

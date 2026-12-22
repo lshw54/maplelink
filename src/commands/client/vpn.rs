@@ -191,9 +191,12 @@ impl WireManifest {
 
 async fn spawn() -> io::Result<(tempfile::TempDir, tokio::process::Child, u32)> {
     use std::process::Stdio;
+    let current_exe = std::env::current_exe()?;
+    let expected_hash = crate::utils::fs_guard::sha256_file(&current_exe)?;
     let work = tempfile::Builder::new().prefix("MapleLink-").tempdir()?;
     let exe = work.path().join("MapleStory.exe");
-    tokio::fs::copy(std::env::current_exe()?, &exe).await?;
+    tokio::fs::copy(&current_exe, &exe).await?;
+    let _exe_lock = crate::utils::fs_guard::open_locked_and_verify_sha256(&exe, &expected_hash)?;
     let mut cmd = tokio::process::Command::new(exe);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);

@@ -169,7 +169,7 @@ fn cleanup_stale_temp_dirs() {
         let name = entry.file_name();
         let Some(s) = name.to_str() else { continue };
         if s.starts_with("MapleLink-VPN-") {
-            let _ = std::fs::remove_dir_all(entry.path());
+            let _ = crate::utils::fs_guard::safe_remove_path(&entry.path());
         }
     }
 }
@@ -178,11 +178,14 @@ async fn spawn_helper_proxy() -> std::io::Result<RunningProxy> {
     use std::process::Stdio;
 
     cleanup_stale_temp_dirs();
+    let current_exe = std::env::current_exe()?;
+    let expected_hash = crate::utils::fs_guard::sha256_file(&current_exe)?;
     let work = tempfile::Builder::new()
         .prefix("MapleLink-VPN-")
         .tempdir()?;
     let exe = work.path().join("MapleStory.exe");
-    tokio::fs::copy(std::env::current_exe()?, &exe).await?;
+    tokio::fs::copy(&current_exe, &exe).await?;
+    let _exe_lock = crate::utils::fs_guard::open_locked_and_verify_sha256(&exe, &expected_hash)?;
 
     let mut cmd = tokio::process::Command::new(&exe);
     #[cfg(windows)]

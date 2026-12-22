@@ -45,7 +45,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use common::{Config, env as cfg_env, matches_any};
+use common::{Config, matches_any};
 use retour::RawDetour;
 
 use windows_sys::Win32::Foundation::{
@@ -74,7 +74,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleFileNameW, LoadLibraryExA, LoadLibraryExW,
 };
-use windows_sys::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::System::Ole::{CF_TEXT, CF_UNICODETEXT};
 use windows_sys::Win32::System::ProcessStatus::{
     EnumProcessModules, GetModuleInformation, MODULEINFO,
@@ -96,11 +96,11 @@ use windows_sys::Win32::UI::Input::Ime::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_DIR, CB_FINDSTRING, CB_FINDSTRINGEXACT, CB_INSERTSTRING, CB_SELECTSTRING,
     CharNextA, CharNextExA, CharPrevA, CharPrevExA, CreateWindowExA, CreateWindowExW,
-    DefWindowProcA, DefWindowProcW, GetWindowTextA, GetWindowTextLengthW, GetWindowTextW,
-    IsWindowUnicode, LB_ADDSTRING, LB_DIR, LB_FINDSTRING, LB_FINDSTRINGEXACT, LB_INSERTSTRING,
-    LB_SELECTSTRING, MessageBoxA, MessageBoxW, SendMessageA, SendMessageW, SetWindowTextA,
-    SetWindowTextW, WM_CHAR, WM_GETTEXT, WM_GETTEXTLENGTH, WM_IME_CHAR, WM_IME_COMPOSITION,
-    WM_SETTEXT, WM_SETTINGCHANGE,
+    DefWindowProcA, DefWindowProcW, GWL_STYLE, GetWindowLongW, GetWindowTextA,
+    GetWindowTextLengthW, GetWindowTextW, IsWindowUnicode, LB_ADDSTRING, LB_DIR, LB_FINDSTRING,
+    LB_FINDSTRINGEXACT, LB_INSERTSTRING, LB_SELECTSTRING, MessageBoxA, MessageBoxW, SendMessageA,
+    SendMessageW, SetWindowTextA, SetWindowTextW, WM_CHAR, WM_GETTEXT, WM_GETTEXTLENGTH,
+    WM_IME_CHAR, WM_IME_COMPOSITION, WM_SETTEXT, WM_SETTINGCHANGE,
 };
 use windows_sys::core::{BOOL, PCSTR, PCWSTR, PSTR, PWSTR};
 
@@ -108,6 +108,13 @@ const TIME_ZONE_ID_INVALID: u32 = 0xFFFF_FFFF;
 const MAX_PATH: usize = 260;
 const CP_BIG5: u32 = 950;
 const LCID_ZH_TW: u32 = 0x0404;
+const DT_MODIFYSTRING: u32 = 0x0001_0000;
+const LBS_OWNERDRAWFIXED: u32 = 0x0010;
+const LBS_OWNERDRAWVARIABLE: u32 = 0x0020;
+const LBS_HASSTRINGS: u32 = 0x0040;
+const CBS_OWNERDRAWFIXED: u32 = 0x0010;
+const CBS_OWNERDRAWVARIABLE: u32 = 0x0020;
+const CBS_HASSTRINGS: u32 = 0x0200;
 
 // ---------------------------------------------------------------------------
 // Global state
@@ -129,10 +136,33 @@ fn config() -> &'static Config {
     CONFIG.get_or_init(Config::from_env)
 }
 
+/// Capture our own loaded DLL's full path from the OS loader rather than
+/// trusting the mutable `MAPLELE_DLL` environment variable.
+fn init_dll_path(module: HMODULE) {
+    let _ = DLL_PATH.get_or_init(|| {
+        if module.is_null() {
+            return None;
+        }
+        let mut cap = MAX_PATH;
+        loop {
+            let mut buf = vec![0u16; cap];
+            let len = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) };
+            if len == 0 {
+                return None;
+            }
+            if (len as usize) < buf.len() {
+                return Some(String::from_utf16_lossy(&buf[..len as usize]));
+            }
+            if cap >= 32_768 {
+                return None;
+            }
+            cap *= 2;
+        }
+    });
+}
+
 fn dll_path() -> Option<&'static str> {
-    DLL_PATH
-        .get_or_init(|| std::env::var(cfg_env::DLL).ok())
-        .as_deref()
+    DLL_PATH.get().and_then(|opt| opt.as_deref())
 }
 
 fn excluded_ranges() -> &'static Mutex<Vec<(usize, usize)>> {
@@ -441,27 +471,18 @@ unsafe fn ansi_slice_to_wide(ptr: PCSTR, byte_len: i32, code_page: u32) -> Optio
     if len <= 0 {
         return Some(vec![0u16]);
     }
-    let mut buf = vec![0u16; len as usize + 1];
     let mb2wc = unsafe { orig!(ORIG_MB2WC, FnMb2Wc) };
-    let written = unsafe { mb2wc(code_page, 0, ptr, len, buf.as_mut_ptr(), len + 1) };
-    let written = written.max(0) as usize;
+    let needed = unsafe { mb2wc(code_page, 0, ptr, len, null_mut(), 0) };
+    if needed <= 0 {
+        return Some(vec![0u16]);
+    }
+    let needed_usize = needed as usize;
+    let mut buf = vec![0u16; needed_usize + 1];
+    let written = unsafe { mb2wc(code_page, 0, ptr, len, buf.as_mut_ptr(), needed) };
+    let written = (written.max(0) as usize).min(needed_usize);
     buf[written] = 0;
     buf.truncate(written + 1);
     Some(buf)
-}
-
-unsafe fn wide_to_ansi(ptr: PCWSTR, code_page: u32) -> Option<Vec<u8>> {
-    if ptr.is_null() {
-        return None;
-    }
-    let len = unsafe { lstrlenW(ptr) };
-    if len <= 0 {
-        return Some(vec![0u8]);
-    }
-    let slice = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
-    let mut out = unsafe { wide_slice_to_codepage_bytes(slice, code_page) };
-    out.push(0);
-    Some(out)
 }
 
 /// Convert a UTF-16 slice (without trailing NUL) into bytes in `code_page`.
@@ -1043,8 +1064,9 @@ unsafe extern "system" fn hook_get_window_text_a(hwnd: HWND, buf: PSTR, max_coun
         unsafe { *buf = 0 };
         return 0;
     }
+    let got = (got as usize).min(wbuf.len());
     let cp = config().codepage;
-    let ansi = unsafe { wide_slice_to_codepage_bytes(&wbuf[..got as usize], cp) };
+    let ansi = unsafe { wide_slice_to_codepage_bytes(&wbuf[..got], cp) };
     let copy_len = ansi.len().min((max_count as usize).saturating_sub(1));
     unsafe {
         std::ptr::copy_nonoverlapping(ansi.as_ptr(), buf, copy_len);
@@ -1069,9 +1091,39 @@ unsafe extern "system" fn hook_send_message_a(
     );
     let cp = config().codepage;
     match msg {
-        WM_SETTEXT | WM_SETTINGCHANGE | EM_REPLACESEL | CB_DIR | LB_DIR | CB_ADDSTRING
-        | CB_INSERTSTRING | CB_FINDSTRING | CB_SELECTSTRING | CB_FINDSTRINGEXACT | LB_ADDSTRING
-        | LB_INSERTSTRING | LB_SELECTSTRING | LB_FINDSTRING | LB_FINDSTRINGEXACT => {
+        WM_SETTEXT | WM_SETTINGCHANGE | EM_REPLACESEL | CB_DIR | LB_DIR => {
+            let wide = unsafe { ansi_to_wide(lparam as PCSTR, cp) };
+            match wide {
+                Some(buf) => unsafe { SendMessageW(hwnd, msg, wparam, buf.as_ptr() as LPARAM) },
+                None => unsafe { SendMessageW(hwnd, msg, wparam, lparam) },
+            }
+        }
+        CB_ADDSTRING | CB_INSERTSTRING | CB_FINDSTRING | CB_SELECTSTRING | CB_FINDSTRINGEXACT => {
+            // Owner-drawn combo boxes without CBS_HASSTRINGS pass arbitrary item
+            // data in `lparam`, not a string pointer.
+            let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+            let owner_draw_no_strings = (style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) != 0
+                && (style & CBS_HASSTRINGS) == 0;
+            if owner_draw_no_strings {
+                let orig = unsafe { orig!(ORIG_SEND_MESSAGE_A, FnSendMessageA) };
+                return unsafe { orig(hwnd, msg, wparam, lparam) };
+            }
+            let wide = unsafe { ansi_to_wide(lparam as PCSTR, cp) };
+            match wide {
+                Some(buf) => unsafe { SendMessageW(hwnd, msg, wparam, buf.as_ptr() as LPARAM) },
+                None => unsafe { SendMessageW(hwnd, msg, wparam, lparam) },
+            }
+        }
+        LB_ADDSTRING | LB_INSERTSTRING | LB_SELECTSTRING | LB_FINDSTRING | LB_FINDSTRINGEXACT => {
+            // Owner-drawn list boxes without LBS_HASSTRINGS pass arbitrary item
+            // data in `lparam`, not a string pointer.
+            let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+            let owner_draw_no_strings = (style & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE)) != 0
+                && (style & LBS_HASSTRINGS) == 0;
+            if owner_draw_no_strings {
+                let orig = unsafe { orig!(ORIG_SEND_MESSAGE_A, FnSendMessageA) };
+                return unsafe { orig(hwnd, msg, wparam, lparam) };
+            }
             let wide = unsafe { ansi_to_wide(lparam as PCSTR, cp) };
             match wide {
                 Some(buf) => unsafe { SendMessageW(hwnd, msg, wparam, buf.as_ptr() as LPARAM) },
@@ -1111,7 +1163,8 @@ unsafe fn ansi_out_string(
         unsafe { *ansi_buf = 0 };
         return 0;
     }
-    let ansi = unsafe { wide_slice_to_codepage_bytes(&wbuf[..got as usize], cp) };
+    let got = (got as usize).min(wbuf.len());
+    let ansi = unsafe { wide_slice_to_codepage_bytes(&wbuf[..got], cp) };
     let copy_len = ansi.len().min((ansi_max as usize).saturating_sub(1));
     unsafe {
         std::ptr::copy_nonoverlapping(ansi.as_ptr(), ansi_buf, copy_len);
@@ -1130,7 +1183,8 @@ unsafe fn ansi_get_text_length(hwnd: HWND, cp: u32) -> LRESULT {
     if got <= 0 {
         return 0;
     }
-    let ansi = unsafe { wide_slice_to_codepage_bytes(&wbuf[..got as usize], cp) };
+    let got = (got as usize).min(wbuf.len());
+    let ansi = unsafe { wide_slice_to_codepage_bytes(&wbuf[..got], cp) };
     ansi.len() as LRESULT
 }
 
@@ -1151,8 +1205,12 @@ unsafe extern "system" fn hook_draw_text_a(
         format
     );
     let cp = config().codepage;
-    if let Some(wide) = unsafe { ansi_slice_to_wide(text, count, cp) } {
+    if let Some(mut wide) = unsafe { ansi_slice_to_wide(text, count, cp) } {
         let wlen = wide.len().saturating_sub(1) as i32;
+        if (format & DT_MODIFYSTRING) != 0 {
+            // DrawTextW with DT_MODIFYSTRING may append up to 4 extra UTF-16 code units.
+            wide.resize(wlen as usize + 5, 0);
+        }
         return unsafe { DrawTextW(hdc, wide.as_ptr(), wlen, rect, format) };
     }
     let orig = unsafe { orig!(ORIG_DRAW_TEXT_A, FnDrawTextA) };
@@ -1180,6 +1238,10 @@ unsafe extern "system" fn hook_draw_text_ex_a(
     let cp = config().codepage;
     if let Some(mut wide) = unsafe { ansi_slice_to_wide(text as PCSTR, count, cp) } {
         let wlen = wide.len().saturating_sub(1) as i32;
+        if (format & DT_MODIFYSTRING) != 0 {
+            // DrawTextExW with DT_MODIFYSTRING may append up to 4 extra UTF-16 code units.
+            wide.resize(wlen as usize + 5, 0);
+        }
         return unsafe { DrawTextExW(hdc, wide.as_mut_ptr(), wlen, rect, format, params) };
     }
     let orig = unsafe { orig!(ORIG_DRAW_TEXT_EX_A, FnDrawTextExA) };
@@ -1272,16 +1334,25 @@ unsafe extern "system" fn hook_create_font_indirect_a(logfont: *const LOGFONTA) 
         lfFaceName: [0u16; LF_FACESIZE as usize],
     };
 
-    let mb2wc = unsafe { orig!(ORIG_MB2WC, FnMb2Wc) };
-    unsafe {
-        mb2wc(
-            cp,
-            0,
-            src.lfFaceName.as_ptr() as PCSTR,
-            -1,
-            dst.lfFaceName.as_mut_ptr(),
-            LF_FACESIZE as i32,
-        );
+    let face_len = src
+        .lfFaceName
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(src.lfFaceName.len());
+    if face_len > 0 {
+        let mb2wc = unsafe { orig!(ORIG_MB2WC, FnMb2Wc) };
+        let written = unsafe {
+            mb2wc(
+                cp,
+                0,
+                src.lfFaceName.as_ptr() as PCSTR,
+                face_len as i32,
+                dst.lfFaceName.as_mut_ptr(),
+                (LF_FACESIZE as i32) - 1,
+            )
+        };
+        let end = (written.max(0) as usize).min(dst.lfFaceName.len() - 1);
+        dst.lfFaceName[end] = 0;
     }
 
     unsafe { CreateFontIndirectW(&dst) }
@@ -1297,9 +1368,19 @@ unsafe extern "system" fn hook_get_clipboard_data(format: u32) -> HANDLE {
     if format == CF_TEXT as u32 {
         let wide_handle = unsafe { orig(CF_UNICODETEXT as u32) };
         if !wide_handle.is_null() {
+            let max_units = unsafe { GlobalSize(wide_handle) } / 2;
             let wide = unsafe { GlobalLock(wide_handle) } as PCWSTR;
             if !wide.is_null() {
-                let converted = unsafe { wide_to_ansi(wide, config().codepage) };
+                let converted = if max_units > 0 {
+                    let raw = unsafe { std::slice::from_raw_parts(wide, max_units) };
+                    let len = raw.iter().position(|&u| u == 0).unwrap_or(raw.len());
+                    let mut out =
+                        unsafe { wide_slice_to_codepage_bytes(&raw[..len], config().codepage) };
+                    out.push(0);
+                    Some(out)
+                } else {
+                    None
+                };
                 unsafe { GlobalUnlock(wide_handle) };
                 if let Some(ansi) = converted {
                     let global = unsafe { GlobalAlloc(GHND, ansi.len()) };
@@ -1324,9 +1405,17 @@ unsafe extern "system" fn hook_set_clipboard_data(format: u32, mem: HANDLE) -> H
     bypass!(ORIG_SET_CLIPBOARD, FnSetClipboard, format, mem);
     let orig = unsafe { orig!(ORIG_SET_CLIPBOARD, FnSetClipboard) };
     if format == CF_TEXT as u32 && !mem.is_null() {
+        let max_bytes = unsafe { GlobalSize(mem) };
         let ansi = unsafe { GlobalLock(mem) } as PCSTR;
         if !ansi.is_null() {
-            let converted = unsafe { ansi_to_wide(ansi, config().codepage) };
+            let converted = if max_bytes > 0 {
+                let raw = unsafe { std::slice::from_raw_parts(ansi, max_bytes) };
+                let len = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                let capped = len.min(i32::MAX as usize) as i32;
+                unsafe { ansi_slice_to_wide(ansi, capped, config().codepage) }
+            } else {
+                None
+            };
             unsafe { GlobalUnlock(mem) };
             if let Some(wide) = converted {
                 let bytes = wide.len() * 2;
@@ -2253,11 +2342,11 @@ fn install() -> Result<(), retour::Error> {
 // ---------------------------------------------------------------------------
 
 #[unsafe(no_mangle)]
-pub extern "system" fn DllMain(_module: *mut c_void, reason: u32, _reserved: *mut c_void) -> BOOL {
+pub extern "system" fn DllMain(module: *mut c_void, reason: u32, _reserved: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
         ORIGINAL_ACP.store(unsafe { GetACP() }, Ordering::Relaxed);
         let _ = config();
-        let _ = dll_path();
+        init_dll_path(module as HMODULE);
         let _ = install();
     }
     TRUE
