@@ -55,7 +55,7 @@ function Find-GgmDll {
     }
 
     try {
-        $command = (Get-ItemProperty 'Registry::HKEY_CLASSES_ROOT\gamaniagames\shell\open\command' -ErrorAction Stop).'(default)'
+        $command = (Get-ItemProperty 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\gamaniagames\shell\open\command' -ErrorAction Stop).'(default)'
         if ($command -match '"([^"]+GGMWebStart\.exe)"') {
             $candidate = Join-Path (Split-Path $matches[1]) 'GGMWebStart.dll'
             if (Test-Path $candidate) { return $candidate }
@@ -93,8 +93,12 @@ $installer = ''
 $announced = ''
 try {
     $check = Invoke-RestMethod -Uri 'https://tw.beanfun.com/generic_handlers/CheckVersion.ashx' -TimeoutSec 20
-    $announced = $check.version
-    if ($check.url) { $installer = Split-Path $check.url -Leaf }
+    if ($check.version -is [string] -and $check.version -match '^[0-9]+(\.[0-9]+){1,3}$') {
+        $announced = $check.version
+    }
+    if ($check.url -is [string] -and $check.url -match '^https://tw\.beanfun\.com/ggm/(GGMSetup_[0-9]+(\.[0-9]+){1,3}\.exe)$') {
+        $installer = $matches[1]
+    }
 } catch {
     Write-Host "Could not reach beanfun to read the announced version." -ForegroundColor Yellow
 }
@@ -105,12 +109,12 @@ if ($announced -and $announced -ne $cv) {
     Write-Host ""
 }
 
-$fields = @()
-if ($installer) { $fields += "  `"installer`": `"$installer`"" }
-if ($Pin)       { $fields += "  `"override`": true" }
-$fields += "  `"cv`": `"$cv`""
-$fields += "  `"hash`": `"$hash`""
-$json = "{`n" + ($fields -join ",`n") + "`n}`n"
+$obj = [ordered]@{}
+if ($installer) { $obj['installer'] = $installer }
+if ($Pin)       { $obj['override']  = $true }
+$obj['cv']   = $cv
+$obj['hash'] = $hash
+$json = ($obj | ConvertTo-Json) + "`n"
 
 Write-Host "GGMWebStart.dll : $Dll"
 Write-Host "version         : $cv"
