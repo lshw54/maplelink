@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::services::account_storage::{DisplayOverrides, SavedAccount};
 
 const APP_TAG: &str = "MapleLink";
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
+const AAD_V2: &[u8] = b"MapleLink:v2:argon2id:aes-256-gcm";
 
 /// The decrypted payload carried by both envelope kinds.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -53,7 +54,7 @@ pub fn build_export(payload: &ExportPayload, passphrase: Option<&str>) -> Result
             let salt = random_bytes(16);
             let nonce = random_bytes(12);
             let key = derive_key(pass, &salt)?;
-            let ciphertext = aes_encrypt(&key, &nonce, &plain)?;
+            let ciphertext = aes_encrypt(&key, &nonce, &plain, Some(AAD_V2))?;
 
             let b64 = base64::engine::general_purpose::STANDARD;
             let envelope = serde_json::json!({
@@ -79,19 +80,49 @@ pub fn parse_import(data: &str, passphrase: Option<&str>) -> Result<ExportPayloa
     let value: serde_json::Value =
         serde_json::from_str(data).map_err(|e| format!("not a valid backup file: {e}"))?;
 
+    if !value.is_object() {
+        return Err("not a valid backup file: expected JSON object".to_string());
+    }
+
+    // Beanfun's own export uses parallel arrays — detect + convert it explicitly.
+    if value.get("accountList").is_some() {
+        return parse_beanfun(&value).ok_or_else(|| "bad Beanfun export file".to_string());
+    }
+
+    // MapleLink envelopes must carry valid metadata so unrelated JSON files
+    // (like package.json) are rejected instead of silently importing 0 accounts.
+    let app = value
+        .get("app")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "not a MapleLink backup file (missing 'app')".to_string())?;
+    if app != APP_TAG {
+        return Err(format!("unsupported backup app '{app}'"));
+    }
+    let version = value
+        .get("version")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| "not a MapleLink backup file (missing 'version')".to_string())?;
+    if version != 1 && version != 2 {
+        return Err(format!("unsupported backup version {version}"));
+    }
     let encrypted = value
         .get("encrypted")
         .and_then(|e| e.as_bool())
-        .unwrap_or(false);
+        .ok_or_else(|| "not a MapleLink backup file (missing boolean 'encrypted')".to_string())?;
 
     if !encrypted {
-        // Beanfun's own export uses parallel arrays — detect + convert it.
-        if value.get("accountList").is_some() {
-            return parse_beanfun(&value).ok_or_else(|| "bad Beanfun export file".to_string());
-        }
-        // Otherwise our own plaintext envelope (extra fields like app/version are
-        // ignored by ExportPayload).
         return serde_json::from_value(value).map_err(|e| format!("bad backup payload: {e}"));
+    }
+
+    if let Some(kdf) = value.get("kdf").and_then(|v| v.as_str()) {
+        if kdf != "argon2id" {
+            return Err(format!("unsupported backup kdf '{kdf}'"));
+        }
+    }
+    if let Some(cipher) = value.get("cipher").and_then(|v| v.as_str()) {
+        if cipher != "aes-256-gcm" {
+            return Err(format!("unsupported backup cipher '{cipher}'"));
+        }
     }
 
     let pass = passphrase.ok_or_else(|| "PASSPHRASE_REQUIRED".to_string())?;
@@ -105,11 +136,18 @@ pub fn parse_import(data: &str, passphrase: Option<&str>) -> Result<ExportPayloa
             .map_err(|e| format!("bad base64 for '{k}': {e}"))
     };
     let salt = get("salt")?;
+    if salt.len() < 16 {
+        return Err("backup salt too short".to_string());
+    }
     let nonce = get("nonce")?;
+    if nonce.len() != 12 {
+        return Err("backup nonce must be 12 bytes".to_string());
+    }
     let ciphertext = get("ciphertext")?;
 
     let key = derive_key(pass, &salt)?;
-    let plain = aes_decrypt(&key, &nonce, &ciphertext)?;
+    let aad = if version >= 2 { Some(AAD_V2) } else { None };
+    let plain = aes_decrypt(&key, &nonce, &ciphertext, aad)?;
     serde_json::from_slice(&plain).map_err(|e| format!("bad backup payload: {e}"))
 }
 
@@ -179,21 +217,45 @@ fn derive_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32], String> {
     Ok(key)
 }
 
-fn aes_encrypt(key: &[u8; 32], nonce: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    use aes_gcm::aead::{Aead, KeyInit};
+fn aes_encrypt(
+    key: &[u8; 32],
+    nonce: &[u8],
+    plaintext: &[u8],
+    aad: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
     use aes_gcm::{Aes256Gcm, Key, Nonce};
+    let nonce_arr: [u8; 12] = nonce
+        .try_into()
+        .map_err(|_| "invalid AES-GCM nonce length".to_string())?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let payload = Payload {
+        msg: plaintext,
+        aad: aad.unwrap_or(&[]),
+    };
     cipher
-        .encrypt(Nonce::from_slice(nonce), plaintext)
+        .encrypt(&Nonce::from(nonce_arr), payload)
         .map_err(|e| format!("encryption failed: {e}"))
 }
 
-fn aes_decrypt(key: &[u8; 32], nonce: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
-    use aes_gcm::aead::{Aead, KeyInit};
+fn aes_decrypt(
+    key: &[u8; 32],
+    nonce: &[u8],
+    ciphertext: &[u8],
+    aad: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
     use aes_gcm::{Aes256Gcm, Key, Nonce};
+    let nonce_arr: [u8; 12] = nonce
+        .try_into()
+        .map_err(|_| "invalid AES-GCM nonce length".to_string())?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let payload = Payload {
+        msg: ciphertext,
+        aad: aad.unwrap_or(&[]),
+    };
     cipher
-        .decrypt(Nonce::from_slice(nonce), ciphertext)
+        .decrypt(&Nonce::from(nonce_arr), payload)
         .map_err(|_| "WRONG_PASSPHRASE".to_string())
 }
 

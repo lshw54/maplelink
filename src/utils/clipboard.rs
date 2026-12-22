@@ -66,3 +66,23 @@ pub fn set_text(text: &str) -> bool {
 pub fn set_text(_text: &str) -> bool {
     false
 }
+
+/// Empty the Windows clipboard (used during Café Mode wipe and logout so copied
+/// OTPs or account IDs cannot be pasted by the next person on a shared PC).
+#[cfg(target_os = "windows")]
+pub fn clear() -> bool {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return false;
+        }
+        let ok = EmptyClipboard() != 0;
+        CloseClipboard();
+        ok
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn clear() -> bool {
+    false
+}

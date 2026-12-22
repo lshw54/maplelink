@@ -2,163 +2,149 @@
 //!
 //! When `cafe_mode` is on, closing MapleLink erases everything it stored on the
 //! machine so the next person starts from nothing: saved credentials, display
-//! overrides, config, logs, and the WebView2 login session.
+//! overrides, config, prefs, handoff/launch files, logs, clipboard, Bitwarden
+//! passkey profile/extensions, and WebView2 login sessions.
 //!
-//! Most of that can be deleted immediately — the files aren't locked while we
-//! run. The WebView2 session folder (`EBWebView`) is the exception: it stays
-//! locked until our process and its webview child processes have exited, so it's
-//! handed to a small detached helper that waits for us to quit and removes it
-//! afterwards.
+//! Files that stay locked until child processes exit (`EBWebView`, `passkey-profile`,
+//! `extensions`, and fallback `logs`) are handed to a small detached helper whose
+//! PowerShell script is a compile-time constant reading target paths solely from
+//! environment variables (zero command-string interpolation).
+
+use std::path::{Path, PathBuf};
 
 use crate::models::app_state::AppState;
 
-/// Erase all local user data for café mode. Safe to call on the window-close
-/// path — the immediate deletions are a handful of small files, and the locked
-/// WebView2 folder is deferred to a detached process.
-pub fn wipe_local_data(log_dir: &std::path::Path, state: &AppState) {
-    // Credential store + display overrides (DPAPI .dat/.key pairs) and config.
-    // Deliberately NOT announcement.json — it only records which announcement
-    // has been read (no user data), and wiping it would force every café user
-    // through the mandatory notice again.
-    let files = [
+/// Static PowerShell script used for post-exit cleanup. Never interpolates paths
+/// into `-Command`; reads PID and paths strictly from child environment variables
+/// so ASCII apostrophes, Unicode smart quotes (U+2018..U+201B), and `$` cannot
+/// break out of string literals.
+#[cfg(any(target_os = "windows", test))]
+const STATIC_WIPE_SCRIPT: &str = r#"
+$pidVal = 0;
+if ([int]::TryParse($env:MAPLELINK_WIPE_PID, [ref]$pidVal) -and $pidVal -gt 0) {
+    Wait-Process -Id $pidVal -ErrorAction SilentlyContinue;
+}
+Start-Sleep -Milliseconds 800;
+$count = 0;
+[void][int]::TryParse($env:MAPLELINK_WIPE_COUNT, [ref]$count);
+for ($i = 0; $i -lt $count; $i++) {
+    $p = [System.Environment]::GetEnvironmentVariable("MAPLELINK_WIPE_$i");
+    if ($p) {
+        Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue;
+    }
+}
+"#;
+
+/// Erase all local user data for café mode. Call after `log_service::shutdown_logging()`
+/// so `maplelink.log` can be removed immediately, with a post-exit fallback for
+/// WebView2 / extension / log directories.
+pub fn wipe_local_data(log_dir: &Path, data_dir: &Path, game_path: &str, state: &AppState) {
+    // 1. Clear Windows clipboard immediately so copied OTPs / account IDs cannot be pasted.
+    let _ = crate::utils::clipboard::clear();
+
+    // 2. Credential store (DPAPI .dat/.key + legacy .json), display overrides,
+    //    config, prefs, and web-launch / GGM handoff files.
+    //    Deliberately NOT `announcement.json` (contains only non-sensitive seen IDs).
+    let mut files: Vec<PathBuf> = vec![
         state.accounts_path.with_extension("dat"),
         state.accounts_path.with_extension("key"),
+        state.accounts_path.clone(),
         state.overrides_path.with_extension("dat"),
         state.overrides_path.with_extension("key"),
+        state.overrides_path.clone(),
         state.config_path.clone(),
+        data_dir.join("prefs.json"),
+        std::env::temp_dir().join("maplelink_launch.ini"),
     ];
+
+    if let Some(game_dir) = Path::new(game_path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        files.push(game_dir.join("maplelink_launch.ini"));
+    }
+    if let Some(local_app) = log_dir.parent() {
+        files.push(local_app.join("ggm_handoff"));
+        files.push(local_app.join("ggm_pending"));
+    }
+
     for f in &files {
-        match std::fs::remove_file(f) {
-            Ok(()) => tracing::info!("cafe wipe: removed {}", f.display()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => tracing::warn!("cafe wipe: could not remove {}: {e}", f.display()),
-        }
+        let _ = std::fs::remove_file(f);
     }
 
-    // Logs can contain account ids / OTPs, so they go too.
-    if let Err(e) = std::fs::remove_dir_all(log_dir) {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(
-                "cafe wipe: could not remove logs {}: {e}",
-                log_dir.display()
-            );
-        }
+    // 3. Flush & close log file handle first, then delete `log_dir` immediately.
+    crate::services::log_service::shutdown_logging();
+    let _ = std::fs::remove_dir_all(log_dir);
+
+    // 4. WebView2 profiles (`EBWebView`, `passkey-profile`), unpacked extensions,
+    //    incognito temp dirs, and fallback `log_dir` — deferred until process exit.
+    let mut deferred: Vec<PathBuf> = vec![
+        data_dir.join("EBWebView"),
+        data_dir.join("passkey-profile"),
+        data_dir.join("extensions"),
+        log_dir.to_path_buf(),
+        std::env::temp_dir()
+            .join("MapleLink")
+            .join("gamepass-incognito"),
+        std::env::temp_dir()
+            .join("MapleLink")
+            .join("recaptcha-incognito"),
+    ];
+    if let Some(local_app) = log_dir.parent() {
+        deferred.push(local_app.join("EBWebView"));
     }
 
-    // WebView2 session — locked until we exit, so defer it.
-    schedule_webview_wipe();
+    schedule_deferred_wipe(&deferred);
 }
 
 /// Spawn a detached helper that waits for THIS process to exit, then deletes the
-/// WebView2 session folder(s). Matches the locations the startup cleanup uses.
+/// locked WebView2 / extension / log folders using a constant script + env vars.
 #[cfg(target_os = "windows")]
-fn schedule_webview_wipe() {
+fn schedule_deferred_wipe(targets: &[PathBuf]) {
     use std::os::windows::process::CommandExt;
 
-    let pid = std::process::id();
-    let mut targets = Vec::new();
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        targets.push(format!("{local}\\com.maplelink.app\\EBWebView"));
-    }
-    if let Ok(roaming) = std::env::var("APPDATA") {
-        targets.push(format!("{roaming}\\com.maplelink.app\\EBWebView"));
-    }
     if targets.is_empty() {
         return;
     }
 
-    let script = webview_wipe_script(pid, &targets);
-
+    let ps = crate::utils::shell_open::windows_system_exe(r"WindowsPowerShell\v1.0\powershell.exe");
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
-    match std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &script,
-        ])
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-        .spawn()
-    {
-        Ok(child) => tracing::info!(
-            "cafe wipe: scheduled webview cleanup (helper pid={})",
-            child.id()
-        ),
-        Err(e) => tracing::warn!("cafe wipe: could not schedule webview cleanup: {e}"),
+
+    let mut cmd = std::process::Command::new(&ps);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        STATIC_WIPE_SCRIPT,
+    ])
+    .env("MAPLELINK_WIPE_PID", std::process::id().to_string())
+    .env("MAPLELINK_WIPE_COUNT", targets.len().to_string())
+    .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+
+    for (i, target) in targets.iter().enumerate() {
+        cmd.env(format!("MAPLELINK_WIPE_{i}"), target.as_os_str());
     }
+
+    let _ = cmd.spawn();
 }
 
 #[cfg(not(target_os = "windows"))]
-fn schedule_webview_wipe() {}
-
-/// The PowerShell one-liner the wipe helper runs: wait for us to exit, let the
-/// webview children follow, then delete each folder.
-///
-/// Paths are single-quoted, and any single quote inside them is doubled — the
-/// literal-string escape. The tail of each path is a fixed identifier but the
-/// head is the user profile, which can hold anything a Windows account name can,
-/// apostrophes included. Unescaped, the script is a *parse* error: PowerShell
-/// then runs none of it, not even the removes that would have been fine.
-fn webview_wipe_script(pid: u32, targets: &[String]) -> String {
-    let removes = targets
-        .iter()
-        .map(|t| {
-            let quoted = t.replace('\'', "''");
-            format!(
-                "Remove-Item -LiteralPath '{quoted}' -Recurse -Force -ErrorAction SilentlyContinue"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-
-    format!(
-        "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
-         Start-Sleep -Milliseconds 800; {removes}"
-    )
-}
+fn schedule_deferred_wipe(_targets: &[PathBuf]) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn wipe_script_quotes_each_target() {
-        let script = webview_wipe_script(
-            42,
-            &[r"C:\Users\bob\AppData\Local\com.maplelink.app\EBWebView".to_string()],
-        );
-        assert!(script.contains("Wait-Process -Id 42"));
-        assert!(script
-            .contains(r"-LiteralPath 'C:\Users\bob\AppData\Local\com.maplelink.app\EBWebView'"));
-    }
-
-    #[test]
-    fn wipe_script_escapes_an_apostrophe_in_the_profile_name() {
-        let script = webview_wipe_script(1, &[r"C:\Users\O'Brien\AppData\Local\x".to_string()]);
-        assert!(
-            script.contains(r"'C:\Users\O''Brien\AppData\Local\x'"),
-            "apostrophe not doubled: {script}"
-        );
-        // Every quote in the script must pair up, or PowerShell won't parse it.
-        assert_eq!(script.matches('\'').count() % 2, 0, "unbalanced: {script}");
-    }
-
-    #[test]
-    fn wipe_script_keeps_non_ascii_profile_names_verbatim() {
-        // The command line reaches PowerShell as UTF-16, so CJK and full-width
-        // punctuation need no special handling — but they must not be mangled.
-        let path = r"C:\Users\简体（管理員）\AppData\Local\com.maplelink.app\EBWebView";
-        let script = webview_wipe_script(1, &[path.to_string()]);
-        assert!(script.contains(path), "path altered: {script}");
-    }
-
-    #[test]
-    fn wipe_script_joins_multiple_targets() {
-        let script = webview_wipe_script(1, &["a".to_string(), "b".to_string()]);
-        assert_eq!(script.matches("Remove-Item").count(), 2);
-        assert!(script.contains("SilentlyContinue; Remove-Item -LiteralPath 'b'"));
+    fn static_wipe_script_never_interpolates_paths() {
+        // Static script uses env vars + -LiteralPath so neither ASCII quotes nor
+        // Unicode smart quotes (U+2018..U+201B) can ever inject PowerShell code.
+        assert!(STATIC_WIPE_SCRIPT.contains("MAPLELINK_WIPE_PID"));
+        assert!(STATIC_WIPE_SCRIPT.contains("MAPLELINK_WIPE_COUNT"));
+        assert!(STATIC_WIPE_SCRIPT.contains("Remove-Item -LiteralPath $p -Recurse -Force"));
+        assert!(!STATIC_WIPE_SCRIPT.contains('\''));
     }
 }

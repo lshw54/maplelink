@@ -108,7 +108,7 @@ impl MapleLinkApp {
                 app.otp_busy = false;
                 match res {
                     Ok(Ok(creds)) => {
-                        app.otp_by_account.insert(acct_id, creds);
+                        app.otp_by_account.insert((sid.clone(), acct_id), creds);
                         let msg = t(&app.config.language, "launcher.context.copied");
                         app.push_toast(msg, ToastKind::Success, cx);
                     }
@@ -152,9 +152,11 @@ impl MapleLinkApp {
         cx.spawn(async move |this, cx| {
             let state = rt.state.clone();
             let aid_c = account_id.clone();
+            let sid_c = sid.clone();
             let res = rt
                 .spawn(async move {
-                    let creds = acct_cmd::get_game_credentials(sid, aid_c.clone(), &state).await?;
+                    let creds =
+                        acct_cmd::get_game_credentials(sid_c, aid_c.clone(), &state).await?;
                     acct_cmd::copy_to_clipboard(format!("{aid_c}\n{}", creds.otp));
                     Ok::<acct_cmd::GameCredentialsDto, crate::models::error::ErrorDto>(creds)
                 })
@@ -164,7 +166,7 @@ impl MapleLinkApp {
                 app.dismiss_toast(tid, cx);
                 match res {
                     Ok(Ok(creds)) => {
-                        app.otp_by_account.insert(account_id, creds);
+                        app.otp_by_account.insert((sid.clone(), account_id), creds);
                         let msg = t(&app.config.language, "launcher.context.credentials_copied");
                         app.push_toast(msg, ToastKind::Success, cx);
                     }
@@ -258,7 +260,10 @@ impl MapleLinkApp {
         let Some(sid) = self.active_session_id.clone() else {
             return;
         };
-        let cached_otp = self.otp_by_account.get(&account_id).map(|c| c.otp.clone());
+        let cached_otp = self
+            .otp_by_account
+            .remove(&(sid.clone(), account_id.clone()))
+            .map(|c| c.otp);
         self.launching = true;
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
@@ -300,6 +305,7 @@ impl MapleLinkApp {
             let _ = auth_cmd::logout(sid_owned, &rt2.state).await;
         });
         self.sessions.retain(|s| s.session_id != sid);
+        self.otp_by_account.retain(|(s_id, _), _| s_id != sid);
         if self.active_session_id.as_deref() == Some(sid) {
             self.active_session_id = self.sessions.first().map(|s| s.session_id.clone());
             self.selected_account_id = self
@@ -307,8 +313,13 @@ impl MapleLinkApp {
                 .and_then(|s| s.game_accounts.first().map(|a| a.id.clone()));
         }
         if self.sessions.is_empty() {
+            self.otp_by_account.clear();
+            self.clear_transient_login_secrets(cx);
             self.page = Page::Login;
             self.adding_session = false;
+            if !self.config.cafe_mode {
+                self.load_saved_accounts_for_region(cx);
+            }
         }
         cx.notify();
     }
@@ -1628,6 +1639,7 @@ impl MapleLinkApp {
                                 if this.editing_tab_id.is_some() {
                                     this.commit_tab_rename(cx);
                                 }
+                                this.clear_transient_login_secrets(cx);
                                 this.adding_session = true;
                                 this.login_view = LoginView::Normal;
                                 this.navigate(Page::Login, window, cx);
@@ -2520,9 +2532,10 @@ impl MapleLinkApp {
         let current_otp = if is_tour_demo {
             Some("842916".to_string())
         } else {
-            self.selected_account_id
+            self.active_session_id
                 .as_ref()
-                .and_then(|id| self.otp_by_account.get(id))
+                .zip(self.selected_account_id.as_ref())
+                .and_then(|(sid, id)| self.otp_by_account.get(&(sid.clone(), id.clone())))
                 .map(|c| c.otp.clone())
         };
         let has_otp = current_otp.is_some();
@@ -2782,9 +2795,10 @@ impl MapleLinkApp {
         let current_otp = if is_tour_demo {
             Some("842916".to_string())
         } else {
-            self.selected_account_id
+            self.active_session_id
                 .as_ref()
-                .and_then(|id| self.otp_by_account.get(id))
+                .zip(self.selected_account_id.as_ref())
+                .and_then(|(sid, id)| self.otp_by_account.get(&(sid.clone(), id.clone())))
                 .map(|c| c.otp.clone())
         };
         let has_otp = current_otp.is_some();

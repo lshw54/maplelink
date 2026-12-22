@@ -64,25 +64,28 @@ pub fn is_process_name_running(name: &str) -> bool {
 
 /// Checks if a process with the given PID is still running.
 ///
-/// Uses a platform-specific approach:
-/// - On Windows: runs `tasklist /FI "PID eq <pid>"` and checks the output.
-/// - On other platforms: always returns `false` (Windows-only application).
+/// Uses native Win32 `OpenProcess` + `GetExitCodeProcess` on Windows (avoids
+/// spawning bare `tasklist` from an elevated process).
 pub fn is_process_running(pid: u32) -> bool {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .output()
-            .map(|output| {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                // tasklist CSV output contains the PID as a quoted field when the
-                // process exists. If no matching process is found the output
-                // contains "INFO: No tasks are running..." instead.
-                stdout.contains(&format!("\"{pid}\""))
-            })
-            .unwrap_or(false)
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        if pid == 0 {
+            return false;
+        }
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut exit_code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut exit_code);
+            CloseHandle(handle);
+            ok != 0 && exit_code == STILL_ACTIVE as u32
+        }
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -95,9 +98,8 @@ pub fn is_process_running(pid: u32) -> bool {
 
 /// Terminates a process by PID.
 ///
-/// Uses a platform-specific approach:
-/// - On Windows: runs `taskkill /PID <pid> /F`.
-/// - On other platforms: returns an error (Windows-only application).
+/// Uses native Win32 `OpenProcess(PROCESS_TERMINATE)` + `TerminateProcess`
+/// on Windows, falling back to `%SystemRoot%\System32\taskkill.exe`.
 ///
 /// # Errors
 ///
@@ -106,12 +108,32 @@ pub async fn terminate_process(pid: u32) -> Result<(), ProcessError> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let output = Command::new("taskkill")
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, TerminateProcess, PROCESS_TERMINATE,
+        };
+
+        let terminated = unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !handle.is_null() {
+                let ok = TerminateProcess(handle, 1) != 0;
+                CloseHandle(handle);
+                ok
+            } else {
+                false
+            }
+        };
+        if terminated {
+            return Ok(());
+        }
+
+        let taskkill = crate::utils::shell_open::windows_system_exe("taskkill.exe");
+        let output = Command::new(&taskkill)
             .args(["/PID", &pid.to_string(), "/F"])
             .creation_flags(0x08000000) // CREATE_NO_WINDOW
             .output()
             .map_err(|e| ProcessError::SpawnFailed {
-                path: "taskkill".to_string(),
+                path: taskkill.display().to_string(),
                 reason: e.to_string(),
             })?;
 

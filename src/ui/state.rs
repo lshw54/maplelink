@@ -274,8 +274,8 @@ pub struct ToolboxUiData {
     pub detecting_game_path: bool,
 }
 
-/// Helper structs re-exported for subviews
-pub type CredMap = std::collections::HashMap<String, GameCredentialsDto>;
+/// Helper structs re-exported for subviews (session-scoped `(session_id, account_id)` -> OTP)
+pub type CredMap = std::collections::HashMap<(String, String), GameCredentialsDto>;
 pub type ClassicAccountsOpt = Option<Vec<ClassicAccount>>;
 pub type ClassicCheckOpt = Option<ClassicCheck>;
 pub type RenameCheckOpt = Option<BeanfunRenameCheck>;

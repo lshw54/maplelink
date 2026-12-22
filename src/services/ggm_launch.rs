@@ -51,6 +51,12 @@ const SPARE_TTL: Duration = Duration::from_secs(30);
 /// launch in progress rather than starting its own.
 static SPARE: Mutex<Option<Spare>> = Mutex::const_new(None);
 
+/// Clear any cached spare GGM OTP credentials (called on logout and shutdown).
+pub async fn clear_spare() {
+    let mut spare = SPARE.lock().await;
+    *spare = None;
+}
+
 /// Start a TW game through the game manager and return the credentials it got.
 pub async fn credentials_via_ggm(
     client: &reqwest::Client,

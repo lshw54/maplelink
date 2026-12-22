@@ -72,10 +72,9 @@ pub fn reset_webview_data() -> Result<(), ErrorDto> {
             let _ = std::fs::remove_dir_all(app_local.join("EBWebView"));
         }
         if let Ok(roaming) = std::env::var("APPDATA") {
-            let eb = std::path::Path::new(&roaming)
-                .join("com.maplelink.app")
-                .join("EBWebView");
-            let _ = std::fs::remove_dir_all(eb);
+            let app_roaming = std::path::Path::new(&roaming).join("com.maplelink.app");
+            let _ = std::fs::remove_dir_all(app_roaming.join("EBWebView"));
+            let _ = std::fs::remove_dir_all(app_roaming.join("passkey-profile"));
         }
     }
     Ok(())
@@ -226,11 +225,8 @@ pub async fn import_data(
     state: &AppState,
 ) -> Result<usize, ErrorDto> {
     let result = do_import(&path, passphrase.as_deref(), state).await;
-    let retryable = matches!(
-        result.as_ref().err().map(|e| e.code.as_str()),
-        Some("IMPORT_PASSPHRASE_REQUIRED") | Some("IMPORT_WRONG_PASSPHRASE")
-    );
-    if !retryable {
+    // Only dispose of the user's backup file when the import actually succeeded!
+    if result.is_ok() {
         dispose_import_file(&path, &disposal).await;
     }
     result
@@ -238,7 +234,6 @@ pub async fn import_data(
 
 async fn dispose_import_file(path: &str, disposal: &str) {
     match disposal {
-        "keep" => {}
         "recycle" => {
             let p = path.to_string();
             let res = tokio::task::spawn_blocking(move || trash::delete(&p)).await;
@@ -246,19 +241,40 @@ async fn dispose_import_file(path: &str, disposal: &str) {
                 tracing::warn!("could not move import file {path} to recycle bin: {e}");
             }
         }
-        _ => {
+        "delete" => {
             if let Err(e) = tokio::fs::remove_file(path).await {
                 tracing::warn!("could not delete import file {path}: {e}");
             }
         }
+        _ => {}
     }
 }
+
+const MAX_IMPORT_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
 async fn do_import(
     path: &str,
     passphrase: Option<&str>,
     state: &AppState,
 ) -> Result<usize, ErrorDto> {
+    let meta = tokio::fs::metadata(path).await.map_err(|e| ErrorDto {
+        code: "SYS_IMPORT_READ_FAILED".to_string(),
+        message: format!("failed to inspect backup file: {e}"),
+        category: ErrorCategory::FileSystem,
+        details: None,
+    })?;
+    if meta.len() > MAX_IMPORT_FILE_BYTES {
+        return Err(ErrorDto {
+            code: "SYS_IMPORT_TOO_LARGE".to_string(),
+            message: format!(
+                "backup file exceeds {} MiB limit",
+                MAX_IMPORT_FILE_BYTES / (1024 * 1024)
+            ),
+            category: ErrorCategory::Configuration,
+            details: None,
+        });
+    }
+
     let contents = tokio::fs::read_to_string(path)
         .await
         .map_err(|e| ErrorDto {
@@ -284,12 +300,12 @@ async fn do_import(
         })?;
 
     {
-        let mut accounts = state.saved_accounts.write().await;
+        let mut merged = state.saved_accounts.read().await.clone();
         for imported in &payload.accounts {
-            accounts.retain(|a| !(a.region == imported.region && a.account == imported.account));
-            accounts.push(imported.clone());
+            merged.retain(|a| !(a.region == imported.region && a.account == imported.account));
+            merged.push(imported.clone());
         }
-        crate::services::account_storage::save_accounts(&state.accounts_path, &accounts)
+        crate::services::account_storage::save_accounts(&state.accounts_path, &merged)
             .await
             .map_err(|e| ErrorDto {
                 code: "SYS_IMPORT_SAVE_FAILED".to_string(),
@@ -297,17 +313,18 @@ async fn do_import(
                 category: ErrorCategory::FileSystem,
                 details: None,
             })?;
+        *state.saved_accounts.write().await = merged;
     }
 
     {
-        let mut ov = state.display_overrides.write().await;
+        let mut merged_ov = state.display_overrides.read().await.clone();
         for (k, v) in &payload.display_overrides.names {
-            ov.names.insert(k.clone(), v.clone());
+            merged_ov.names.insert(k.clone(), v.clone());
         }
         if !payload.display_overrides.order.is_empty() {
-            ov.order = payload.display_overrides.order.clone();
+            merged_ov.order = payload.display_overrides.order.clone();
         }
-        crate::services::account_storage::save_display_overrides(&state.overrides_path, &ov)
+        crate::services::account_storage::save_display_overrides(&state.overrides_path, &merged_ov)
             .await
             .map_err(|e| ErrorDto {
                 code: "SYS_IMPORT_SAVE_FAILED".to_string(),
@@ -315,6 +332,7 @@ async fn do_import(
                 category: ErrorCategory::FileSystem,
                 details: None,
             })?;
+        *state.display_overrides.write().await = merged_ov;
     }
 
     tracing::info!("imported {} accounts from {path}", payload.accounts.len());
@@ -521,7 +539,28 @@ pub async fn check_beanfun_rename(
     Ok(crate::services::exe_rename_service::check(&state.http_client, dismissed).await)
 }
 
-pub fn apply_beanfun_rename() -> Result<(), ErrorDto> {
+pub async fn apply_beanfun_rename(rt: &AppRuntime) -> Result<(), ErrorDto> {
+    // Only wipe/teardown after verifying we aren't already named Beanfun.exe and no collision exists.
+    if let Ok(cur) = std::env::current_exe() {
+        let same = cur
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("Beanfun.exe"));
+        if !same {
+            if let Some(dir) = cur.parent() {
+                if dir.join("Beanfun.exe").exists() {
+                    return Err(ErrorDto {
+                        code: "SYS_RENAME_FAILED".to_string(),
+                        message: "Beanfun.exe already exists in the application directory"
+                            .to_string(),
+                        category: ErrorCategory::Process,
+                        details: None,
+                    });
+                }
+            }
+        }
+    }
+    rt.prepare_quit_async().await;
     crate::services::exe_rename_service::rename_to_beanfun_and_relaunch().map_err(|e| {
         ErrorDto {
             code: "SYS_RENAME_FAILED".to_string(),

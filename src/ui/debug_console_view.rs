@@ -89,8 +89,11 @@ fn mask_sensitive(s: &str) -> String {
     let s = RE_BF_TOKEN.replace_all(&s, |caps: &regex::Captures| {
         let p = &caps[1];
         let v = &caps[2];
-        if v.len() >= 6 {
-            format!("{p}{}***{}", &v[..4], &v[v.len() - 2..])
+        let chars: Vec<char> = v.chars().collect();
+        if chars.len() >= 6 {
+            let head: String = chars[..4].iter().collect();
+            let tail: String = chars[chars.len() - 2..].iter().collect();
+            format!("{p}{head}***{tail}")
         } else {
             format!("{p}***")
         }

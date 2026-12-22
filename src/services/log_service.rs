@@ -6,13 +6,106 @@
 //! so that development output is preserved alongside persistent log files.
 
 use std::collections::VecDeque;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 
+use regex::Regex;
 use rolling_file::{BasicRollingFileAppender, RollingConditionBasic};
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 use crate::runtime::{AppEvent, AppRuntime, LogEntry};
+
+/// Background writer guard kept alive until explicit shutdown (e.g., Café Mode wipe),
+/// so Windows releases the `maplelink.log` handle cleanly before deleting `log_dir`.
+static LOG_GUARD: LazyLock<Mutex<Option<tracing_appender::non_blocking::WorkerGuard>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Flush and close the background file log writer so `maplelink.log` can be
+/// deleted cleanly on Windows (e.g., during Café Mode wipe).
+pub fn shutdown_logging() {
+    if let Ok(mut guard) = LOG_GUARD.lock() {
+        let _ = guard.take();
+    }
+}
+
+static RE_SECRET_KV: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(\b(?:bfWebToken|WebToken|web_token|SecretCode|skey|pSKey|akey|otp|password|passwd|auth_key)\s*[=:]\s*)([^\s;,&\x22'\r\n]+)",
+    )
+    .unwrap()
+});
+static RE_BEANFUN_ARGS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(\bBeanFun\s+)(\S+)(\s+)(\S+)").unwrap());
+static RE_GAME_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(T9|HK)[a-zA-Z0-9]{6,}\b").unwrap());
+static RE_LONG_HEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b[0-9a-fA-F]{24,}\b").unwrap());
+static RE_EMAIL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b").unwrap());
+
+/// Scrub sensitive credentials (OTPs, session tokens, SecretCode, BeanFun launch args,
+/// emails, game IDs) using UTF-8 char-boundary-safe slicing so disk logs and the
+/// in-memory ring buffer never persist raw secrets.
+pub fn redact_secrets(input: &str) -> String {
+    let s = RE_SECRET_KV.replace_all(input, |caps: &regex::Captures| {
+        format!("{}[REDACTED]", &caps[1])
+    });
+    let s = RE_BEANFUN_ARGS.replace_all(&s, |caps: &regex::Captures| {
+        format!("{}[REDACTED]{}[REDACTED]", &caps[1], &caps[3])
+    });
+    let s = RE_GAME_ID.replace_all(&s, |caps: &regex::Captures| {
+        let m = &caps[0];
+        let chars: Vec<char> = m.chars().collect();
+        if chars.len() >= 6 {
+            let head: String = chars[..4].iter().collect();
+            let tail: String = chars[chars.len() - 2..].iter().collect();
+            format!("{head}***{tail}")
+        } else {
+            "***".to_string()
+        }
+    });
+    let s = RE_LONG_HEX.replace_all(&s, |caps: &regex::Captures| {
+        let m = &caps[0];
+        let chars: Vec<char> = m.chars().collect();
+        if chars.len() >= 12 {
+            let head: String = chars[..6].iter().collect();
+            let tail: String = chars[chars.len() - 4..].iter().collect();
+            format!("{head}***{tail}")
+        } else {
+            "***".to_string()
+        }
+    });
+    let s = RE_EMAIL.replace_all(&s, |caps: &regex::Captures| {
+        let m = &caps[0];
+        if let Some((local, domain)) = m.split_once('@') {
+            let prefix: String = local.chars().take(2).collect();
+            format!("{prefix}***@{domain}")
+        } else {
+            "***".to_string()
+        }
+    });
+    s.into_owned()
+}
+
+/// Wrapper writer that redacts secrets before handing formatted log lines to the
+/// underlying rolling file writer.
+struct RedactingWriter<W> {
+    inner: W,
+}
+
+impl<W: Write> Write for RedactingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let text = String::from_utf8_lossy(buf);
+        let scrubbed = redact_secrets(&text);
+        self.inner.write_all(scrubbed.as_bytes())?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
 
 /// In-memory ring buffer holding the most recent log entries for instant
 /// zero-I/O rendering in the native GPUI Debug Console.
@@ -85,7 +178,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RingBufferLayer {
             timestamp: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
             level: meta.level().as_str().to_string(),
             target: meta.target().to_string(),
-            message: full_msg,
+            message: redact_secrets(&full_msg),
         };
 
         if let Ok(mut q) = RECENT_LOGS.lock() {
@@ -145,12 +238,17 @@ pub fn init_logging(log_dir: &Path) -> Result<(), String> {
         BasicRollingFileAppender::new(log_file_path, rolling_condition, MAX_RETAINED_FILES)
             .map_err(|e| e.to_string())?;
 
-    // Wrap in non-blocking writer so logging never blocks the caller.
-    let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
+    // Wrap in redacting + non-blocking writer so secrets are scrubbed on disk
+    // and logging never blocks the caller.
+    let (non_blocking, guard) = tracing_appender::non_blocking(RedactingWriter {
+        inner: file_appender,
+    });
 
-    // Leak the guard so the background writer lives for the entire process.
-    // This is intentional — the writer must outlive all tracing calls.
-    std::mem::forget(_guard);
+    // Store the guard so shutdown_logging() can flush & close `maplelink.log`
+    // before Café Mode deletes `log_dir`.
+    if let Ok(mut slot) = LOG_GUARD.lock() {
+        *slot = Some(guard);
+    }
 
     // Environment-based filter: honours RUST_LOG, defaults to "info".
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));

@@ -64,17 +64,10 @@ pub async fn login(
     let session = match login_result {
         Ok(s) => s,
         Err(beanfun_service::LoginError::Auth(AuthError::TotpRequired { partial_session })) => {
-            *ss.session.write().await = Some(*partial_session);
+            let stored = (*partial_session).clone();
+            *ss.session.write().await = Some(stored);
             tracing::info!("login requires TOTP verification");
-            return Err(to_dto(AuthError::TotpRequired {
-                partial_session: Box::new(
-                    ss.session
-                        .read()
-                        .await
-                        .clone()
-                        .unwrap_or_else(|| panic!("partial session was just stored")),
-                ),
-            }));
+            return Err(to_dto(AuthError::TotpRequired { partial_session }));
         }
         Err(beanfun_service::LoginError::Auth(AuthError::AdvanceCheckRequired { url })) => {
             tracing::info!("login requires advance check");
@@ -437,6 +430,8 @@ pub async fn logout(session_id: String, state: &AppState) -> Result<(), ErrorDto
     }
 
     state.remove_session(&session_id).await;
+    crate::services::ggm_launch::clear_spare().await;
+    let _ = crate::utils::clipboard::clear();
     tracing::info!("session {session_id} logged out and removed");
     Ok(())
 }
@@ -539,7 +534,11 @@ pub async fn get_last_saved_account(
     );
     let result = picked.map(|a| LastSavedAccountDto {
         account: a.account.clone(),
-        password: a.password.clone(),
+        password: if a.remember_password {
+            a.password.clone()
+        } else {
+            String::new()
+        },
         remember_password: a.remember_password,
         verify_info: a.verify_info.clone(),
     });
@@ -573,7 +572,11 @@ pub async fn get_saved_account_detail(
     let result = crate::services::account_storage::get_account(&accounts, &region_str, &account)
         .map(|a| LastSavedAccountDto {
             account: a.account.clone(),
-            password: a.password.clone(),
+            password: if a.remember_password {
+                a.password.clone()
+            } else {
+                String::new()
+            },
             remember_password: a.remember_password,
             verify_info: a.verify_info.clone(),
         });
@@ -595,7 +598,14 @@ pub async fn save_verify_info(
     verify_info: String,
     state: &AppState,
 ) -> Result<(), ErrorDto> {
-    let region = state.config.read().await.region.clone();
+    let (region, cafe_mode) = {
+        let cfg = state.config.read().await;
+        (cfg.region.clone(), cfg.cafe_mode)
+    };
+    if cafe_mode {
+        tracing::info!("save_verify_info skipped in café mode");
+        return Ok(());
+    }
     let region_str = format!("{region:?}");
 
     {
@@ -673,7 +683,14 @@ pub async fn save_login_credentials(
     remember_password: bool,
     state: &AppState,
 ) -> Result<(), ErrorDto> {
-    let region = state.config.read().await.region.clone();
+    let (region, cafe_mode) = {
+        let cfg = state.config.read().await;
+        (cfg.region.clone(), cfg.cafe_mode)
+    };
+    if cafe_mode {
+        tracing::info!("save_login_credentials skipped in café mode");
+        return Ok(());
+    }
     let region_str = format!("{region:?}");
 
     {

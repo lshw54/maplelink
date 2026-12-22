@@ -566,7 +566,8 @@ fn spawn_capture(
 #[cfg(target_os = "windows")]
 fn kill_tree(pid: u32) {
     use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("taskkill")
+    let taskkill = crate::utils::shell_open::windows_system_exe("taskkill.exe");
+    let _ = std::process::Command::new(&taskkill)
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .output();
@@ -578,7 +579,8 @@ fn kill_tree(pid: u32) {
 #[cfg(target_os = "windows")]
 fn kill_image(name: &str) {
     use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("taskkill")
+    let taskkill = crate::utils::shell_open::windows_system_exe("taskkill.exe");
+    let _ = std::process::Command::new(&taskkill)
         .args(["/IM", name, "/T", "/F"])
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .output();
@@ -617,10 +619,9 @@ pub async fn test_gamania() -> String {
 /// normal UI.
 pub fn run_intercept(creds: InterceptCreds, quiet: bool) {
     tracing::info!(
-        account = %creds.account,
         otp_len = creds.otp.len(),
+        argc = creds.raw_args.len(),
         quiet,
-        raw_args = ?creds.raw_args,
         "web-launch interception: handling beanfun game start"
     );
 
@@ -773,8 +774,12 @@ fn load_game_path() -> Option<String> {
 }
 
 /// Write `account`/`otp` to a file next to the game (or temp) so an external
-/// script can read them. Overwritten each launch; the OTP is single-use.
+/// script can read them. Overwritten each launch; skipped in Café Mode.
 fn write_creds_file(creds: &InterceptCreds, game_path: Option<&str>) {
+    if load_cafe_mode_enabled() {
+        tracing::info!("web-launch: skipping credentials file write in café mode");
+        return;
+    }
     let dir = game_path
         .and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(std::env::temp_dir);
@@ -786,6 +791,17 @@ fn write_creds_file(creds: &InterceptCreds, game_path: Option<&str>) {
     }
 }
 
+fn load_cafe_mode_enabled() -> bool {
+    let path = crate::runtime::AppDirs::resolve()
+        .config_dir
+        .join("config.ini");
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| crate::core::config_parser::parse_ini(&raw).ok())
+        .map(|cfg| cfg.cafe_mode)
+        .unwrap_or(false)
+}
+
 /// Launch the real game with the beanfun-supplied args. When the system locale
 /// isn't Traditional Chinese, route through Locale Remulator (LRProc.exe) — the
 /// same as the normal launch path — otherwise MapleStory TW won't start.
@@ -794,7 +810,7 @@ fn launch_game(game_path: &str, raw_args: &[String]) -> bool {
     tracing::info!(
         system_zh_tw = zh_tw,
         exe = game_path,
-        args = ?raw_args,
+        argc = raw_args.len(),
         "web-launch: launching game"
     );
     if !zh_tw {

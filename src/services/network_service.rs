@@ -183,7 +183,8 @@ fn parse_pconline_json(body: &str) -> Option<(String, String)> {
     let trimmed = body.trim();
     let start = trimmed.find('{')?;
     let end = trimmed.rfind('}')?;
-    let v: serde_json::Value = serde_json::from_str(&trimmed[start..=end]).ok()?;
+    let slice = trimmed.get(start..=end)?;
+    let v: serde_json::Value = serde_json::from_str(slice).ok()?;
     let ip = v
         .get("ip")
         .and_then(|s| s.as_str())

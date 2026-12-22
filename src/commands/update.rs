@@ -72,13 +72,15 @@ pub async fn test_github_access(rt: &AppRuntime) -> Result<bool, ErrorDto> {
     Ok(update_service::test_github_connectivity(&rt.state.http_client, github_hosts).await)
 }
 
-pub async fn restart_app() -> Result<(), ErrorDto> {
+pub async fn restart_app(rt: &AppRuntime) -> Result<(), ErrorDto> {
     let exe = std::env::current_exe().map_err(|e| ErrorDto {
         code: "UPD_RESTART_FAILED".to_string(),
         message: format!("failed to get exe path: {e}"),
         category: crate::models::error::ErrorCategory::Update,
         details: None,
     })?;
+
+    rt.prepare_quit_async().await;
 
     std::process::Command::new(&exe)
         .spawn()

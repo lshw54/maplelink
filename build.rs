@@ -8,6 +8,10 @@ fn main() {
 
     #[cfg(target_os = "windows")]
     {
+        // Restrict static DLL imports to System32 (mitigates DLL search-order hijacking
+        // when portable MapleLink.exe runs from user-writable folders like Downloads).
+        println!("cargo:rustc-link-arg=/DEPENDENTLOADFLAG:0x800");
+
         build_and_embed_locale_hook();
 
         // Note: `gpui` already embeds a Windows manifest (PerMonitorV2 DPI,

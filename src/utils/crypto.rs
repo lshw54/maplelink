@@ -34,7 +34,7 @@ pub fn des_ecb_decrypt_hex(hex_ciphertext: &str, key_ascii: &str) -> Option<Stri
     let cipher = Des::new_from_slice(&key_bytes).ok()?;
 
     let ciphertext = decode_hex(hex_ciphertext)?;
-    if ciphertext.len() % 8 != 0 {
+    if ciphertext.is_empty() || ciphertext.len() % 8 != 0 {
         return None;
     }
 

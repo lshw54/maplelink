@@ -1246,8 +1246,9 @@ impl MapleLinkApp {
                                     primary_btn("upd-restart", t(lang, "update.restart"), p, false)
                                         .on_click(cx.listener(|this, _, _, _| {
                                             let rt = this.rt.clone();
+                                            let rt_c = rt.clone();
                                             rt.spawn(async move {
-                                                let _ = upd_cmd::restart_app().await;
+                                                let _ = upd_cmd::restart_app(&rt_c).await;
                                             });
                                         })),
                                 )
@@ -1381,8 +1382,11 @@ impl MapleLinkApp {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let rt = this.rt.clone();
                                     cx.spawn(async move |this, cx| {
+                                        let rt_c = rt.clone();
                                         let res = rt
-                                            .spawn(async move { sys_cmd::apply_beanfun_rename() })
+                                            .spawn(async move {
+                                                sys_cmd::apply_beanfun_rename(&rt_c).await
+                                            })
                                             .await;
                                         if let Ok(Err(e)) = res {
                                             let _ = this.update(cx, |app, cx| {
@@ -1841,6 +1845,7 @@ impl MapleLinkApp {
                             danger_btn("cafe-yes", t(lang, "login.cafe_confirm_enable"), p)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_cafe_confirm = false;
+                                    this.remember_password = false;
                                     this.set_config_field("cafeMode", "true", cx);
                                     cx.notify();
                                 })),
@@ -2814,14 +2819,14 @@ impl MapleLinkApp {
                                 false,
                             )
                             .h(px(32.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, _, _| {
                                 this.toolbox.confirm_reset_webview = false;
                                 let _ = sys_cmd::reset_webview_data();
                                 let rt = this.rt.clone();
+                                let rt_c = rt.clone();
                                 rt.spawn(async move {
-                                    let _ = upd_cmd::restart_app().await;
+                                    let _ = upd_cmd::restart_app(&rt_c).await;
                                 });
-                                cx.quit();
                             })),
                         ),
                 ),
