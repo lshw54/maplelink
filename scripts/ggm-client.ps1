@@ -96,7 +96,7 @@ try {
     if ($check.version -is [string] -and $check.version -match '^[0-9]+(\.[0-9]+){1,3}$') {
         $announced = $check.version
     }
-    if ($check.url -is [string] -and $check.url -match '^https://tw\.beanfun\.com/ggm/(GGMSetup_[0-9]+(\.[0-9]+){1,3}\.exe)$') {
+    if ($check.url -is [string] -and $check.url -match '^https://(?:tw\.beanfun\.com|tw\.games\.gamania\.com)/ggm/(GGMSetup_[0-9]+(\.[0-9]+){1,3}\.exe)$') {
         $installer = $matches[1]
     }
 } catch {
