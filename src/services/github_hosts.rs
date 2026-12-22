@@ -123,12 +123,43 @@ fn is_github_domain(host: &str) -> bool {
     })
 }
 
+/// Reject non-public, private, link-local, loopback, multicast, CGNAT, and
+/// IPv4-mapped/compatible non-public addresses from untrusted hosts mirrors.
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || o[0] == 0
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+                || (o[0] == 198 && (18..=19).contains(&o[1]))
+                || o[0] >= 240)
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] == 0x0064 && s[1] == 0xff9b)
+                || s[0] == 0x2002
+                || v6.to_ipv4_mapped().is_some_and(|m| !is_public_ip(m.into()))
+                || v6.to_ipv4().is_some_and(|m| !is_public_ip(m.into())))
+        }
+    }
+}
+
 /// Parse hosts-file syntax into a domain → IPs map, keeping only GitHub
-/// domains.
-///
-/// Blank lines, `#` comments, and blackhole entries (`0.0.0.0`, loopback) are
-/// dropped — the last of those would otherwise cut off the very domain we are
-/// trying to reach.
+/// domains and verified public IP addresses.
 pub fn parse(body: &str) -> HostsMap {
     let mut map: HostsMap = HashMap::new();
 
@@ -142,7 +173,7 @@ pub fn parse(body: &str) -> HostsMap {
         let Some(ip) = parts.next().and_then(|p| p.parse::<IpAddr>().ok()) else {
             continue;
         };
-        if ip.is_unspecified() || ip.is_loopback() {
+        if !is_public_ip(ip) {
             continue;
         }
 
@@ -350,8 +381,9 @@ pub async fn load(client: &reqwest::Client, mirrors: &[&str]) -> HostsMap {
     let (fetched, resolved) =
         futures_util::future::join(fetch_list(client, mirrors), resolve_over_doh(client)).await;
 
-    let mut map = fetched;
-    merge(&mut map, resolved);
+    // Prioritize DoH-verified GITHUB_NETS entries ahead of untrusted hosts mirrors.
+    let mut map = resolved;
+    merge(&mut map, fetched);
     map
 }
 

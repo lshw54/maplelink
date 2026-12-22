@@ -660,13 +660,28 @@ pub(super) fn url_host(region: &Region) -> &'static str {
 /// reqwest hands the raw bytes through. Sniff the gzip magic rather than trust
 /// the `Content-Encoding` header, which is what the original did too.
 async fn read_gamezone_body(resp: reqwest::Response, url: &str) -> Result<String, LoginError> {
-    let bytes = resp.bytes().await.map_err(|e| map_reqwest_error(url, e))?;
+    const MAX_RAW_BYTES: u64 = 4 * 1024 * 1024;
+    const MAX_DECOMPRESSED_BYTES: u64 = 8 * 1024 * 1024;
+    let safe_url = url.split('?').next().unwrap_or(url);
+    let bytes = crate::services::http_util::read_capped(resp, MAX_RAW_BYTES)
+        .await
+        .map_err(|reason| {
+            LoginError::Network(NetworkError::ConnectionFailed {
+                url: format!("{safe_url} ({reason})"),
+            })
+        })?;
     let bytes = if bytes.starts_with(&[0x1f, 0x8b]) {
         use std::io::Read;
-        let mut out = Vec::with_capacity(bytes.len() * 4);
-        flate2::read::GzDecoder::new(&bytes[..])
+        let mut out = Vec::with_capacity((bytes.len() * 4).min(MAX_DECOMPRESSED_BYTES as usize));
+        let mut limited = flate2::read::GzDecoder::new(&bytes[..]).take(MAX_DECOMPRESSED_BYTES + 1);
+        limited
             .read_to_end(&mut out)
             .map_err(|e| parse_error_str(&format!("gunzip of gamezone response failed: {e}")))?;
+        if out.len() as u64 > MAX_DECOMPRESSED_BYTES {
+            return Err(parse_error_str(
+                "gunzip of gamezone response exceeded limit",
+            ));
+        }
         out
     } else {
         bytes.to_vec()
@@ -828,7 +843,7 @@ async fn hk_login_with_session_key(
         "HK login POST final_url={}, body_len={}, body_preview={}",
         final_url,
         response_body.len(),
-        &response_body[..response_body.len().min(500)]
+        preview_text(&response_body, 500)
     );
 
     // Step 4: Check response
@@ -965,7 +980,7 @@ pub async fn hk_totp_verify_with_session(
         "TOTP POST final_url={}, body_len={}, body_preview={}",
         final_url,
         response_body.len(),
-        &response_body[..response_body.len().min(500)]
+        preview_text(&response_body, 500)
     );
 
     let web_token =
@@ -1004,10 +1019,7 @@ async fn hk_get_accounts(
     // Read bfWebToken from shared cookie jar
     let web_token = read_bf_web_token(cookie_jar, host);
 
-    tracing::trace!(
-        "bfWebToken from jar: '{}'",
-        &web_token[..web_token.len().min(20)]
-    );
+    tracing::trace!("bfWebToken from jar: len={}", web_token.len());
 
     if web_token.is_empty() {
         return Err(LoginError::Auth(AuthError::InvalidCredentials {
@@ -1023,9 +1035,9 @@ async fn hk_get_accounts(
     );
     let auth_resp = http_get_text(client, &auth_url).await?;
     tracing::trace!(
-        "auth.aspx response length={}, last 500: {}",
+        "auth.aspx response length={}, tail_preview={}",
         auth_resp.len(),
-        &auth_resp[auth_resp.len().saturating_sub(500)..]
+        tail_preview(&auth_resp, 500)
     );
 
     // Step 2: Account list page
@@ -1037,9 +1049,9 @@ async fn hk_get_accounts(
     let list_html = http_get_text(client, &list_url).await?;
 
     tracing::trace!(
-        "HK account list HTML length={}, last 3000 chars:\n{}",
+        "HK account list HTML length={}, tail_preview:\n{}",
         list_html.len(),
-        &list_html[list_html.len().saturating_sub(3000)..]
+        tail_preview(&list_html, 1000)
     );
 
     // Step 3: Parse accounts from HTML
@@ -1214,9 +1226,10 @@ async fn hk_get_otp(
         return Err(parse_error_str("OTP data too short for DES key"));
     }
 
-    // Step 9: DES decrypt
-    let des_key = &data[..8];
-    let encrypted = &data[8..];
+    // Step 9: DES decrypt (UTF-8 char-boundary safe)
+    let Some((des_key, encrypted)) = data.split_at_checked(8) else {
+        return Err(parse_error_str("OTP data invalid DES key boundary"));
+    };
     let otp = des_ecb_decrypt_hex(encrypted, des_key).ok_or_else(|| {
         LoginError::Auth(AuthError::InvalidCredentials {
             reason: "OTP decryption failed".into(),
@@ -1252,7 +1265,11 @@ async fn hk_get_session_key(client: &Client) -> Result<String, LoginError> {
     );
 
     parse_hk_session_key_html(&html).inspect_err(|_err| {
-        tracing::error!("no OTP1 span found in response. Full HTML:\n{html}");
+        tracing::error!(
+            response_len = html.len(),
+            preview = %preview_text(&html, 300),
+            "no OTP1 span found in HK session-key response"
+        );
     })
 }
 
@@ -1294,7 +1311,7 @@ async fn hk_login_completed(client: &Client, skey: &str, akey: &str) -> Result<S
 
     tracing::trace!(
         "echo_token raw response: '{}'",
-        &token_resp[..token_resp.len().min(200)]
+        preview_text(&token_resp, 200)
     );
 
     // Check that login was successful (ResultCode:1 means logged in)
@@ -1360,7 +1377,7 @@ async fn hk_wait_for_registered_device_approval(
                 sleep(POLL_INTERVAL).await;
             }
             "2" => {
-                let callback_url = normalize_registered_device_callback_url(str_result);
+                let callback_url = normalize_registered_device_callback_url(str_result)?;
                 let callback_body = http_get_text(client, &callback_url).await?;
                 let akey = extract_akey_from_url_or_body(str_result, &callback_body)?;
                 return hk_login_completed(client, skey, &akey).await;
@@ -2023,8 +2040,8 @@ async fn tw_qr_start_with_session_key(
     let qr_image_url = format!("data:image/png;base64,{qr_image}");
 
     tracing::info!(
-        "TW QR code obtained, skey={}, has_token={}",
-        &skey[..skey.len().min(20)],
+        "TW QR code obtained, skey_len={}, has_token={}",
+        skey.len(),
         !verification_token.is_empty()
     );
 
@@ -2068,7 +2085,7 @@ async fn tw_qr_poll(
         "QR poll response: status={}, len={}, body={}",
         status,
         text.len(),
-        &text[..text.len().min(300)]
+        preview_text(&text, 300)
     );
 
     let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
@@ -2433,7 +2450,7 @@ pub async fn get_advance_check_page(
             .ok_or_else(|| {
                 tracing::error!(
                     "no samplecaptcha found. HTML preview: {}",
-                    &html[..html.len().min(2000)]
+                    preview_text(&html, 500)
                 );
                 parse_error_str("no samplecaptcha found in advance check page")
             })?
@@ -2559,7 +2576,7 @@ pub async fn submit_advance_check(
     tracing::trace!(
         "advance check submit response length={}, preview={}",
         body.len(),
-        &body[..body.len().min(2000)]
+        preview_text(&body, 500)
     );
 
     // Check for success
@@ -2667,15 +2684,32 @@ fn extract_registered_device_continuation(body: &str) -> Option<RegisteredDevice
     Some(RegisteredDeviceContinuation { login_token })
 }
 
-fn normalize_registered_device_callback_url(raw: &str) -> String {
-    if raw.starts_with("https://") {
-        raw.to_string()
-    } else {
-        format!(
-            "https://tw.newlogin.beanfun.com/login/{}",
-            raw.trim_start_matches('/')
-        )
+fn normalize_registered_device_callback_url(raw: &str) -> Result<String, LoginError> {
+    let base = url::Url::parse("https://tw.newlogin.beanfun.com/login/")
+        .map_err(|_| parse_error_str("invalid base callback URL"))?;
+    let parsed = base
+        .join(raw.trim())
+        .map_err(|_| parse_error_str("invalid registered-device callback URL"))?;
+    const ALLOWED_HOSTS: &[&str] = &[
+        "tw.newlogin.beanfun.com",
+        "login.hk.beanfun.com",
+        "bfweb.hk.beanfun.com",
+        "tw.beanfun.com",
+    ];
+    let host_ok = parsed
+        .host_str()
+        .is_some_and(|h| ALLOWED_HOSTS.iter().any(|a| h.eq_ignore_ascii_case(a)));
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || !host_ok
+    {
+        return Err(parse_error_str(
+            "refusing untrusted registered-device callback URL",
+        ));
     }
+    Ok(parsed.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -3032,7 +3066,11 @@ impl GgmTicket {
     }
 }
 
-/// Read the launch ticket out of a game-start page.
+/// Read and validate the launch ticket out of a game-start page.
+///
+/// Strictly validates `region`, `sn`, and `data` characters so an untrusted
+/// page cannot inject extra `gamaniagames://` parameters (`&&&&`), quotes,
+/// whitespace, or control characters into `ShellExecuteW`.
 fn extract_ggm_ticket(html: &str) -> Option<GgmTicket> {
     let field = |name: &str| -> Option<String> {
         let re = Regex::new(&format!(
@@ -3046,17 +3084,42 @@ fn extract_ggm_ticket(html: &str) -> Option<GgmTicket> {
         sn: field("sn")?,
         data: field("data")?,
     };
-    (!ticket.sn.is_empty() && !ticket.data.is_empty()).then_some(ticket)
+    let valid_region = !ticket.region.is_empty()
+        && ticket.region.len() <= 64
+        && ticket
+            .region
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b';'));
+    let valid_sn = !ticket.sn.is_empty()
+        && ticket.sn.len() <= 64
+        && ticket
+            .sn
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    let valid_data = !ticket.data.is_empty()
+        && ticket.data.len() <= 4096
+        && ticket.data.bytes().all(|b| b.is_ascii_hexdigit());
+    (valid_region && valid_sn && valid_data).then_some(ticket)
+}
+
+/// Return at most the last `max_chars` Unicode scalar values of `s`, safe for
+/// arbitrary UTF-8 strings (never slices inside a multi-byte character).
+fn tail_preview(s: &str, max_chars: usize) -> &str {
+    let mut iter = s.char_indices().rev();
+    match iter.nth(max_chars.saturating_sub(1)) {
+        Some((idx, _)) => &s[idx..],
+        None => s,
+    }
 }
 
 /// Turn an encrypted credential payload into game credentials.
 ///
-/// The first eight characters are the DES key for the rest.
+/// The first eight bytes must be an ASCII DES key on a valid UTF-8 boundary.
 fn decrypt_otp_payload(payload: &str) -> Result<String, LoginError> {
-    if payload.len() < 8 {
+    let Some((key, encrypted)) = payload.split_at_checked(8) else {
         return Err(parse_error_str("OTP data too short for DES key"));
-    }
-    des_ecb_decrypt_hex(&payload[8..], &payload[..8]).ok_or_else(|| {
+    };
+    des_ecb_decrypt_hex(encrypted, key).ok_or_else(|| {
         LoginError::Auth(AuthError::InvalidCredentials {
             reason: "OTP decryption failed".into(),
         })
@@ -3083,24 +3146,28 @@ fn extract_service_start_token(html: &str) -> Option<(String, String)> {
     ))
 }
 
-/// Map a `reqwest::Error` into our domain [`NetworkError`].
+/// Map a `reqwest::Error` into our domain [`NetworkError`], stripping query
+/// strings from the URL so secrets (`WebToken`, `SecretCode`, `skey`, etc.)
+/// never land in disk logs or error DTOs.
 fn map_reqwest_error(url: &str, err: reqwest::Error) -> LoginError {
+    let safe_url = url.split('?').next().unwrap_or(url);
+    let clean_err = err.without_url();
     tracing::error!(
-        url,
-        is_timeout = err.is_timeout(),
-        is_connect = err.is_connect(),
-        is_status = err.is_status(),
-        source = %err,
+        url = safe_url,
+        is_timeout = clean_err.is_timeout(),
+        is_connect = clean_err.is_connect(),
+        is_status = clean_err.is_status(),
+        source = %clean_err,
         "HTTP request failed"
     );
 
-    if err.is_timeout() {
+    if clean_err.is_timeout() {
         LoginError::Network(NetworkError::Timeout {
-            url: format!("{url} ({err})"),
+            url: format!("{safe_url} ({clean_err})"),
         })
     } else {
         LoginError::Network(NetworkError::ConnectionFailed {
-            url: format!("{url} ({err})"),
+            url: format!("{safe_url} ({clean_err})"),
         })
     }
 }
@@ -3409,11 +3476,12 @@ mod tests {
 
     #[test]
     fn normalize_registered_device_callback_url_supports_relative_path() {
-        let url = normalize_registered_device_callback_url("callback.aspx?akey=HELLO");
+        let url = normalize_registered_device_callback_url("callback.aspx?akey=HELLO").unwrap();
         assert_eq!(
             url,
             "https://tw.newlogin.beanfun.com/login/callback.aspx?akey=HELLO"
         );
+        assert!(normalize_registered_device_callback_url("https://evil.example/cb").is_err());
     }
 
     #[test]

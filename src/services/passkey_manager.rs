@@ -130,10 +130,14 @@ pub fn status(app_data: &Path, manager: Manager) -> Option<InstallRecord> {
 /// [`super::gamepass_extensions::ensure_removed`].
 pub fn uninstall(app_data: &Path, manager: Manager) -> Result<(), String> {
     let dir = manager.install_dir(app_data);
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
-    }
-    Ok(())
+    crate::utils::fs_guard::safe_remove_path(&dir)
+        .map_err(|e| format!("remove {}: {e}", dir.display()))
+}
+
+/// Whether `id` is an extension MapleLink is permitted to load into WebView2
+/// (either a supported passkey manager store ID or MapleLink's own helper).
+pub fn is_allowed_extension_id(id: &str) -> bool {
+    Manager::ALL.iter().any(|m| m.store_id() == id) || id == helper::expected_id()
 }
 
 /// Chrome Web Store update endpoint for one extension. The parameter set
@@ -188,12 +192,18 @@ pub async fn install(
     let staging = app_data
         .join("extensions")
         .join(format!("{}.staging", manager.key()));
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = crate::utils::fs_guard::safe_remove_path(&staging);
+    if crate::utils::fs_guard::is_reparse_point(&app_data.join("extensions"))
+        || crate::utils::fs_guard::is_reparse_point(&staging)
+        || crate::utils::fs_guard::is_reparse_point(&dir)
+    {
+        return Err("refusing to install extension into a symlink or junction".to_string());
+    }
     std::fs::create_dir_all(&staging).map_err(|e| format!("create {}: {e}", staging.display()))?;
 
     let result = unpack_and_prepare(&staging, &crx, manager);
     if let Err(e) = result {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = crate::utils::fs_guard::safe_remove_path(&staging);
         return Err(e);
     }
     let record = result?;
@@ -201,7 +211,8 @@ pub async fn install(
     // Swap the finished folder in. A half-written folder is never visible
     // under the install path.
     if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("replace {}: {e}", dir.display()))?;
+        crate::utils::fs_guard::safe_remove_path(&dir)
+            .map_err(|e| format!("replace {}: {e}", dir.display()))?;
     }
     std::fs::rename(&staging, &dir).map_err(|e| format!("move into {}: {e}", dir.display()))?;
     tracing::info!(
@@ -266,10 +277,30 @@ fn unpack_and_prepare(
     Ok(record)
 }
 
-/// Extract a zip archive under `dir`, refusing entries that would escape it.
+/// Maximum number of entries allowed inside a passkey extension ZIP archive.
+const MAX_ZIP_ENTRIES: usize = 2_000;
+/// Maximum uncompressed size of a single file inside a passkey extension ZIP.
+const MAX_ZIP_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum total uncompressed size across all files in a passkey extension ZIP.
+const MAX_ZIP_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Extract a zip archive under `dir`, refusing entries that would escape it,
+/// traverse symlinks/junctions, or exceed ZIP-bomb decompression caps.
 fn unzip_into(zip_bytes: &[u8], dir: &Path) -> Result<(), String> {
+    use std::io::Read;
+
+    if crate::utils::fs_guard::is_reparse_point(dir) {
+        return Err("zip extraction root is a reparse point".to_string());
+    }
     let cursor = std::io::Cursor::new(zip_bytes);
     let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("zip: {e}"))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "zip has too many entries ({} > {MAX_ZIP_ENTRIES})",
+            archive.len()
+        ));
+    }
+    let mut total_written: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
@@ -278,6 +309,12 @@ fn unzip_into(zip_bytes: &[u8], dir: &Path) -> Result<(), String> {
             return Err(format!("zip entry {:?} escapes the folder", entry.name()));
         };
         let out = dir.join(rel);
+        if crate::utils::fs_guard::any_reparse_point_between(dir, &out) {
+            return Err(format!(
+                "zip entry {:?} hits a symlink or junction",
+                entry.name()
+            ));
+        }
         if entry.is_dir() {
             std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
             continue;
@@ -285,18 +322,35 @@ fn unzip_into(zip_bytes: &[u8], dir: &Path) -> Result<(), String> {
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            if crate::utils::fs_guard::any_reparse_point_between(dir, &out) {
+                return Err(format!(
+                    "zip entry {:?} hits a symlink or junction",
+                    entry.name()
+                ));
+            }
         }
+        let remaining = MAX_ZIP_TOTAL_BYTES.saturating_sub(total_written);
+        let entry_cap = MAX_ZIP_ENTRY_BYTES.min(remaining);
         let mut file =
             std::fs::File::create(&out).map_err(|e| format!("create {}: {e}", out.display()))?;
-        std::io::copy(&mut entry, &mut file)
+        let mut limited = (&mut entry).take(entry_cap.saturating_add(1));
+        let written = std::io::copy(&mut limited, &mut file)
             .map_err(|e| format!("write {}: {e}", out.display()))?;
+        if written > entry_cap {
+            drop(file);
+            let _ = std::fs::remove_file(&out);
+            return Err(format!(
+                "zip entry {:?} exceeds decompression limit",
+                entry.name()
+            ));
+        }
+        total_written = total_written.saturating_add(written);
     }
     Ok(())
 }
 
-/// CRX3 container parsing: just enough protobuf to reach the signing keys
-/// and the embedded id. See
-/// <https://chromium.googlesource.com/chromium/src/+/main/components/crx_file/crx3.proto>.
+/// CRX3 container parsing and cryptographic RSA-SHA256 signature verification.
+/// See <https://chromium.googlesource.com/chromium/src/+/main/components/crx_file/crx3.proto>.
 pub mod crx {
     /// What [`parse`] pulls out of a CRX3 file.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,9 +364,11 @@ pub mod crx {
     }
 
     const MAGIC: &[u8; 4] = b"Cr24";
+    const SIGNED_DATA_PREFIX: &[u8] = b"CRX3 SignedData\0";
     const FIELD_SHA256_WITH_RSA: u64 = 2;
     const FIELD_SIGNED_HEADER_DATA: u64 = 10000;
     const FIELD_PUBLIC_KEY: u64 = 1;
+    const FIELD_SIGNATURE: u64 = 2;
     const FIELD_CRX_ID: u64 = 1;
 
     pub fn parse(bytes: &[u8]) -> Result<Crx, String> {
@@ -329,20 +385,29 @@ pub mod crx {
             .filter(|&end| end <= bytes.len())
             .ok_or("CRX header length is out of range")?;
         let header = &bytes[12..header_end];
-        let zip = bytes[header_end..].to_vec();
+        let zip = &bytes[header_end..];
 
-        let mut keys: Vec<Vec<u8>> = Vec::new();
+        let mut proofs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut signed_header_data: Option<&[u8]> = None;
         let mut crx_id: Option<Vec<u8>> = None;
         for (field, value) in fields(header)? {
             match field {
                 FIELD_SHA256_WITH_RSA => {
+                    let mut pubkey: Option<Vec<u8>> = None;
+                    let mut sig: Option<Vec<u8>> = None;
                     for (f, v) in fields(value)? {
-                        if f == FIELD_PUBLIC_KEY {
-                            keys.push(v.to_vec());
+                        match f {
+                            FIELD_PUBLIC_KEY => pubkey = Some(v.to_vec()),
+                            FIELD_SIGNATURE => sig = Some(v.to_vec()),
+                            _ => {}
                         }
+                    }
+                    if let (Some(k), Some(s)) = (pubkey, sig) {
+                        proofs.push((k, s));
                     }
                 }
                 FIELD_SIGNED_HEADER_DATA => {
+                    signed_header_data = Some(value);
                     for (f, v) in fields(value)? {
                         if f == FIELD_CRX_ID {
                             crx_id = Some(v.to_vec());
@@ -352,20 +417,139 @@ pub mod crx {
                 _ => {}
             }
         }
+        let signed_header_data =
+            signed_header_data.ok_or("CRX header has no signed_header_data")?;
         let crx_id = crx_id.ok_or("CRX header has no id")?;
         if crx_id.len() != 16 {
             return Err("CRX id has the wrong length".to_string());
         }
         let id = letters(&crx_id);
-        let public_key = keys
-            .into_iter()
-            .find(|k| letters(&sha256_16(k)) == id)
-            .ok_or("no signing key in the CRX header matches its id")?;
-        Ok(Crx {
-            id,
-            public_key,
-            zip,
-        })
+
+        // Compute the CRX3 signed digest:
+        // SHA-256("CRX3 SignedData\0" || le32(signed_header_data.len()) || signed_header_data || zip)
+        let digest = crx3_signed_digest(signed_header_data, zip);
+
+        let mut matched_key = false;
+        let mut last_sig_err: Option<String> = None;
+        for (public_key, signature) in proofs {
+            if letters(&sha256_16(&public_key)) != id {
+                continue;
+            }
+            matched_key = true;
+            match verify_rsa_pkcs1_sha256(&public_key, &digest, &signature) {
+                Ok(()) => {
+                    return Ok(Crx {
+                        id,
+                        public_key,
+                        zip: zip.to_vec(),
+                    });
+                }
+                Err(e) => last_sig_err = Some(e),
+            }
+        }
+
+        if !matched_key {
+            return Err("no signing key in the CRX header matches its id".to_string());
+        }
+        Err(last_sig_err
+            .unwrap_or_else(|| "CRX3 RSA-SHA256 signature verification failed".to_string()))
+    }
+
+    fn crx3_signed_digest(signed_header_data: &[u8], zip: &[u8]) -> [u8; 32] {
+        use sha2::Digest;
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(SIGNED_DATA_PREFIX);
+        hasher.update((signed_header_data.len() as u32).to_le_bytes());
+        hasher.update(signed_header_data);
+        hasher.update(zip);
+        hasher.finalize().into()
+    }
+
+    /// Verify a PKCS#1 v1.5 RSA-SHA256 signature using a DER SubjectPublicKeyInfo
+    /// via Windows CryptoAPI + CNG (`CryptDecodeObjectEx` + `CryptImportPublicKeyInfoEx2`
+    /// + `BCryptVerifySignature`).
+    #[cfg(target_os = "windows")]
+    fn verify_rsa_pkcs1_sha256(
+        spki_der: &[u8],
+        digest: &[u8; 32],
+        signature: &[u8],
+    ) -> Result<(), String> {
+        use std::ffi::c_void;
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Cryptography::{
+            BCryptDestroyKey, BCryptVerifySignature, CryptDecodeObjectEx,
+            CryptImportPublicKeyInfoEx2, BCRYPT_KEY_HANDLE, BCRYPT_PAD_PKCS1,
+            BCRYPT_PKCS1_PADDING_INFO, BCRYPT_SHA256_ALGORITHM, CERT_PUBLIC_KEY_INFO,
+            CRYPT_DECODE_ALLOC_FLAG, X509_ASN_ENCODING, X509_PUBLIC_KEY_INFO,
+        };
+
+        if spki_der.is_empty() || signature.is_empty() {
+            return Err("CRX3 proof has empty public key or signature".to_string());
+        }
+
+        unsafe {
+            let mut decoded_ptr: *mut c_void = null_mut();
+            let mut decoded_len: u32 = 0;
+            let ok = CryptDecodeObjectEx(
+                X509_ASN_ENCODING,
+                X509_PUBLIC_KEY_INFO,
+                spki_der.as_ptr(),
+                spki_der.len() as u32,
+                CRYPT_DECODE_ALLOC_FLAG,
+                null(),
+                (&mut decoded_ptr as *mut *mut c_void).cast(),
+                &mut decoded_len,
+            );
+            if ok == 0 || decoded_ptr.is_null() {
+                return Err("CRX3 public key is not valid DER SubjectPublicKeyInfo".to_string());
+            }
+
+            let mut key_handle: BCRYPT_KEY_HANDLE = null_mut();
+            let imported = CryptImportPublicKeyInfoEx2(
+                X509_ASN_ENCODING,
+                decoded_ptr as *const CERT_PUBLIC_KEY_INFO,
+                0,
+                null(),
+                &mut key_handle,
+            );
+            LocalFree(decoded_ptr);
+            if imported == 0 || key_handle.is_null() {
+                return Err("CRX3 public key import failed".to_string());
+            }
+
+            let padding = BCRYPT_PKCS1_PADDING_INFO {
+                pszAlgId: BCRYPT_SHA256_ALGORITHM,
+            };
+            let status = BCryptVerifySignature(
+                key_handle,
+                (&padding as *const BCRYPT_PKCS1_PADDING_INFO).cast(),
+                digest.as_ptr(),
+                digest.len() as u32,
+                signature.as_ptr(),
+                signature.len() as u32,
+                BCRYPT_PAD_PKCS1,
+            );
+            BCryptDestroyKey(key_handle);
+
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "CRX3 RSA-SHA256 signature verification failed (NTSTATUS 0x{:08x})",
+                    status as u32
+                ))
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn verify_rsa_pkcs1_sha256(
+        _spki_der: &[u8],
+        _digest: &[u8; 32],
+        _signature: &[u8],
+    ) -> Result<(), String> {
+        Err("CRX3 signature verification is only supported on Windows".to_string())
     }
 
     /// Chromium's id alphabet: each nibble becomes `a`–`p`.
@@ -429,41 +613,198 @@ pub mod crx {
         Ok(out)
     }
 
-    /// Build a minimal CRX3 for tests: one RSA proof carrying `public_key`
-    /// (any bytes), the signed header with the id derived from it, then `zip`.
-    #[cfg(test)]
-    pub fn build_for_test(public_key: &[u8], zip: &[u8]) -> Vec<u8> {
-        fn len_delimited(field: u64, data: &[u8]) -> Vec<u8> {
-            let mut out = vec![((field << 3) | 2) as u8];
-            let mut len = data.len();
-            loop {
-                let byte = (len & 0x7f) as u8;
-                len >>= 7;
-                if len == 0 {
-                    out.push(byte);
-                    break;
-                }
-                out.push(byte | 0x80);
+    /// Build a cryptographically signed CRX3 for tests using a real ephemeral
+    /// Windows CNG RSA-2048 keypair, returning `(crx_bytes, spki_der)`.
+    #[cfg(all(test, target_os = "windows"))]
+    pub fn build_signed_for_test(zip: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Security::Cryptography::{
+            BCryptCloseAlgorithmProvider, BCryptDestroyKey, BCryptExportKey, BCryptFinalizeKeyPair,
+            BCryptGenerateKeyPair, BCryptOpenAlgorithmProvider, BCryptSignHash, BCRYPT_ALG_HANDLE,
+            BCRYPT_KEY_HANDLE, BCRYPT_PAD_PKCS1, BCRYPT_PKCS1_PADDING_INFO, BCRYPT_RSAKEY_BLOB,
+            BCRYPT_RSAPUBLIC_BLOB, BCRYPT_RSA_ALGORITHM, BCRYPT_SHA256_ALGORITHM,
+        };
+
+        fn der_len(len: usize) -> Vec<u8> {
+            if len < 0x80 {
+                vec![len as u8]
+            } else if len <= 0xff {
+                vec![0x81, len as u8]
+            } else {
+                vec![0x82, (len >> 8) as u8, (len & 0xff) as u8]
             }
-            out.extend_from_slice(data);
+        }
+        fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag];
+            out.extend_from_slice(&der_len(body.len()));
+            out.extend_from_slice(body);
             out
         }
-        let proof = len_delimited(FIELD_PUBLIC_KEY, public_key);
-        let signed = len_delimited(FIELD_CRX_ID, &sha256_16(public_key));
+        fn der_integer(unsigned_be: &[u8]) -> Vec<u8> {
+            let trimmed = unsigned_be
+                .iter()
+                .position(|&b| b != 0)
+                .map_or(&[0u8][..], |i| &unsigned_be[i..]);
+            let mut v = Vec::with_capacity(trimmed.len() + 1);
+            if trimmed[0] & 0x80 != 0 {
+                v.push(0);
+            }
+            v.extend_from_slice(trimmed);
+            der_tlv(0x02, &v)
+        }
+        fn rsa_spki_der(modulus: &[u8], exponent: &[u8]) -> Vec<u8> {
+            let mut rsa_pub = der_integer(modulus);
+            rsa_pub.extend_from_slice(&der_integer(exponent));
+            let rsa_pub_seq = der_tlv(0x30, &rsa_pub);
+            let mut bit_string = Vec::with_capacity(1 + rsa_pub_seq.len());
+            bit_string.push(0x00); // 0 unused bits
+            bit_string.extend_from_slice(&rsa_pub_seq);
+            // rsaEncryption OID 1.2.840.113549.1.1.1 + NULL
+            let alg_id: &[u8] = &[
+                0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05,
+                0x00,
+            ];
+            let mut spki = alg_id.to_vec();
+            spki.extend_from_slice(&der_tlv(0x03, &bit_string));
+            der_tlv(0x30, &spki)
+        }
+
+        let (spki, key_handle, alg_handle) = unsafe {
+            let mut alg: BCRYPT_ALG_HANDLE = null_mut();
+            assert_eq!(
+                BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_RSA_ALGORITHM, null(), 0),
+                0
+            );
+            let mut key: BCRYPT_KEY_HANDLE = null_mut();
+            assert_eq!(BCryptGenerateKeyPair(alg, &mut key, 2048, 0), 0);
+            assert_eq!(BCryptFinalizeKeyPair(key, 0), 0);
+            let mut blob_len: u32 = 0;
+            assert_eq!(
+                BCryptExportKey(
+                    key,
+                    null_mut(),
+                    BCRYPT_RSAPUBLIC_BLOB,
+                    null_mut(),
+                    0,
+                    &mut blob_len,
+                    0,
+                ),
+                0
+            );
+            let mut blob = vec![0u8; blob_len as usize];
+            assert_eq!(
+                BCryptExportKey(
+                    key,
+                    null_mut(),
+                    BCRYPT_RSAPUBLIC_BLOB,
+                    blob.as_mut_ptr(),
+                    blob_len,
+                    &mut blob_len,
+                    0,
+                ),
+                0
+            );
+            let hdr = &*(blob.as_ptr() as *const BCRYPT_RSAKEY_BLOB);
+            let hdr_size = std::mem::size_of::<BCRYPT_RSAKEY_BLOB>();
+            let exp_end = hdr_size + hdr.cbPublicExp as usize;
+            let mod_end = exp_end + hdr.cbModulus as usize;
+            let exp = &blob[hdr_size..exp_end];
+            let modulus = &blob[exp_end..mod_end];
+            (rsa_spki_der(modulus, exp), key, alg)
+        };
+
+        let signed = len_delimited(FIELD_CRX_ID, &sha256_16(&spki));
+        let digest = crx3_signed_digest(&signed, zip);
+        let signature = unsafe {
+            let padding = BCRYPT_PKCS1_PADDING_INFO {
+                pszAlgId: BCRYPT_SHA256_ALGORITHM,
+            };
+            let mut sig_len: u32 = 0;
+            assert_eq!(
+                BCryptSignHash(
+                    key_handle,
+                    (&padding as *const BCRYPT_PKCS1_PADDING_INFO).cast(),
+                    digest.as_ptr(),
+                    digest.len() as u32,
+                    null_mut(),
+                    0,
+                    &mut sig_len,
+                    BCRYPT_PAD_PKCS1,
+                ),
+                0
+            );
+            let mut sig = vec![0u8; sig_len as usize];
+            assert_eq!(
+                BCryptSignHash(
+                    key_handle,
+                    (&padding as *const BCRYPT_PKCS1_PADDING_INFO).cast(),
+                    digest.as_ptr(),
+                    digest.len() as u32,
+                    sig.as_mut_ptr(),
+                    sig_len,
+                    &mut sig_len,
+                    BCRYPT_PAD_PKCS1,
+                ),
+                0
+            );
+            BCryptDestroyKey(key_handle);
+            BCryptCloseAlgorithmProvider(alg_handle, 0);
+            sig
+        };
+
+        let bytes = assemble_for_test(&spki, Some(&signature), &signed, zip);
+        (bytes, spki)
+    }
+
+    #[cfg(test)]
+    fn len_delimited(field: u64, data: &[u8]) -> Vec<u8> {
+        let mut out = vec![((field << 3) | 2) as u8];
+        let mut len = data.len();
+        loop {
+            let byte = (len & 0x7f) as u8;
+            len >>= 7;
+            if len == 0 {
+                out.push(byte);
+                break;
+            }
+            out.push(byte | 0x80);
+        }
+        out.extend_from_slice(data);
+        out
+    }
+
+    #[cfg(test)]
+    fn assemble_for_test(
+        public_key: &[u8],
+        signature: Option<&[u8]>,
+        signed: &[u8],
+        zip: &[u8],
+    ) -> Vec<u8> {
+        let mut proof = len_delimited(FIELD_PUBLIC_KEY, public_key);
+        if let Some(sig) = signature {
+            proof.extend_from_slice(&len_delimited(FIELD_SIGNATURE, sig));
+        }
         let mut header = len_delimited(FIELD_SHA256_WITH_RSA, &proof);
-        // field 10000 needs a two-byte tag; encode the key as a varint.
+        // field 10000 needs a three-byte varint tag.
         let tag = (FIELD_SIGNED_HEADER_DATA << 3) | 2;
         header.push((tag & 0x7f) as u8 | 0x80);
         header.push(((tag >> 7) & 0x7f) as u8 | 0x80);
         header.push((tag >> 14) as u8);
         header.push(signed.len() as u8);
-        header.extend_from_slice(&signed);
+        header.extend_from_slice(signed);
         let mut out = MAGIC.to_vec();
         out.extend_from_slice(&3u32.to_le_bytes());
         out.extend_from_slice(&(header.len() as u32).to_le_bytes());
         out.extend_from_slice(&header);
         out.extend_from_slice(zip);
         out
+    }
+
+    /// Build an unsigned CRX3 for negative tests (bad version/length/unsigned).
+    #[cfg(test)]
+    pub fn build_for_test(public_key: &[u8], zip: &[u8]) -> Vec<u8> {
+        let signed = len_delimited(FIELD_CRX_ID, &sha256_16(public_key));
+        assemble_for_test(public_key, Some(b"forged"), &signed, zip)
     }
 }
 
@@ -600,6 +941,17 @@ pub mod helper {
     /// purpose is a stable id, so any bytes do.
     const KEY_B64: &str = "TWFwbGVMaW5rIHBhc3NrZXkgaGVscGVyIGV4dGVuc2lvbiBrZXkgdjE=";
 
+    /// Deterministic Chrome extension ID of MapleLink's built-in helper.
+    pub fn expected_id() -> String {
+        use base64::Engine;
+        use sha2::Digest;
+        let spki = base64::engine::general_purpose::STANDARD
+            .decode(KEY_B64)
+            .expect("static helper KEY_B64 must be valid base64");
+        let digest = sha2::Sha256::digest(&spki);
+        super::crx::letters(&digest[..16])
+    }
+
     pub fn install_dir(app_data: &Path) -> PathBuf {
         app_data.join("extensions").join("maplelink-helper")
     }
@@ -735,16 +1087,26 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn crx_parse_extracts_id_key_and_zip() {
-        let key = b"synthetic public key bytes".to_vec();
         let zip = b"PK..payload".to_vec();
-        let bytes = crx::build_for_test(&key, &zip);
+        let (bytes, key) = crx::build_signed_for_test(&zip);
         let parsed = crx::parse(&bytes).unwrap();
         assert_eq!(parsed.public_key, key);
         assert_eq!(parsed.zip, zip);
         assert_eq!(parsed.id.len(), 32);
         assert!(parsed.id.chars().all(|c| ('a'..='p').contains(&c)));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn crx_parse_rejects_tampered_zip_payload() {
+        let zip = b"PK..payload".to_vec();
+        let (mut bytes, _) = crx::build_signed_for_test(&zip);
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        assert!(crx::parse(&bytes).is_err());
     }
 
     #[test]

@@ -25,31 +25,41 @@ on:
         required: false
         default: ""
       dry_run:
-        description: "Dry run (build, sign, verify & upload artifacts only; skip GitHub Release & version commit)"
+        description: "Dry run (build, and on main sign/verify & upload artifacts only; skip GitHub Release & version commit)"
         required: false
         default: false
         type: boolean
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Unprivileged build job: compiles the binaries without access to signing
+  # secrets or write permissions on the repository.
   build:
-    name: Build and Release
+    name: Build binaries
     runs-on: windows-latest
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag_name: ${{ steps.version.outputs.tag_name }}
+      build_time: ${{ steps.version.outputs.build_time }}
+      sha256: ${{ steps.artifact.outputs.sha256 }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Rust cache
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Prepare version
         id: version
@@ -118,6 +128,83 @@ jobs:
           Write-Host "SHA256: $hash"
           Write-Host ("Size: {0:N0} bytes ({1:F2} MiB)" -f $size, ($size / 1MB))
 
+      - name: Build self-extracting package (new users)
+        id: sfx
+        shell: pwsh
+        run: |
+          # Bundle the app + troubleshooting note into a folder, then wrap it in
+          # a 7-Zip self-extracting archive. This is the NEW-USER download.
+          # Existing users keep auto-updating the bare MapleLink.exe.
+          $sevenZip  = "C:\Program Files\7-Zip\7z.exe"
+          $sfxModule = "C:\Program Files\7-Zip\7z.sfx"
+          # The self-extractor unpacks this folder (Chinese: "MapleLink 登陸器").
+          $folder = "MapleLink登陸器"
+          New-Item -ItemType Directory -Force -Path $folder | Out-Null
+          Copy-Item "MapleLink.exe" (Join-Path $folder "MapleLink.exe")
+          # Copy the note by glob so the CJK filename isn't spelled in the script.
+          Copy-Item "installer\*.txt" $folder
+
+          # Compress the folder, then concatenate the SFX module + archive so the
+          # output is a double-click self-extractor.
+          & $sevenZip a -t7z -mx=9 "MapleLink.7z" $folder | Out-Null
+          $sfxBytes = [System.IO.File]::ReadAllBytes($sfxModule)
+          $arcBytes = [System.IO.File]::ReadAllBytes("MapleLink.7z")
+          [System.IO.File]::WriteAllBytes("MapleLink-Setup.exe", $sfxBytes + $arcBytes)
+
+          if (-not (Test-Path "MapleLink-Setup.exe")) {
+            Write-Error "SFX build failed: MapleLink-Setup.exe not produced"
+            exit 1
+          }
+          $sfxSize = (Get-Item "MapleLink-Setup.exe").Length
+          Write-Host ("SFX size: {0:N0} bytes ({1:F2} MiB)" -f $sfxSize, ($sfxSize / 1MB))
+
+      - name: Upload build artifacts for signing / dry-run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ (inputs.dry_run && github.ref != 'refs/heads/main') && format('maplelink-dry-run-v{0}', steps.version.outputs.version) || format('maplelink-build-v{0}', steps.version.outputs.version) }}
+          retention-days: ${{ (inputs.dry_run && github.ref != 'refs/heads/main') && 7 || 1 }}
+          path: |
+            MapleLink.exe
+            MapleLink-Setup.exe
+            Cargo.toml
+            Cargo.lock
+
+  # Privileged signing & publishing job: restricted to `refs/heads/main` and
+  # bound to the `release` GitHub Environment so `UPDATE_SIGNING_KEY` cannot be
+  # accessed from feature branches. On `dry_run`, signs & self-verifies the
+  # binary and uploads a dry-run artifact without publishing or bumping main.
+  sign-and-release:
+    name: Sign and Release
+    needs: build
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: maplelink-build-v${{ needs.build.outputs.version }}
+          path: .
+
+      - name: Verify downloaded binary digest
+        shell: pwsh
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          $actual = (Get-FileHash "MapleLink.exe" -Algorithm SHA256).Hash
+          if ($actual -ne $env:EXPECTED_SHA256) {
+            Write-Error "MapleLink.exe SHA256 mismatch: expected $($env:EXPECTED_SHA256), got $actual"
+            exit 1
+          }
+          Write-Host "Verified MapleLink.exe SHA256: $actual"
+
       # Pure-native Minisign signing (zero Node.js / zero Tauri CLI).
       # Compatible with existing UPDATE_SIGNING_KEY (base64-wrapped or raw minisign key)
       # and verified immediately against UPDATE_PUBLIC_KEY in src/services/update_signature.rs.
@@ -126,12 +213,17 @@ jobs:
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           UPDATE_SIGNING_KEY_PASSWORD: ${{ secrets.UPDATE_SIGNING_KEY_PASSWORD }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
         run: |
           if (-not $env:UPDATE_SIGNING_KEY) {
             # Refused rather than released: an unsigned build is one every
             # updated client will reject, and finding that out from users is a
             # worse way to learn the secret is missing.
             Write-Error "UPDATE_SIGNING_KEY is not set - the release would be unverifiable"
+            exit 1
+          }
+          if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
+            Write-Error "Invalid release version: $($env:RELEASE_VERSION)"
             exit 1
           }
 
@@ -169,15 +261,20 @@ jobs:
             }
             [System.IO.File]::WriteAllBytes($keyPath, $keyBytes)
 
+            # Bind version & filename inside the cryptographically authenticated trusted_comment
+            # so clients can reject replay/downgrade or cross-artifact substitution.
+            $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            $trustedComment = "timestamp:$ts`tfile:MapleLink.exe`tversion:$($env:RELEASE_VERSION)"
+
             # Sign in pre-hashed Blake2b-512 mode (-H) required by minisign-verify (allow_legacy=false).
             # minisign writes the "Password: " prompt to stderr, so disable error-on-stderr around native calls.
             $prevEap = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             $PSNativeCommandUseErrorActionPreference = $false
             if ($env:UPDATE_SIGNING_KEY_PASSWORD) {
-              ($env:UPDATE_SIGNING_KEY_PASSWORD + "`n") | & $minisign -S -H -s $keyPath -m "MapleLink.exe" -x $rawSigPath 2>&1 | Out-Host
+              ($env:UPDATE_SIGNING_KEY_PASSWORD + "`n") | & $minisign -S -H -t $trustedComment -s $keyPath -m "MapleLink.exe" -x $rawSigPath 2>&1 | Out-Host
             } else {
-              & $minisign -S -H -s $keyPath -m "MapleLink.exe" -x $rawSigPath 2>&1 | Out-Host
+              & $minisign -S -H -t $trustedComment -s $keyPath -m "MapleLink.exe" -x $rawSigPath 2>&1 | Out-Host
             }
             $signExit = $LASTEXITCODE
             $ErrorActionPreference = $prevEap
@@ -213,46 +310,21 @@ jobs:
               Write-Error "Signature self-verification against UPDATE_PUBLIC_KEY failed (exit=$verifyExit)"
               exit 1
             }
-            Write-Host "signature verified: $((Get-Item 'MapleLink.exe.sig').Length) bytes"
+            $decodedText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($decodedSigPath))
+            if ($decodedText -notmatch "trusted comment:.*file:MapleLink\.exe" -or $decodedText -notmatch ("trusted comment:.*version:" + [regex]::Escape($env:RELEASE_VERSION))) {
+              Write-Error "Verified signature trusted_comment is missing expected file/version bindings"
+              exit 1
+            }
+            Write-Host "signature + trusted_comment verified: $((Get-Item 'MapleLink.exe.sig').Length) bytes"
           } finally {
             Remove-Item -Path $keyPath, $rawSigPath, $pubPath, $decodedSigPath -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Build self-extracting package (new users)
-        id: sfx
-        shell: pwsh
-        run: |
-          # Bundle the app + troubleshooting note into a folder, then wrap it in
-          # a 7-Zip self-extracting archive. This is the NEW-USER download.
-          # Existing users keep auto-updating the bare MapleLink.exe.
-          $sevenZip  = "C:\Program Files\7-Zip\7z.exe"
-          $sfxModule = "C:\Program Files\7-Zip\7z.sfx"
-          # The self-extractor unpacks this folder (Chinese: "MapleLink 登陸器").
-          $folder = "MapleLink登陸器"
-          New-Item -ItemType Directory -Force -Path $folder | Out-Null
-          Copy-Item "MapleLink.exe" (Join-Path $folder "MapleLink.exe")
-          # Copy the note by glob so the CJK filename isn't spelled in the script.
-          Copy-Item "installer\*.txt" $folder
-
-          # Compress the folder, then concatenate the SFX module + archive so the
-          # output is a double-click self-extractor.
-          & $sevenZip a -t7z -mx=9 "MapleLink.7z" $folder | Out-Null
-          $sfxBytes = [System.IO.File]::ReadAllBytes($sfxModule)
-          $arcBytes = [System.IO.File]::ReadAllBytes("MapleLink.7z")
-          [System.IO.File]::WriteAllBytes("MapleLink-Setup.exe", $sfxBytes + $arcBytes)
-
-          if (-not (Test-Path "MapleLink-Setup.exe")) {
-            Write-Error "SFX build failed: MapleLink-Setup.exe not produced"
-            exit 1
-          }
-          $sfxSize = (Get-Item "MapleLink-Setup.exe").Length
-          Write-Host ("SFX size: {0:N0} bytes ({1:F2} MiB)" -f $sfxSize, ($sfxSize / 1MB))
-
-      - name: Upload dry-run artifacts
+      - name: Upload signed dry-run artifacts
         if: ${{ inputs.dry_run }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: maplelink-dry-run-v${{ steps.version.outputs.version }}
+          name: maplelink-dry-run-v${{ needs.build.outputs.version }}
           retention-days: 7
           path: |
             MapleLink.exe
@@ -278,7 +350,7 @@ jobs:
           function Get-DisplayName($authorName, $authorEmail) {
             # Try to extract GitHub username from noreply email
             $ghUser = $null
-            if ($authorEmail -match '(\d+\+)?(.+)@users\.noreply\.github\.com') {
+            if ($authorEmail -match '^(\d+\+)?([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)@users\.noreply\.github\.com$') {
               $ghUser = $matches[2]
             }
             if (-not $ghUser) {
@@ -289,7 +361,7 @@ jobs:
               return $nameCache[$ghUser]
             }
             try {
-              $user = gh api users/$ghUser 2>$null | ConvertFrom-Json
+              $user = gh api "users/$ghUser" 2>$null | ConvertFrom-Json
               $displayName = if ($user.name) { $user.name } else { $ghUser }
               $nameCache[$ghUser] = $displayName
               return $displayName
@@ -327,31 +399,31 @@ jobs:
 
       - name: Create Release
         if: ${{ !inputs.dry_run }}
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ steps.version.outputs.tag_name }}
+          tag_name: ${{ needs.build.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
           name: >
             ${{
               github.event.inputs.release_name != ''
                 && github.event.inputs.release_name
-                || format('v{0}', steps.version.outputs.version)
+                || format('v{0}', needs.build.outputs.version)
             }}
           body: |
-            **版本 / Version:** v${{ steps.version.outputs.version }}
+            **版本 / Version:** v${{ needs.build.outputs.version }}
             **類型 / Type:** ${{ github.event.inputs.release_type == 'release' && '正式版 / Release' || '預先發佈 / Pre-Release' }}
-            **建置時間 / Built:** ${{ steps.version.outputs.build_time }} UTC
+            **建置時間 / Built:** ${{ needs.build.outputs.build_time }} UTC
 
             ---
 
             ### 下載 / Download
 
-            **[MapleLink-Setup.exe](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ steps.version.outputs.tag_name }}/MapleLink-Setup.exe)** — 新使用者建議下載這個。自解壓縮，內附「webview2報錯看這.txt」。
+            **[MapleLink-Setup.exe](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.build.outputs.tag_name }}/MapleLink-Setup.exe)** — 新使用者建議下載這個。自解壓縮，內附「webview2報錯看這.txt」。
             Recommended for new users. Self-extracting, with a note on the WebView2 error inside.
 
-            **[MapleLink.exe](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ steps.version.outputs.tag_name }}/MapleLink.exe)** — 純原生 GPUI 程式本身，免安裝。自動更新更新的就是這個檔案。
+            **[MapleLink.exe](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.build.outputs.tag_name }}/MapleLink.exe)** — 純原生 GPUI 程式本身，免安裝。自動更新更新的就是這個檔案。
             The pure native GPUI executable on its own, nothing to install. This is the file auto-update replaces.
 
             ### 使用方式 / Usage
@@ -372,8 +444,8 @@ jobs:
 
             | 項目 / Item | 內容 / Value |
             |------|-------|
-            | SHA256 | `${{ steps.artifact.outputs.sha256 }}` |
-            | 建置時間 / Build time | ${{ steps.version.outputs.build_time }} UTC |
+            | SHA256 | `${{ needs.build.outputs.sha256 }}` |
+            | 建置時間 / Build time | ${{ needs.build.outputs.build_time }} UTC |
             | Commit | [${{ github.sha }}](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}) |
 
             </details>
@@ -386,17 +458,13 @@ jobs:
           make_latest: ${{ github.event.inputs.release_type == 'release' && 'true' || 'false' }}
 
       - name: Commit version bump (verified)
-        # Only sync the version bump back to main when not dry-running and
-        # dispatched from main. On a feature-branch build the parent commit
-        # (github.sha) is the feature tip, so fast-forwarding refs/heads/main
-        # is impossible and GitHub returns "422 not a fast forward".
-        if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+        if: ${{ !inputs.dry_run }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Stage version files and check if there are changes. Cargo.lock is in
-          # here because the build above rewrites the `maplelink` entry to match
+          # here because the build job rewrites the `maplelink` entry to match
           # the new Cargo.toml version — leaving it out strands the committed lock
           # a version behind, so every fresh clone rebuilds it and shows dirty.
           git add Cargo.toml Cargo.lock
@@ -438,7 +506,7 @@ jobs:
 
           # Create a verified commit via GitHub API (signed by GitHub)
           $commitBody = @{
-            message = "chore: bump version to ${{ steps.version.outputs.version }}"
+            message = "chore: bump version to ${{ needs.build.outputs.version }}"
             tree    = $tree.sha
             parents = @($parentSha)
           } | ConvertTo-Json -Compress

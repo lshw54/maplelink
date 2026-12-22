@@ -10,6 +10,35 @@
 //! non-elevated shell open it as the desktop user, so the browser stays
 //! unelevated.
 
+/// Resolve an executable under `%SystemRoot%\System32` via `GetSystemDirectoryW`
+/// so elevated processes never rely on relative search order (which checks the
+/// application's own folder before System32).
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_system_exe(rel_path: &str) -> std::path::PathBuf {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len > 0 && len < buf.len() {
+        let dir = String::from_utf16_lossy(&buf[..len]);
+        return std::path::PathBuf::from(dir).join(rel_path);
+    }
+    std::path::PathBuf::from(r"C:\Windows\System32").join(rel_path)
+}
+
+/// Resolve an executable under `%SystemRoot%` via `GetSystemWindowsDirectoryW`
+/// (e.g., `explorer.exe`).
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_dir_exe(name: &str) -> std::path::PathBuf {
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let mut buf = [0u16; 260];
+    let len = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len > 0 && len < buf.len() {
+        let dir = String::from_utf16_lossy(&buf[..len]);
+        return std::path::PathBuf::from(dir).join(name);
+    }
+    std::path::PathBuf::from(r"C:\Windows").join(name)
+}
+
 /// Open `target` via the desktop shell so it does NOT inherit our elevated token.
 ///
 /// `target` is passed to the shell verbatim, so callers must only pass trusted
@@ -21,7 +50,8 @@
 #[cfg(target_os = "windows")]
 pub fn shell_open(target: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    match std::process::Command::new("explorer.exe")
+    let explorer = windows_dir_exe("explorer.exe");
+    match std::process::Command::new(&explorer)
         .arg(target)
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .spawn()
@@ -59,10 +89,20 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
     shell_open(url)
 }
 
-/// Whether `url` is an `http://` or `https://` URL.
+/// Whether `url` is a syntactically valid `http://` or `https://` URL without
+/// whitespace, quotes, or control characters.
 fn is_http_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    if url.is_empty()
+        || url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '"')
+    {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
 }
 
 #[cfg(test)]

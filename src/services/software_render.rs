@@ -26,7 +26,9 @@ mod imp {
 
     use retour::RawDetour;
     use windows_core::GUID;
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
 
     // COM IIDs (frozen Windows DXGI ABI):
     // IDXGIFactory4: {1bc6ea02-ef36-464f-bf0c-21ca39e5168a}
@@ -134,7 +136,11 @@ mod imp {
 
         unsafe {
             let dxgi_w: Vec<u16> = "dxgi.dll\0".encode_utf16().collect();
-            let dxgi = LoadLibraryW(dxgi_w.as_ptr());
+            let dxgi = LoadLibraryExW(
+                dxgi_w.as_ptr(),
+                ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
             if dxgi.is_null() {
                 return Err("failed to load dxgi.dll".to_string());
             }

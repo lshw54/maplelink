@@ -45,7 +45,13 @@ pub async fn load_accounts(path: &Path) -> Vec<SavedAccount> {
     // Try encrypted format first
     if dat_path.exists() && key_path.exists() {
         match load_encrypted(&dat_path, &key_path).await {
-            Ok(accounts) => return accounts,
+            Ok(accounts) => {
+                // Clean up any leftover legacy plaintext `accounts.json`.
+                if path.exists() {
+                    let _ = tokio::fs::remove_file(path).await;
+                }
+                return accounts;
+            }
             Err(e) => {
                 tracing::warn!("failed to load encrypted accounts: {e}");
             }
@@ -101,14 +107,22 @@ pub async fn save_accounts(path: &Path, accounts: &[SavedAccount]) -> Result<(),
 
     let dat_path = path.with_extension("dat");
     let key_path = path.with_extension("key");
+    let dat_tmp = path.with_extension("dat.tmp");
+    let key_tmp = path.with_extension("key.tmp");
 
-    tokio::fs::write(&dat_path, &ciphertext)
+    tokio::fs::write(&dat_tmp, &ciphertext)
         .await
-        .map_err(|e| format!("failed to write accounts.dat: {e}"))?;
+        .map_err(|e| format!("failed to write accounts.dat.tmp: {e}"))?;
+    tokio::fs::write(&key_tmp, &entropy)
+        .await
+        .map_err(|e| format!("failed to write accounts.key.tmp: {e}"))?;
 
-    tokio::fs::write(&key_path, &entropy)
+    tokio::fs::rename(&key_tmp, &key_path)
         .await
-        .map_err(|e| format!("failed to write accounts.key: {e}"))?;
+        .map_err(|e| format!("failed to commit accounts.key: {e}"))?;
+    tokio::fs::rename(&dat_tmp, &dat_path)
+        .await
+        .map_err(|e| format!("failed to commit accounts.dat: {e}"))?;
 
     Ok(())
 }
@@ -147,15 +161,9 @@ pub fn upsert_account(
         .position(|a| a.region == region && a.account == account)
         .map(|idx| accounts.remove(idx));
 
+    // Clear password immediately when user opts out of "Remember password".
     let pwd = if remember {
         password.to_string()
-    } else if let Some(prev) = &existing {
-        // Keep old password if user unchecked remember but had one saved
-        if prev.remember_password {
-            prev.password.clone()
-        } else {
-            String::new()
-        }
     } else {
         String::new()
     };

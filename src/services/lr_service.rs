@@ -209,13 +209,16 @@ pub(crate) fn check_lr_dir(dir: &Path) -> io::Result<()> {
 }
 
 fn remove_legacy_files_in_dir(dir: &Path) -> usize {
-    if !dir.is_dir() {
+    if crate::utils::fs_guard::is_reparse_point(dir) || !dir.is_dir() {
         return 0;
     }
     let mut removed = 0;
     for filename in LEGACY_LR_FILES {
         let path = dir.join(filename);
-        if path.exists() && fs::remove_file(&path).is_ok() {
+        if !crate::utils::fs_guard::is_reparse_point(&path)
+            && path.exists()
+            && fs::remove_file(&path).is_ok()
+        {
             removed += 1;
         }
     }
@@ -245,6 +248,10 @@ pub fn cleanup_legacy_lr_files(app_data_dir: &Path, fallback_root: &str) -> usiz
 
     let mut total_removed = 0;
     for dir in dirs {
+        if crate::utils::fs_guard::is_reparse_point(&dir) {
+            tracing::warn!(dir = %dir.display(), "skipping legacy LR cleanup on reparse point");
+            continue;
+        }
         let removed = remove_legacy_files_in_dir(&dir);
         total_removed += removed;
         if removed > 0 {
@@ -265,8 +272,33 @@ pub fn cleanup_legacy_lr_files(app_data_dir: &Path, fallback_root: &str) -> usiz
 }
 
 fn prepare_lr_dir(dir: &Path) -> io::Result<()> {
+    if crate::utils::fs_guard::is_reparse_point(dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to stage MapleLE in reparse point: {}",
+                dir.display()
+            ),
+        ));
+    }
     fs::create_dir_all(dir)?;
+    if crate::utils::fs_guard::is_reparse_point(dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to stage MapleLE in reparse point: {}",
+                dir.display()
+            ),
+        ));
+    }
     check_lr_dir(dir)?;
+    let dest = dir.join(HOOK_DLL_NAME);
+    if crate::utils::fs_guard::is_reparse_point(&dest) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing to overwrite reparse point: {}", dest.display()),
+        ));
+    }
     let dll = hook_dll_bytes();
     sync_lr_file(dir, HOOK_DLL_NAME, dll)
         .map_err(|error| io::Error::new(error.kind(), format!("{HOOK_DLL_NAME}: {error}")))?;
@@ -406,7 +438,6 @@ pub(crate) fn build_hook_env_block(hook_dll: &Path) -> Vec<u16> {
         ("MAPLELE_BIAS", TW_BIAS_MINUTES.to_string()),
         ("MAPLELE_HOOKIME", "1".to_string()),
         ("MAPLELE_HOOKLCID", "0".to_string()),
-        ("MAPLELE_DLL", hook_dll.to_string_lossy().into_owned()),
         ("MAPLELE_NOHOOK", no_hook),
     ];
     for (k, v) in overrides {
@@ -525,6 +556,18 @@ pub fn spawn_with_locale_hook(
         }
         Ok(())
     }
+
+    // Lock `hook_dll` against concurrent write/delete and verify its SHA-256
+    // matches the embedded MapleLE binary before injecting it into the child.
+    let expected_hash: [u8; 32] = {
+        use sha2::Digest;
+        sha2::Sha256::digest(hook_dll_bytes()).into()
+    };
+    let _dll_lock = crate::utils::fs_guard::open_locked_and_verify_sha256(hook_dll, &expected_hash)
+        .map_err(|e| ProcessError::SpawnFailed {
+            path: hook_dll.display().to_string(),
+            reason: format!("MapleLE DLL integrity check failed: {e}"),
+        })?;
 
     let full_cmd = match raw_args.map(str::trim).filter(|a| !a.is_empty()) {
         Some(args) => format!("\"{executable}\" {args}"),

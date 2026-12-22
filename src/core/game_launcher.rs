@@ -34,7 +34,33 @@ pub fn validate_game_path(path: &str) -> Result<(), FsError> {
         });
     }
 
+    // Reject UNC / device paths (`\\server\share`, `\\?\...`, `//...`).
+    if path.starts_with(r"\\") || path.starts_with("//") {
+        return Err(FsError::NotFound {
+            path: path.to_string(),
+        });
+    }
+
+    // Require an absolute local drive-rooted path (`X:\...` or `X:/...`).
+    let bytes = path.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || (bytes[2] != b'\\' && bytes[2] != b'/')
+    {
+        return Err(FsError::NotFound {
+            path: path.to_string(),
+        });
+    }
+
     if !path.to_ascii_lowercase().ends_with(".exe") {
+        return Err(FsError::NotFound {
+            path: path.to_string(),
+        });
+    }
+
+    // Reject parent-directory traversal (`..`) and NTFS alternate data streams (`:` after drive).
+    if path[2..].contains(':') || path.split(['\\', '/']).any(|seg| seg == "..") {
         return Err(FsError::NotFound {
             path: path.to_string(),
         });

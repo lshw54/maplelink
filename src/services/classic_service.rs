@@ -205,7 +205,7 @@ const FAILED: u8 = 2;
 /// caller reveals the portal so the user can install / launch it by hand.
 #[cfg(target_os = "windows")]
 fn launch_ngm(url: &str, manual_path: Option<&str>) -> Result<(), String> {
-    use winreg::enums::HKEY_CLASSES_ROOT;
+    use winreg::enums::HKEY_LOCAL_MACHINE;
     use winreg::RegKey;
 
     // A user-provided NGM path (set when auto-detection failed) wins.
@@ -220,11 +220,13 @@ fn launch_ngm(url: &str, manual_path: Option<&str>) -> Result<(), String> {
         }
     }
 
-    let command: String = RegKey::predef(HKEY_CLASSES_ROOT)
-        .open_subkey(r"ngm\shell\open\command")
+    // Read strictly from HKLM\SOFTWARE\Classes (never HKCR/HKCU) so an unprivileged
+    // Medium-integrity process cannot hijack elevated NGM execution via HKCU.
+    let command: String = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Classes\ngm\shell\open\command")
         .and_then(|k| k.get_value(""))
         .map_err(|e| {
-            format!("ngm handler not registered (is Nexon Game Manager installed?): {e}")
+            format!("ngm handler not registered in HKLM (is Nexon Game Manager installed?): {e}")
         })?;
 
     let (exe, args) = parse_handler_command(&command, url)
@@ -477,6 +479,33 @@ pub async fn open_classic_login(session_id: String, rt: Arc<AppRuntime>) -> Resu
         _ => {}
     });
 
+    let on_nav: native_webview::NavigationHandler = Arc::new(|raw| {
+        if raw == "about:blank" {
+            return true;
+        }
+        let Ok(u) = raw.parse::<url::Url>() else {
+            return false;
+        };
+        if u.scheme() != "https" {
+            return false;
+        }
+        u.host_str().is_some_and(|h| {
+            let h = h.to_ascii_lowercase();
+            const ALLOWED: &[&str] = &[
+                "beanfun.com",
+                "gamania.com",
+                "nexon.com",
+                "gashpoint.com",
+                "google.com",
+                "gstatic.com",
+                "recaptcha.net",
+            ];
+            ALLOWED
+                .iter()
+                .any(|d| h == *d || h.ends_with(&format!(".{d}")))
+        })
+    });
+
     let browser_args = crate::services::webview_util::browser_args(state).await;
     native_webview::open_window(WebviewOptions {
         label: label.to_string(),
@@ -490,7 +519,17 @@ pub async fn open_classic_login(session_id: String, rt: Arc<AppRuntime>) -> Resu
         browser_args,
         user_agent: Some(WEBVIEW_USER_AGENT.to_string()),
         init_script: Some(init_script),
+        block_unmanaged_popups: false,
+        allowed_ipc_origins: vec![
+            "https://maplestoryclassic.beanfun.com".to_string(),
+            "https://tw.beanfun.com".to_string(),
+            "https://bfweb.hk.beanfun.com".to_string(),
+            "https://login.hk.beanfun.com".to_string(),
+            "https://tw.games.gamania.com".to_string(),
+            "https://login.games.gamania.com".to_string(),
+        ],
         on_message: Some(on_msg),
+        on_navigation: Some(on_nav),
         ..Default::default()
     })
     .map_err(|e| ErrorDto {
@@ -501,13 +540,25 @@ pub async fn open_classic_login(session_id: String, rt: Arc<AppRuntime>) -> Resu
     })?;
 
     let _ = cookie_native::register_new_window_handler(label);
-    let _ = cookie_native::seed_cookies_native(label, &seed_cookies);
+    let _ = cookie_native::clear_and_seed_cookies_native(label, &seed_cookies);
+    crate::services::web_popup_service::mark_webview_profile_session(
+        (!session_id.is_empty()).then_some(session_id.as_str()),
+    );
 
     let manual_ngm = state.config.read().await.classic_ngm_path.clone();
     let flag = Arc::new(AtomicU8::new(PENDING));
     let flag_cb = flag.clone();
-    let intercept_ok = cookie_native::register_external_uri_handler(label, move |url| {
-        if !(url.starts_with("ngm:") || url.starts_with("nexonplug:")) {
+    let intercept_ok = cookie_native::register_external_uri_handler(label, move |origin, url| {
+        if !origin.eq_ignore_ascii_case("https://maplestoryclassic.beanfun.com") {
+            tracing::warn!("classic: rejecting external URI from untrusted origin '{origin}'");
+            return;
+        }
+        if !(url.starts_with("ngm://") || url.starts_with("nexonplug://"))
+            || url
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || c == '"')
+        {
+            tracing::warn!("classic: rejecting malformed external URI");
             return;
         }
         let manual = (!manual_ngm.is_empty()).then_some(manual_ngm.as_str());

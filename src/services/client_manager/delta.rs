@@ -138,6 +138,7 @@ fn rebuild(
         Vec::new()
     };
     let mut staged: HashMap<usize, Vec<(&str, NamedTempFile)>> = HashMap::new();
+    let mut seen_keys = HashSet::new();
     let mut done = HashSet::new();
     let mut buf = vec![0; 256 * 1024];
     for index in 0..500_000 {
@@ -169,7 +170,13 @@ fn rebuild(
         }
         let create = if kind == 0 { Some(word(&mut r)?) } else { None };
         word(&mut r)?; // Nexon CRC. Require the manifest SHA-256 instead.
-        let file = wanted.get(&key).copied();
+        let file = if seen_keys.insert(key.clone()) {
+            wanted.get(&key).copied()
+        } else {
+            // Duplicate record for the same target path: skip applying to prevent
+            // disk I/O amplification from a crafted plain-HTTP WzPatch stream.
+            None
+        };
         if let (Some(f), Pass::Index(plan)) = (file, &mut pass) {
             plan.files += 1;
             plan.bytes = plan.bytes.saturating_add(f.size);
@@ -292,12 +299,16 @@ fn commit(
             break;
         }
         if let Ok(target) = safe_join(root, path) {
+            if crate::utils::fs_guard::any_reparse_point_between(root, &target) {
+                continue;
+            }
             if let Some(parent) = target.parent() {
                 let _ = std::fs::create_dir_all(parent);
-                if parent
-                    .canonicalize()
-                    .ok()
-                    .is_some_and(|p| p.starts_with(root))
+                if !crate::utils::fs_guard::any_reparse_point_between(root, &target)
+                    && parent
+                        .canonicalize()
+                        .ok()
+                        .is_some_and(|p| p.starts_with(root))
                     && temp.persist(&target).is_ok()
                 {
                     done.insert(path.to_owned());
@@ -593,6 +604,9 @@ pub(super) async fn attempt(
         let (dir, files, cancel) = (dir.to_owned(), files.to_vec(), cancel.clone());
         let label_log = label.clone();
         let tracker_worker = tracker.clone();
+        let max_decompressed = budget
+            .saturating_mul(2)
+            .clamp(2 * 1024 * 1024 * 1024, 32 * 1024 * 1024 * 1024);
         let apply_res = tokio::task::spawn_blocking(move || {
             tmp.rewind()?;
             let mut header = [0; 16];
@@ -613,7 +627,7 @@ pub(super) async fn attempt(
                         &dir,
                         &files,
                         &available,
-                        BufReader::new(decoder.take(128 << 30)),
+                        BufReader::new(decoder.take(max_decompressed)),
                         &cancel,
                         Pass::Index(&mut plan),
                         None,
@@ -632,7 +646,7 @@ pub(super) async fn attempt(
                     &dir,
                     &files,
                     &available,
-                    BufReader::new(decoder.take(128 << 30)),
+                    BufReader::new(decoder.take(max_decompressed)),
                     &cancel,
                     Pass::Apply(Some(&plan.last)),
                     Some(tracker_worker.as_ref()),
@@ -644,7 +658,7 @@ pub(super) async fn attempt(
                     &dir,
                     &files,
                     &available,
-                    BufReader::new(decoder.take(128 << 30)),
+                    BufReader::new(decoder.take(max_decompressed)),
                     &cancel,
                     Pass::Apply(None),
                     Some(tracker_worker.as_ref()),

@@ -269,6 +269,31 @@ pub async fn open_recaptcha_helper_window(
         }
     });
 
+    let on_nav: native_webview::NavigationHandler = Arc::new(|raw| {
+        if raw == "about:blank" {
+            return true;
+        }
+        let Ok(u) = raw.parse::<url::Url>() else {
+            return false;
+        };
+        if u.scheme() != "https" {
+            return false;
+        }
+        u.host_str().is_some_and(|h| {
+            let h = h.to_ascii_lowercase();
+            const ALLOWED: &[&str] = &[
+                "gamania.com",
+                "beanfun.com",
+                "google.com",
+                "gstatic.com",
+                "recaptcha.net",
+            ];
+            ALLOWED
+                .iter()
+                .any(|d| h == *d || h.ends_with(&format!(".{d}")))
+        })
+    });
+
     native_webview::open_window(WebviewOptions {
         label: RECAPTCHA_WINDOW_LABEL.to_string(),
         title: "Beanfun 驗證".to_string(),
@@ -282,7 +307,12 @@ pub async fn open_recaptcha_helper_window(
         browser_args,
         user_agent: Some(WEBVIEW_USER_AGENT.to_string()),
         init_script: Some(init_script),
+        allowed_ipc_origins: vec![
+            TW_LOGIN.to_string(),
+            "https://tw.games.gamania.com".to_string(),
+        ],
         on_message: Some(on_msg),
+        on_navigation: Some(on_nav),
         on_close: Some(on_close),
         ..Default::default()
     })
@@ -310,6 +340,9 @@ pub async fn open_recaptcha_helper_window(
             let Ok(u) = nav.url.parse::<url::Url>() else {
                 continue;
             };
+            if u.scheme() != "https" || u.host_str() != Some("login.games.gamania.com") {
+                continue;
+            }
             let Some(frag) = u.fragment() else { continue };
             let Some(rest) = frag.strip_prefix("mltoken=") else {
                 continue;

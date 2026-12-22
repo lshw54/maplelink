@@ -328,6 +328,7 @@ impl MapleLinkApp {
         };
 
         let position_restored = config.window_x.is_none() || config.window_y.is_none();
+        let initial_remember_password = !config.cafe_mode;
 
         let mut app = Self {
             rt: rt.clone(),
@@ -356,7 +357,7 @@ impl MapleLinkApp {
             totp_needs_focus: false,
             verify_auth_input,
             verify_captcha_input,
-            remember_password: true,
+            remember_password: initial_remember_password,
             show_password: false,
             saved_accounts: Vec::new(),
             show_saved_dropdown: false,
@@ -1113,7 +1114,7 @@ impl MapleLinkApp {
                 self.active_session_id = Some("dev-1".into());
                 self.selected_account_id = Some("ms_acct_001".into());
                 self.otp_by_account.insert(
-                    "ms_acct_001".into(),
+                    ("dev-1".into(), "ms_acct_001".into()),
                     crate::commands::account::GameCredentialsDto {
                         account_id: "ms_acct_001".into(),
                         otp: "1234567890".into(),
@@ -2003,8 +2004,9 @@ impl MapleLinkApp {
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, _| {
                             let rt = this.rt.clone();
+                            let rt_c = rt.clone();
                             rt.spawn(async move {
-                                let _ = upd_cmd::restart_app().await;
+                                let _ = upd_cmd::restart_app(&rt_c).await;
                             });
                         }))
                         .child(t(lang, "update.restart")),

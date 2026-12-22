@@ -122,12 +122,28 @@ pub fn rename_to_beanfun_and_relaunch() -> Result<(), String> {
     }
 
     let current = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    if crate::utils::fs_guard::is_reparse_point(&current)
+        || crate::utils::fs_guard::is_reparse_point(&target)
+    {
+        return Err("refusing to rename across a symlink or junction".to_string());
+    }
+    let expected_hash = crate::utils::fs_guard::sha256_file(&current)
+        .map_err(|e| format!("failed to hash current exe: {e}"))?;
 
     // Windows permits renaming a running executable's file.
     std::fs::rename(&current, &target).map_err(|e| format!("rename failed: {e}"))?;
 
+    // Hold a FILE_SHARE_READ-only handle verified against our own SHA-256 across
+    // spawn so another process cannot swap `target` between rename and exec.
+    let _exe_lock = crate::utils::fs_guard::open_locked_and_verify_sha256(&target, &expected_hash)
+        .map_err(|e| {
+            let _ = std::fs::rename(&target, &current);
+            format!("renamed exe integrity check failed: {e}")
+        })?;
+
     // Launch the renamed copy; the new process is named Beanfun.exe.
     std::process::Command::new(&target).spawn().map_err(|e| {
+        drop(_exe_lock);
         // Best-effort rollback so the user isn't left without a runnable exe.
         let _ = std::fs::rename(&target, &current);
         format!("failed to relaunch {BEANFUN_EXE_NAME}: {e}")

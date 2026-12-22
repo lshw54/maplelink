@@ -136,6 +136,15 @@ pub fn ensure_loaded(
 
         let loaded_versions = loaded_versions(&profile_dir);
         for dir in dirs {
+            if crate::utils::fs_guard::is_reparse_point(&dir)
+                || crate::utils::fs_guard::is_reparse_point(&dir.join("manifest.json"))
+            {
+                tracing::warn!(
+                    "GamePass extensions: refusing to load symlink/junction {}",
+                    dir.display()
+                );
+                continue;
+            }
             let Some(id) = expected_id(&dir) else {
                 tracing::warn!(
                     "GamePass extensions: {} has no manifest `key`; skipped",
@@ -143,6 +152,13 @@ pub fn ensure_loaded(
                 );
                 continue;
             };
+            if !super::passkey_manager::is_allowed_extension_id(&id) {
+                tracing::warn!(
+                    "GamePass extensions: refusing untrusted extension id {id} at {}",
+                    dir.display()
+                );
+                continue;
+            }
             let version = manifest_version(&dir);
             match present.iter().find(|e| e.id == id) {
                 None => add(profile, dir, version),
@@ -481,11 +497,30 @@ impl ExtensionHost {
     pub async fn open(&self, url: String, title: Option<&str>) -> Option<String> {
         use std::sync::atomic::{AtomicU32, Ordering};
         static SEQ: AtomicU32 = AtomicU32::new(0);
+        const MAX_EXTENSION_WINDOWS: usize = 3;
 
-        if url.parse::<url::Url>().is_err() {
+        let Ok(parsed) = url.parse::<url::Url>() else {
             tracing::warn!("GamePass extensions: bad extension page url {url}");
             return None;
+        };
+        if parsed.scheme() != "chrome-extension" {
+            tracing::warn!("GamePass extensions: refusing non-extension scheme in {url}");
+            return None;
         }
+        let host_ok = parsed.host_str().is_some_and(|h| {
+            super::passkey_manager::Manager::ALL
+                .iter()
+                .any(|m| m.store_id().eq_ignore_ascii_case(h))
+        });
+        if !host_ok {
+            tracing::warn!("GamePass extensions: refusing unknown extension id in {url}");
+            return None;
+        }
+        if super::native_webview::count_prefix(HOST_LABEL_PREFIX) >= MAX_EXTENSION_WINDOWS {
+            tracing::warn!("GamePass extensions: window cap ({MAX_EXTENSION_WINDOWS}) reached");
+            return None;
+        }
+
         let keepalive = url.contains(super::passkey_manager::helper::KEEPALIVE_MARK);
         let label = format!("{HOST_LABEL_PREFIX}{}", SEQ.fetch_add(1, Ordering::SeqCst));
         let _ = &self.owner_label;
@@ -502,6 +537,7 @@ impl ExtensionHost {
             user_data_folder: Some(self.data_dir.clone()),
             browser_args: self.browser_args.clone(),
             enable_extensions: true,
+            block_unmanaged_popups: false,
             ..Default::default()
         };
 

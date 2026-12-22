@@ -990,6 +990,9 @@ fn remove_extra_files_with(
                 return Err("listed in the official manifest; not removed".to_string());
             }
             let target = safe_join(dir, rel)?;
+            if crate::utils::fs_guard::any_reparse_point_between(dir, &target) {
+                return Err("contains a symlink or junction; not removed".to_string());
+            }
             let meta = std::fs::symlink_metadata(&target)
                 .map_err(|e| format!("could not read it: {e}"))?;
             if !meta.file_type().is_file() {
@@ -1002,7 +1005,7 @@ fn remove_extra_files_with(
                 Some(root) if real.starts_with(root) => {}
                 _ => return Err("resolves outside the game folder; not removed".to_string()),
             }
-            Ok((target, meta.len()))
+            Ok((real, meta.len()))
         })();
 
         let outcome = checked.and_then(|(target, size)| remove(&target).map(|()| size));
@@ -1548,7 +1551,15 @@ async fn fetch_one(
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
 
+    let root = std::fs::canonicalize(dir)
+        .map_err(|e| FetchError::permanent(format!("could not resolve {}: {e}", dir.display())))?;
     let target = safe_join(dir, &f.path).map_err(FetchError::permanent)?;
+    if crate::utils::fs_guard::any_reparse_point_between(dir, &target) {
+        return Err(FetchError::permanent(format!(
+            "refusing to write through symlink/junction: {}",
+            target.display()
+        )));
+    }
     let part = target.with_extension(format!(
         "{}{}",
         target
@@ -1557,10 +1568,27 @@ async fn fetch_one(
             .unwrap_or_default(),
         PART_SUFFIX
     ));
+    if crate::utils::fs_guard::is_reparse_point(&part) {
+        return Err(FetchError::permanent(format!(
+            "refusing to write through symlink/junction: {}",
+            part.display()
+        )));
+    }
     if let Some(parent) = target.parent() {
         tokio::fs::create_dir_all(parent).await.map_err(|e| {
             FetchError::permanent(format!("could not create {}: {e}", parent.display()))
         })?;
+        let canon_parent = std::fs::canonicalize(parent).map_err(|e| {
+            FetchError::permanent(format!("could not resolve {}: {e}", parent.display()))
+        })?;
+        if !canon_parent.starts_with(&root)
+            || crate::utils::fs_guard::any_reparse_point_between(dir, &target)
+        {
+            return Err(FetchError::permanent(format!(
+                "target escapes game folder: {}",
+                target.display()
+            )));
+        }
     }
 
     let from_patch = manifest.fetches_exe_patch(&f.path);
@@ -1663,6 +1691,16 @@ async fn fetch_one(
 
     match verdict {
         Ok(()) => {
+            // Re-verify target has not been swapped to a symlink/junction before atomic replace.
+            if crate::utils::fs_guard::any_reparse_point_between(dir, &target)
+                || crate::utils::fs_guard::is_reparse_point(&part)
+            {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(FetchError::permanent(format!(
+                    "refusing to replace symlink/junction: {}",
+                    target.display()
+                )));
+            }
             // Only now does the player's file change.
             tokio::fs::rename(&part, &target).await.map_err(|e| {
                 FetchError::permanent(format!("could not replace {}: {e}", target.display()))

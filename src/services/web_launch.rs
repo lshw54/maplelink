@@ -44,78 +44,18 @@ fn helper_bat_path() -> Option<std::path::PathBuf> {
 // Registry toggle (opt-in)
 // ---------------------------------------------------------------------------
 
-/// Write the helper `.bat` into the game folder and point
-/// `HKCU\SOFTWARE\Gamania\MapleStory\PATH` at it, so beanfun web launches route
-/// through us. Beanfun's original value is backed up once.
+/// Point `HKCU\SOFTWARE\Gamania\MapleStory\PATH` directly at MapleLink's
+/// executable so beanfun web launches route through us without any `.bat`
+/// wrapper or `cmd.exe` shell parsing. Beanfun's original value is backed up once.
 #[cfg(target_os = "windows")]
 pub fn register() -> std::io::Result<()> {
-    use winreg::enums::*;
-    use winreg::RegKey;
-
-    let bat = helper_bat_path().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "game path not set — set the game path first",
-        )
-    })?;
-    // Prefer the 8.3 alias: a pure-ASCII path is immune to however cmd.exe
-    // decodes the file. On a Chinese Windows there often isn't one, so the
-    // encoding below has to carry it instead.
-    let exe_path = std::env::current_exe()?;
-    let exe = crate::utils::ascii_path::ascii_safe_str(&exe_path);
-
-    // beanfun passes: <server> <port> BeanFun <account> <otp> → %4/%5. We echo
-    // those (console, for scripts) and forward everything to MapleLink, tagged
-    // with --web-launch so it launches the game + auto-pastes without its own
-    // popup.
-    let script = format!(
-        "@echo off\r\n\
-         start \"\" \"{exe}\" --web-launch %*\r\n\
-         echo ===Account===\r\n\
-         echo %4\r\n\
-         echo ===Password===\r\n\
-         echo %5\r\n\
-         echo.\r\n\
-         echo MapleLink is launching the game...\r\n\
-         pause>nul\r\n"
-    );
-    std::fs::write(&bat, helper_bat_bytes(&script)?)?;
-    let bat_str = bat.to_string_lossy().into_owned();
-
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let (key, _) = hkcu.create_subkey(GAMANIA_SUBKEY)?;
-    if let Ok(current) = key.get_value::<String, _>(PATH_VALUE) {
-        if !current.eq_ignore_ascii_case(&bat_str)
-            && key.get_value::<String, _>(BACKUP_VALUE).is_err()
-        {
-            key.set_value(BACKUP_VALUE, &current)?;
+    // Clean up any legacy helper `.bat` from older releases if present.
+    if let Some(bat) = helper_bat_path() {
+        if !crate::utils::fs_guard::is_reparse_point(&bat) {
+            let _ = std::fs::remove_file(bat);
         }
     }
-    key.set_value(PATH_VALUE, &bat_str)?;
-    tracing::info!("web-launch interception registered: {bat_str}");
-    Ok(())
-}
-
-/// Encode the helper script the way `cmd.exe` will read it back.
-///
-/// A `.bat` is not a UTF-8 file: cmd decodes it byte-by-byte in the console's
-/// code page, so writing `start "" "C:\Users\小明\...\maplelink.exe"` as UTF-8
-/// hands `start` a mangled path and the web launch quietly does nothing. Almost
-/// every script here is pure ASCII and encodes identically either way; this only
-/// bites when MapleLink is installed per-user under a non-ASCII profile name and
-/// the volume has no 8.3 alias to fall back on.
-///
-/// Refuses rather than writes a script that cannot work, so the caller reports a
-/// failed registration instead of a helper that silently never launches.
-#[cfg(target_os = "windows")]
-fn helper_bat_bytes(script: &str) -> std::io::Result<Vec<u8>> {
-    crate::utils::ascii_path::oem_bytes(script).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "MapleLink's install path cannot be written to a .bat on this PC; \
-             reinstall it to a folder with an English name",
-        )
-    })
+    register_direct()
 }
 
 /// Point the Gamania key straight at MapleLink, with no console helper in
@@ -162,7 +102,9 @@ pub fn unregister() -> std::io::Result<()> {
     use winreg::RegKey;
 
     if let Some(bat) = helper_bat_path() {
-        let _ = std::fs::remove_file(bat);
+        if !crate::utils::fs_guard::is_reparse_point(&bat) {
+            let _ = std::fs::remove_file(bat);
+        }
     }
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -179,21 +121,26 @@ pub fn unregister() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether `PATH` currently points at our helper `.bat`.
+/// Whether `PATH` currently points at MapleLink (or a legacy helper `.bat`).
 #[cfg(target_os = "windows")]
 pub fn is_registered() -> bool {
     use winreg::enums::*;
     use winreg::RegKey;
 
-    let Some(bat) = helper_bat_path() else {
-        return false;
-    };
-    let bat_str = bat.to_string_lossy();
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let bat_str = helper_bat_path().map(|p| p.to_string_lossy().into_owned());
 
     RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(GAMANIA_SUBKEY)
         .and_then(|k| k.get_value::<String, _>(PATH_VALUE))
-        .map(|p| p.eq_ignore_ascii_case(&bat_str))
+        .map(|p| {
+            (!exe.is_empty() && p.eq_ignore_ascii_case(&exe))
+                || bat_str
+                    .as_deref()
+                    .is_some_and(|bat| p.eq_ignore_ascii_case(bat))
+        })
         .unwrap_or(false)
 }
 
@@ -350,20 +297,27 @@ fn gamania_downloader_path() -> Option<std::path::PathBuf> {
     }
 
     // 4) Legacy fallback: the `gameplapp://` protocol handler, if registered.
+    //    Check HKLM before HKCU (never HKCR, which merges HKCU ahead of HKLM)
+    //    so a non-elevated process cannot hijack an elevated self-test spawn.
     let candidates = [
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Classes\gameplapp\shell\open\command",
+        ),
         (
             HKEY_CURRENT_USER,
             r"Software\Classes\gameplapp\shell\open\command",
         ),
-        (HKEY_CLASSES_ROOT, r"gameplapp\shell\open\command"),
     ];
     for (root, subkey) in candidates {
         if let Ok(key) = RegKey::predef(root).open_subkey(subkey) {
             if let Ok(cmd) = key.get_value::<String, _>("") {
                 if let Some(exe) = extract_exe_from_command(&cmd) {
-                    let p = std::path::PathBuf::from(&exe);
-                    if p.exists() {
-                        return Some(p);
+                    if crate::core::game_launcher::validate_game_path(&exe).is_ok() {
+                        let p = std::path::PathBuf::from(&exe);
+                        if !crate::utils::fs_guard::is_reparse_point(&p) && p.is_file() {
+                            return Some(p);
+                        }
                     }
                 }
             }
@@ -566,7 +520,8 @@ fn spawn_capture(
 #[cfg(target_os = "windows")]
 fn kill_tree(pid: u32) {
     use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("taskkill")
+    let taskkill = crate::utils::shell_open::windows_system_exe("taskkill.exe");
+    let _ = std::process::Command::new(&taskkill)
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .output();
@@ -578,7 +533,8 @@ fn kill_tree(pid: u32) {
 #[cfg(target_os = "windows")]
 fn kill_image(name: &str) {
     use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("taskkill")
+    let taskkill = crate::utils::shell_open::windows_system_exe("taskkill.exe");
+    let _ = std::process::Command::new(&taskkill)
         .args(["/IM", name, "/T", "/F"])
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .output();
@@ -617,10 +573,9 @@ pub async fn test_gamania() -> String {
 /// normal UI.
 pub fn run_intercept(creds: InterceptCreds, quiet: bool) {
     tracing::info!(
-        account = %creds.account,
         otp_len = creds.otp.len(),
+        argc = creds.raw_args.len(),
         quiet,
-        raw_args = ?creds.raw_args,
         "web-launch interception: handling beanfun game start"
     );
 
@@ -773,8 +728,12 @@ fn load_game_path() -> Option<String> {
 }
 
 /// Write `account`/`otp` to a file next to the game (or temp) so an external
-/// script can read them. Overwritten each launch; the OTP is single-use.
+/// script can read them. Overwritten each launch; skipped in Café Mode.
 fn write_creds_file(creds: &InterceptCreds, game_path: Option<&str>) {
+    if load_cafe_mode_enabled() {
+        tracing::info!("web-launch: skipping credentials file write in café mode");
+        return;
+    }
     let dir = game_path
         .and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(std::env::temp_dir);
@@ -786,6 +745,17 @@ fn write_creds_file(creds: &InterceptCreds, game_path: Option<&str>) {
     }
 }
 
+fn load_cafe_mode_enabled() -> bool {
+    let path = crate::runtime::AppDirs::resolve()
+        .config_dir
+        .join("config.ini");
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| crate::core::config_parser::parse_ini(&raw).ok())
+        .map(|cfg| cfg.cafe_mode)
+        .unwrap_or(false)
+}
+
 /// Launch the real game with the beanfun-supplied args. When the system locale
 /// isn't Traditional Chinese, route through Locale Remulator (LRProc.exe) — the
 /// same as the normal launch path — otherwise MapleStory TW won't start.
@@ -794,7 +764,7 @@ fn launch_game(game_path: &str, raw_args: &[String]) -> bool {
     tracing::info!(
         system_zh_tw = zh_tw,
         exe = game_path,
-        args = ?raw_args,
+        argc = raw_args.len(),
         "web-launch: launching game"
     );
     if !zh_tw {

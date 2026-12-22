@@ -316,24 +316,33 @@ impl MapleLinkApp {
                         app.finish_login(dto, cx);
                     }
                     Ok(Err((sid, acct, pwd, rem, err))) => {
-                        app.pending_creds = Some(PendingCredentials {
-                            session_id: sid,
-                            account: acct,
-                            password: pwd,
-                            remember: rem,
-                        });
                         if err.code == "AUTH_TOTP_REQUIRED" {
+                            app.pending_creds = Some(PendingCredentials {
+                                session_id: sid,
+                                account: acct,
+                                password: pwd,
+                                remember: rem,
+                            });
                             app.reset_totp_digits();
                             app.login_error = None;
                             app.login_view = LoginView::Totp;
                             app.login_anim_gen = app.login_anim_gen.wrapping_add(1);
                         } else if err.code == "AUTH_ADVANCE_CHECK" {
+                            app.pending_creds = Some(PendingCredentials {
+                                session_id: sid,
+                                account: acct,
+                                password: pwd,
+                                remember: rem,
+                            });
                             app.start_advance_check(err.message, cx);
-                        } else if err.code != "AUTH_RECAPTCHA_CANCELLED" {
-                            app.login_view = LoginView::Normal;
-                            app.login_error = Some(app.err_msg(&err));
-                        } else if app.login_view == LoginView::Verify {
-                            app.login_view = LoginView::Normal;
+                        } else {
+                            app.pending_creds = None;
+                            if err.code != "AUTH_RECAPTCHA_CANCELLED" {
+                                app.login_view = LoginView::Normal;
+                                app.login_error = Some(app.err_msg(&err));
+                            } else if app.login_view == LoginView::Verify {
+                                app.login_view = LoginView::Normal;
+                            }
                         }
                     }
                     Err(e) => {
@@ -799,8 +808,21 @@ impl MapleLinkApp {
         cx.notify();
     }
 
+    pub fn clear_transient_login_secrets(&mut self, cx: &mut Context<Self>) {
+        self.pending_creds = None;
+        self.show_password = false;
+        self.totp_digits = std::array::from_fn(|_| String::new());
+        self.totp_active_idx = 0;
+        self.password_input.update(cx, |i, cx| i.set_text("", cx));
+        self.verify_auth_input
+            .update(cx, |i, cx| i.set_text("", cx));
+        self.verify_captcha_input
+            .update(cx, |i, cx| i.set_text("", cx));
+    }
+
     pub fn finish_login(&mut self, session: SessionDto, cx: &mut Context<Self>) {
         let sid = session.session_id.clone();
+        self.clear_transient_login_secrets(cx);
         self.adding_session = false;
         self.login_error = None;
         if self.login_view != LoginView::Qr {
@@ -1353,10 +1375,15 @@ impl MapleLinkApp {
                                 widgets::checkbox(
                                     "chk-remember",
                                     t(lang, "login.remember"),
-                                    self.remember_password,
+                                    !self.config.cafe_mode && self.remember_password,
                                     p,
                                 )
+                                .when(self.config.cafe_mode, |d| d.opacity(0.45))
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.config.cafe_mode {
+                                        this.remember_password = false;
+                                        return;
+                                    }
                                     this.remember_password = !this.remember_password;
                                     cx.notify();
                                 })),
@@ -2064,6 +2091,9 @@ impl MapleLinkApp {
                     .hover(|s| s.border_color(p.accent).text_color(p.accent))
                     .active(|s| s.opacity(0.8))
                     .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending_creds = None;
+                        this.totp_digits = std::array::from_fn(|_| String::new());
+                        this.totp_active_idx = 0;
                         this.login_view = LoginView::Normal;
                         this.login_error = None;
                         this.login_anim_gen = this.login_anim_gen.wrapping_add(1);
@@ -2192,6 +2222,9 @@ impl MapleLinkApp {
                         .cursor_pointer()
                         .hover(|s| s.border_color(p.accent).text_color(p.accent))
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.pending_creds = None;
+                            this.verify_auth_input
+                                .update(cx, |i, cx| i.set_text("", cx));
                             this.login_view = LoginView::Normal;
                             cx.notify();
                         }))
@@ -2386,6 +2419,11 @@ impl MapleLinkApp {
                     .hover(|s| s.border_color(p.accent).text_color(p.accent))
                     .active(|s| s.opacity(0.8))
                     .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending_creds = None;
+                        this.verify_auth_input
+                            .update(cx, |i, cx| i.set_text("", cx));
+                        this.verify_captcha_input
+                            .update(cx, |i, cx| i.set_text("", cx));
                         this.login_view = LoginView::Normal;
                         cx.notify();
                     }))

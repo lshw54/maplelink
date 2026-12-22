@@ -116,6 +116,11 @@ pub async fn passkey_manager_remove(
     }
     passkey_manager::uninstall(data, m).map_err(|e| failed("PASSKEY_REMOVE_FAILED", e))?;
     crate::services::gamepass_extensions::close_all();
+    crate::services::native_webview::close("gamepass-login");
+    let profile = crate::services::gamepass_extensions::profile_dir(data);
+    if profile.exists() {
+        let _ = std::fs::remove_dir_all(&profile);
+    }
     Ok(settings(rt))
 }
 

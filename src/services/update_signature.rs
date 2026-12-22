@@ -29,15 +29,50 @@ use crate::core::error::UpdateError;
 /// hand, since no build after it will verify against what users already have.
 const UPDATE_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY0QjNCMTlCQkYzQjEzRDEKUldUUkV6dS9tN0d6Wkwrb2IrZm5ISTZrdEsrNTZUdytncVFSdjdoV0NiU2IvK3o0N3lvNUVCQXkK";
 
-/// Check `bytes` against `signature`, which is the content of the `.sig` file
-/// published beside the release asset.
+/// Check `bytes` against `signature` (the content of the `.sig` file published
+/// beside the release asset), enforcing filename & version anti-rollback
+/// bindings when embedded in the signed `trusted_comment`.
 pub fn verify(bytes: &[u8], signature: &str) -> Result<(), UpdateError> {
-    verify_with_key(bytes, signature, UPDATE_PUBLIC_KEY)
+    verify_with_key(bytes, signature, UPDATE_PUBLIC_KEY, None, None)
+}
+
+/// Verify `bytes` against `signature` and also enforce that any `file:` / `version:`
+/// metadata in the Minisign `trusted_comment` matches `expected_file` and is
+/// strictly newer than `current_version` (preventing downgrade attacks by a
+/// compromised mirror replaying an older signed release).
+pub fn verify_release(
+    bytes: &[u8],
+    signature: &str,
+    expected_file: &str,
+    current_version: &str,
+) -> Result<(), UpdateError> {
+    verify_with_key(
+        bytes,
+        signature,
+        UPDATE_PUBLIC_KEY,
+        Some(expected_file),
+        Some(current_version),
+    )
+}
+
+fn parse_semver_parts(v: &str) -> Vec<u32> {
+    v.trim()
+        .trim_start_matches('v')
+        .split(['.', '-'])
+        .take(3)
+        .filter_map(|p| p.parse::<u32>().ok())
+        .collect()
 }
 
 /// [`verify`] against a stated key, so the tests can exercise it with one whose
 /// private half is a throwaway.
-fn verify_with_key(bytes: &[u8], signature: &str, public_key: &str) -> Result<(), UpdateError> {
+fn verify_with_key(
+    bytes: &[u8],
+    signature: &str,
+    public_key: &str,
+    expected_file: Option<&str>,
+    min_version: Option<&str>,
+) -> Result<(), UpdateError> {
     let fail = |what: &str| UpdateError::DownloadFailed {
         reason: format!("the update could not be shown to be ours: {what}"),
     };
@@ -61,7 +96,36 @@ fn verify_with_key(bytes: &[u8], signature: &str, public_key: &str) -> Result<()
         .map_err(|e| fail(&format!("the signature is unreadable ({e})")))?;
 
     key.verify(bytes, &sig, false)
-        .map_err(|_| fail("the signature does not match these bytes"))
+        .map_err(|_| fail("the signature does not match these bytes"))?;
+
+    // Check cryptographically authenticated trusted_comment bindings.
+    let comment = sig.trusted_comment();
+    if let Some(exp_file) = expected_file {
+        for token in comment.split_whitespace() {
+            if let Some(file) = token.strip_prefix("file:") {
+                if !file.eq_ignore_ascii_case(exp_file) {
+                    return Err(fail(&format!(
+                        "signature is bound to '{file}', expected '{exp_file}'"
+                    )));
+                }
+            }
+        }
+    }
+    if let Some(cur_ver) = min_version {
+        let cur_parts = parse_semver_parts(cur_ver);
+        for token in comment.split_whitespace() {
+            if let Some(signed_ver) = token.strip_prefix("version:") {
+                let signed_parts = parse_semver_parts(signed_ver);
+                if signed_parts.is_empty() || signed_parts <= cur_parts {
+                    return Err(fail(&format!(
+                        "signed version '{signed_ver}' is not newer than current '{cur_ver}'"
+                    )));
+                }
+            }
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -80,7 +144,7 @@ mod tests {
 
     #[test]
     fn a_signature_over_these_bytes_verifies() {
-        verify_with_key(TEST_BYTES, TEST_SIGNATURE, TEST_PUBLIC_KEY).unwrap();
+        verify_with_key(TEST_BYTES, TEST_SIGNATURE, TEST_PUBLIC_KEY, None, None).unwrap();
     }
 
     /// The case this exists for: a mirror serves a different executable and the
@@ -88,7 +152,8 @@ mod tests {
     #[test]
     fn substituted_bytes_are_refused() {
         let swapped = b"pretend this is someone else's exe";
-        let err = verify_with_key(swapped, TEST_SIGNATURE, TEST_PUBLIC_KEY).unwrap_err();
+        let err =
+            verify_with_key(swapped, TEST_SIGNATURE, TEST_PUBLIC_KEY, None, None).unwrap_err();
         assert!(err.to_string().contains("does not match"), "got: {err}");
     }
 
@@ -97,7 +162,7 @@ mod tests {
     fn one_altered_byte_is_refused() {
         let mut tampered = TEST_BYTES.to_vec();
         tampered[0] ^= 0x01;
-        verify_with_key(&tampered, TEST_SIGNATURE, TEST_PUBLIC_KEY).unwrap_err();
+        verify_with_key(&tampered, TEST_SIGNATURE, TEST_PUBLIC_KEY, None, None).unwrap_err();
     }
 
     /// A mirror that forges a whole signature has to forge it under our key,
@@ -107,13 +172,13 @@ mod tests {
         // Same shape, different key: the signer's own public key rather than
         // ours, which is what an attacker with a keypair would have.
         let other = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBBMEEwQTBBMEEwQTBBMEEKUldRS0Nnb0tDZ29LQ2dvS0Nnb0tDZ29LQ2dvS0Nnb0tDZ29LQ2dvS0Nnb0tDZ29LQ2dvSwo=";
-        verify_with_key(TEST_BYTES, TEST_SIGNATURE, other).unwrap_err();
+        verify_with_key(TEST_BYTES, TEST_SIGNATURE, other, None, None).unwrap_err();
     }
 
     #[test]
     fn rubbish_in_place_of_a_signature_is_refused() {
         for bad in ["", "not base64!!", "aGVsbG8="] {
-            verify_with_key(TEST_BYTES, bad, TEST_PUBLIC_KEY).unwrap_err();
+            verify_with_key(TEST_BYTES, bad, TEST_PUBLIC_KEY, None, None).unwrap_err();
         }
     }
 
@@ -121,7 +186,7 @@ mod tests {
     /// signature. Better a refused update than an unidentified one.
     #[test]
     fn an_unpublished_key_verifies_nothing() {
-        assert!(verify_with_key(TEST_BYTES, TEST_SIGNATURE, "").is_err());
+        assert!(verify_with_key(TEST_BYTES, TEST_SIGNATURE, "", None, None).is_err());
     }
 
     /// The key that ships is a real minisign key, and the one releases are

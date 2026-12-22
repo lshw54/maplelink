@@ -251,30 +251,36 @@ impl AppRuntime {
         self.tokio.spawn_blocking(f)
     }
 
-    /// Graceful quit: wipe local data if café mode is enabled, save window
-    /// position otherwise, clear all in-memory sessions, and close native webviews.
-    pub fn prepare_quit(&self) {
+    /// Async graceful quit usable from Tokio worker tasks (such as `restart_app`
+    /// and `apply_beanfun_rename`) without nested `block_on`.
+    pub async fn prepare_quit_async(&self) {
         crate::services::native_webview::close_all();
+        crate::services::gamepass_extensions::close_all();
+        crate::services::ggm_launch::clear_spare().await;
+        crate::services::local_proxy::stop().await;
 
-        let cafe = self
-            .state
-            .config
-            .try_read()
-            .ok()
-            .map(|c| c.cafe_mode)
-            .unwrap_or(false);
+        let (cafe, game_path, snapshot) = {
+            let cfg = self.state.config.read().await;
+            (cfg.cafe_mode, cfg.game_path.clone(), cfg.clone())
+        };
+
+        self.state.clear_all_sessions().await;
+
         if cafe {
-            crate::services::cafe_service::wipe_local_data(&self.dirs.log_dir, &self.state);
+            crate::services::cafe_service::wipe_local_data(
+                &self.dirs.log_dir,
+                &self.dirs.data_dir,
+                &game_path,
+                &self.state,
+            );
+        } else {
+            let _ = config_service::save_config(&self.state.config_path, &snapshot).await;
         }
+    }
 
-        let state = self.state.clone();
-        self.tokio.block_on(async move {
-            crate::services::local_proxy::stop().await;
-            state.clear_all_sessions().await;
-            if !cafe {
-                let snapshot = state.config.read().await.clone();
-                let _ = config_service::save_config(&state.config_path, &snapshot).await;
-            }
-        });
+    /// Graceful quit for synchronous UI-thread callers: awaits full teardown,
+    /// Café Mode wipe (or config save), session clear, and webview close.
+    pub fn prepare_quit(&self) {
+        self.tokio.block_on(self.prepare_quit_async());
     }
 }

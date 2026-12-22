@@ -99,6 +99,10 @@ fn get_exe_version(path: &std::path::Path) -> String {
                 &mut ptr,
                 &mut len,
             ) == 0
+                || ptr.is_null()
+                || (len as usize)
+                    < std::mem::size_of::<windows_sys::Win32::Storage::FileSystem::VS_FIXEDFILEINFO>(
+                    )
             {
                 return String::new();
             }

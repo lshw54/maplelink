@@ -111,6 +111,7 @@ pub async fn fetch_download_list() -> Result<Vec<GameDownloadItem>, String> {
         .list_data
         .unwrap_or_default()
         .into_iter()
+        .filter(|it| is_trusted_download_url(&it.point))
         .map(|it| GameDownloadItem {
             id: it.id,
             manager: is_manager(&it.name, &it.point),
@@ -126,6 +127,22 @@ pub async fn fetch_download_list() -> Result<Vec<GameDownloadItem>, String> {
         })
         .collect();
     Ok(items)
+}
+
+fn is_trusted_download_url(raw: &str) -> bool {
+    let Ok(u) = url::Url::parse(raw) else {
+        return false;
+    };
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    u.host_str().is_some_and(|h| {
+        let h = h.to_ascii_lowercase();
+        const ALLOWED: &[&str] = &["beanfun.com", "gamania.com", "hinet.net", "nexon.com"];
+        ALLOWED
+            .iter()
+            .any(|d| h == *d || h.ends_with(&format!(".{d}")))
+    })
 }
 
 /// Whether an entry is the Gamania Games Manager installer rather than the
@@ -341,9 +358,11 @@ fn first_choice(data_dir: &Path) -> ManifestSource {
         .unwrap_or(ManifestSource::Beanfun)
 }
 
-/// Make `used` the first choice, when it is not already.
+/// Make `used` the first choice only when it is the authenticated HTTPS
+/// Beanfun source; never permanently promote the unauthenticated HTTP catalog
+/// ahead of HTTPS Beanfun across runs.
 fn remember(data_dir: &Path, first: ManifestSource, used: ManifestSource) {
-    if used == first {
+    if used == first || used == ManifestSource::Catalog {
         return;
     }
     tracing::info!(
@@ -695,19 +714,21 @@ async fn fetch_via_catalog(
         .ok_or_else(|| Failure::transient("product list body unreadable".to_string()))?;
     let named = product_info_url(&body).map_err(Failure::permanent)?;
 
-    // The catalog names a plain-HTTP address. The host serves HTTPS as well, so
-    // that is asked first and the address as given only if it fails.
-    let secure = named
-        .strip_prefix("http://")
-        .map(|rest| format!("https://{rest}"));
-    let mut last = Failure::permanent(String::new());
-    for url in secure.iter().chain(std::iter::once(&named)) {
-        match fetch_manifest_at(client, url).await {
-            Ok(body) => return Ok((url.clone(), body)),
-            Err(e) => last = e,
-        }
-    }
-    Err(last)
+    // In production, upgrade any plain-HTTP catalog pointer to HTTPS and require
+    // it to stay strictly on Beanfun's official CDN host (no HTTP downgrade or SSRF).
+    let is_local_test = cfg!(test) && catalog_url.starts_with("http://127.0.0.1:");
+    let target_url = if is_local_test {
+        named
+    } else {
+        let secure = named
+            .strip_prefix("http://")
+            .map(|rest| format!("https://{rest}"))
+            .unwrap_or(named);
+        check_cdn_base(&secure).map_err(Failure::permanent)?;
+        secure
+    };
+    let body = fetch_manifest_at(client, &target_url).await?;
+    Ok((target_url, body))
 }
 
 /// Fetch the full-client torrent details for MapleStory TW.
@@ -1062,7 +1083,8 @@ mod full_client_tests {
         );
         assert_eq!(first_choice(&dir), ManifestSource::Beanfun);
 
-        // The first choice fails and the other works: switch.
+        // Even if HTTPS Beanfun fails once and plain-HTTP Catalog works, never
+        // permanently downgrade first_choice away from authenticated HTTPS Beanfun.
         learn_from_test(
             &dir,
             &[
@@ -1070,7 +1092,7 @@ mod full_client_tests {
                 result(ManifestSource::Catalog, true),
             ],
         );
-        assert_eq!(first_choice(&dir), ManifestSource::Catalog);
+        assert_eq!(first_choice(&dir), ManifestSource::Beanfun);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1122,7 +1144,11 @@ mod full_client_tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         assert_eq!(first_choice(&dir), ManifestSource::Beanfun);
+        // Never permanently demote HTTPS Beanfun to plain-HTTP Catalog.
         remember(&dir, ManifestSource::Beanfun, ManifestSource::Catalog);
+        assert_eq!(first_choice(&dir), ManifestSource::Beanfun);
+        // If prefs somehow held Catalog from an older version, Beanfun recovers it.
+        crate::services::prefs::set(&dir, FIRST_CHOICE_KEY, "catalog").unwrap();
         assert_eq!(first_choice(&dir), ManifestSource::Catalog);
         remember(&dir, ManifestSource::Catalog, ManifestSource::Beanfun);
         assert_eq!(first_choice(&dir), ManifestSource::Beanfun);

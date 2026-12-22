@@ -55,51 +55,23 @@ pub(crate) fn is_elevated() -> bool {
     false
 }
 
-/// Delete cached WebView2 data (the `EBWebView` folders) once after each app
-/// update, so stale cached behaviour in lazy popups can't survive an update.
+/// Restrict dynamic DLL resolution to `%SystemRoot%\System32` early on Windows
+/// so portable executables launched from user-writable folders cannot load
+/// planted DLLs from the application or current working directory.
 #[cfg(target_os = "windows")]
-fn cleanup_webview_data_on_update() {
-    let Ok(local) = std::env::var("LOCALAPPDATA") else {
-        return;
+fn harden_dll_search_order() {
+    use windows_sys::Win32::System::LibraryLoader::{
+        SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
-    let app_local = std::path::Path::new(&local).join("com.maplelink.app");
-
-    let build_id = std::env::current_exe()
-        .and_then(std::fs::metadata)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs().to_string())
-        .unwrap_or_default();
-    if build_id.is_empty() {
-        return;
+    unsafe {
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
-
-    let marker = app_local.join(".webview_build");
-    if std::fs::read_to_string(&marker).unwrap_or_default().trim() == build_id {
-        return;
-    }
-
-    let mut targets = vec![app_local.join("EBWebView")];
-    if let Ok(roaming) = std::env::var("APPDATA") {
-        targets.push(
-            std::path::Path::new(&roaming)
-                .join("com.maplelink.app")
-                .join("EBWebView"),
-        );
-    }
-    for t in targets {
-        if t.exists() {
-            let _ = std::fs::remove_dir_all(&t);
-        }
-    }
-
-    let _ = std::fs::create_dir_all(&app_local);
-    let _ = std::fs::write(&marker, &build_id);
 }
 
 /// Initialise and run the pure native GPUI MapleLink application.
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    harden_dll_search_order();
     // 1. Subprocess modes: `--client-vpn` downloader worker & `--vpn-proxy` MapleStory.exe proxy.
     match std::env::args_os().nth(1).as_deref() {
         Some(a) if a == "--client-vpn" => {
@@ -161,15 +133,13 @@ pub fn run() {
         }
     }
 
-    // 4. Clean up `.exe.old` leftover from self-update & stale popup WebView2 caches.
+    // 4. Clean up `.exe.old` leftover from self-update.
     if let Ok(exe) = std::env::current_exe() {
         let old = exe.with_extension("exe.old");
         if old.exists() {
             let _ = std::fs::remove_file(&old);
         }
     }
-    #[cfg(target_os = "windows")]
-    cleanup_webview_data_on_update();
 
     // 5. Structured logging (file + in-memory Debug Console ring buffer).
     let dirs = AppDirs::resolve();

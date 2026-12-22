@@ -439,6 +439,40 @@ async fn github_get(
     Ok(Some(response))
 }
 
+/// Validate that an update download URL strictly points to MapleLink's official
+/// GitHub Releases asset (either direct or prefixed by a built-in proxy mirror).
+/// Prevents untrusted mirror release JSON from causing SSRF or HTTP downgrade.
+pub fn validate_release_download_url(raw: &str) -> Result<(), UpdateError> {
+    let direct = PROXY_MIRRORS
+        .iter()
+        .find_map(|m| raw.strip_prefix(*m))
+        .unwrap_or(raw);
+    let parsed = url::Url::parse(direct).map_err(|_| UpdateError::DownloadFailed {
+        reason: "invalid update download URL".to_string(),
+    })?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.host_str() != Some("github.com")
+    {
+        return Err(UpdateError::DownloadFailed {
+            reason: format!("untrusted update download URL host/scheme: {direct}"),
+        });
+    }
+    let path = parsed.path();
+    let expected_prefix = "/lshw54/maplelink/releases/download/";
+    if !path.starts_with(expected_prefix)
+        || !path.ends_with(&format!("/{UPDATE_ASSET}"))
+        || path.contains("..")
+    {
+        return Err(UpdateError::DownloadFailed {
+            reason: format!("unexpected update download path: {path}"),
+        });
+    }
+    Ok(())
+}
+
 /// Extract `UpdateInfo` from a GitHub release JSON object.
 fn extract_update_info(release: &serde_json::Value) -> Result<Option<UpdateInfo>, UpdateError> {
     let tag = release["tag_name"]
@@ -452,7 +486,10 @@ fn extract_update_info(release: &serde_json::Value) -> Result<Option<UpdateInfo>
             assets.iter().find_map(|a| {
                 let name = a["name"].as_str().unwrap_or("");
                 if name.eq_ignore_ascii_case(UPDATE_ASSET) {
-                    a["browser_download_url"].as_str().map(String::from)
+                    a["browser_download_url"]
+                        .as_str()
+                        .filter(|u| validate_release_download_url(u).is_ok())
+                        .map(String::from)
                 } else {
                     None
                 }
@@ -504,6 +541,7 @@ pub async fn download_update_with_progress(
 ) -> Result<Vec<u8>, UpdateError> {
     use futures_util::StreamExt;
 
+    validate_release_download_url(download_url)?;
     tracing::info!("downloading update from {download_url}");
 
     let response = client
@@ -697,7 +735,7 @@ async fn verify_published_signature(
         let Some(signature) = fetch_signature(client, &url).await else {
             continue;
         };
-        match update_signature::verify(bytes, &signature) {
+        match update_signature::verify_release(bytes, &signature, UPDATE_ASSET, current_version()) {
             Ok(()) => {
                 tracing::info!(%url, "update signature verified");
                 return Ok(());
@@ -757,8 +795,18 @@ async fn swap_in_new_exe(
     staging_dir: &std::path::Path,
     current_exe: &std::path::Path,
 ) -> Result<std::path::PathBuf, UpdateError> {
+    let expected_sha256: [u8; 32] = {
+        use sha2::Digest;
+        sha2::Sha256::digest(update_bytes).into()
+    };
     let staged = stage_new_exe(update_bytes, staging_dir, current_exe).await?;
-    swap_staged_exe(&staged, update_bytes.len() as u64, current_exe).await
+    swap_staged_exe(
+        &staged,
+        update_bytes.len() as u64,
+        Some(&expected_sha256),
+        current_exe,
+    )
+    .await
 }
 
 /// Replace `current_exe` with an already-staged build of `expected_len` bytes,
@@ -766,9 +814,17 @@ async fn swap_in_new_exe(
 async fn swap_staged_exe(
     staged: &std::path::Path,
     expected_len: u64,
+    expected_sha256: Option<&[u8; 32]>,
     current_exe: &std::path::Path,
 ) -> Result<std::path::PathBuf, UpdateError> {
-    swap_staged_exe_using(staged, expected_len, current_exe, move_file).await
+    swap_staged_exe_using(
+        staged,
+        expected_len,
+        expected_sha256,
+        current_exe,
+        move_file,
+    )
+    .await
 }
 
 /// As [`swap_staged_exe`], with the move injected.
@@ -781,9 +837,19 @@ async fn swap_staged_exe(
 async fn swap_staged_exe_using(
     staged: &std::path::Path,
     expected_len: u64,
+    expected_sha256: Option<&[u8; 32]>,
     current_exe: &std::path::Path,
     mover: fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
 ) -> Result<std::path::PathBuf, UpdateError> {
+    // Reject symlinks/junctions on staged, current, and backup paths.
+    if crate::utils::fs_guard::is_reparse_point(staged)
+        || crate::utils::fs_guard::is_reparse_point(current_exe)
+    {
+        return Err(UpdateError::DownloadFailed {
+            reason: "refusing to swap update across a symlink or junction".to_string(),
+        });
+    }
+
     // Read the staged file back before anything irreversible happens. Anti-virus
     // software that dislikes the download deletes it between the write and the
     // swap — and by then the running program has been moved aside, leaving only
@@ -804,7 +870,31 @@ async fn swap_staged_exe_using(
         });
     }
 
+    if let Some(expected_hash) = expected_sha256 {
+        let staged_path = staged.to_path_buf();
+        let actual =
+            tokio::task::spawn_blocking(move || crate::utils::fs_guard::sha256_file(&staged_path))
+                .await
+                .map_err(|e| UpdateError::DownloadFailed {
+                    reason: format!("staged hash check task failed: {e}"),
+                })?
+                .map_err(|e| UpdateError::DownloadFailed {
+                    reason: format!("could not hash staged update: {e}"),
+                })?;
+        if &actual != expected_hash {
+            let _ = tokio::fs::remove_file(staged).await;
+            return Err(UpdateError::DownloadFailed {
+                reason: "staged update SHA-256 mismatch; file was modified on disk".to_string(),
+            });
+        }
+    }
+
     let backup = current_exe.with_extension("exe.old");
+    if crate::utils::fs_guard::is_reparse_point(&backup) {
+        return Err(UpdateError::DownloadFailed {
+            reason: "refusing to overwrite reparse point backup file".to_string(),
+        });
+    }
     if backup.exists() {
         let _ = tokio::fs::remove_file(&backup).await;
     }
@@ -858,11 +948,27 @@ async fn stage_new_exe(
     staging_dir: &std::path::Path,
     current_exe: &std::path::Path,
 ) -> Result<std::path::PathBuf, UpdateError> {
+    if crate::utils::fs_guard::is_reparse_point(staging_dir) {
+        return Err(UpdateError::DownloadFailed {
+            reason: format!(
+                "refusing to stage update inside reparse point: {}",
+                staging_dir.display()
+            ),
+        });
+    }
     tokio::fs::create_dir_all(staging_dir)
         .await
         .map_err(|e| UpdateError::DownloadFailed {
             reason: format!("failed to prepare {}: {e}", staging_dir.display()),
         })?;
+    if crate::utils::fs_guard::is_reparse_point(staging_dir) {
+        return Err(UpdateError::DownloadFailed {
+            reason: format!(
+                "refusing to stage update inside reparse point: {}",
+                staging_dir.display()
+            ),
+        });
+    }
 
     // The name the user runs under, so the staged copy carries the same
     // extension it will keep — and so a renamed install stays renamed.
@@ -870,6 +976,11 @@ async fn stage_new_exe(
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("MapleLink.exe"));
     let staged = staging_dir.join(name);
+    if crate::utils::fs_guard::is_reparse_point(&staged) {
+        return Err(UpdateError::DownloadFailed {
+            reason: format!("refusing to overwrite reparse point: {}", staged.display()),
+        });
+    }
 
     tokio::fs::write(&staged, update_bytes)
         .await
@@ -931,11 +1042,11 @@ mod tests {
             "assets": [
                 {
                     "name": "MapleLink-Setup.exe",
-                    "browser_download_url": "https://example.com/MapleLink-Setup.exe"
+                    "browser_download_url": "https://github.com/lshw54/maplelink/releases/download/v9.9.9/MapleLink-Setup.exe"
                 },
                 {
                     "name": "MapleLink.exe",
-                    "browser_download_url": "https://example.com/MapleLink.exe"
+                    "browser_download_url": "https://github.com/lshw54/maplelink/releases/download/v9.9.9/MapleLink.exe"
                 }
             ]
         })
@@ -944,7 +1055,13 @@ mod tests {
     #[test]
     fn picks_the_standalone_exe_not_the_installer() {
         let info = extract_update_info(&release_json()).unwrap().unwrap();
-        assert_eq!(info.download_url, "https://example.com/MapleLink.exe");
+        assert_eq!(
+            info.download_url,
+            "https://github.com/lshw54/maplelink/releases/download/v9.9.9/MapleLink.exe"
+        );
+        // Untrusted / SSRF URLs from compromised mirrors must be rejected.
+        assert!(validate_release_download_url("https://example.com/MapleLink.exe").is_err());
+        assert!(validate_release_download_url("http://127.0.0.1/MapleLink.exe").is_err());
     }
 
     #[test]
@@ -1156,7 +1273,7 @@ mod tests {
         std::fs::write(&staged, b"new build").unwrap();
         std::fs::remove_file(&staged).unwrap();
 
-        let err = swap_staged_exe(&staged, b"new build".len() as u64, &current)
+        let err = swap_staged_exe(&staged, b"new build".len() as u64, None, &current)
             .await
             .unwrap_err();
 
@@ -1179,7 +1296,7 @@ mod tests {
         std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
         std::fs::write(&staged, b"new").unwrap();
 
-        swap_staged_exe(&staged, b"new build".len() as u64, &current)
+        swap_staged_exe(&staged, b"new build".len() as u64, None, &current)
             .await
             .unwrap_err();
 
@@ -1215,7 +1332,7 @@ mod tests {
         fn refuse(_: &std::path::Path, _: &std::path::Path) -> std::io::Result<()> {
             Err(std::io::Error::other("no"))
         }
-        let err = swap_staged_exe_using(&staged, b"new build".len() as u64, &current, refuse)
+        let err = swap_staged_exe_using(&staged, b"new build".len() as u64, None, &current, refuse)
             .await
             .unwrap_err();
 
@@ -1246,6 +1363,7 @@ mod tests {
         let err = swap_staged_exe_using(
             &staged,
             b"new build".len() as u64,
+            None,
             &current,
             refuse_and_block,
         )

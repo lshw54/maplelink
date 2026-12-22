@@ -136,7 +136,15 @@ async fn fetch(client: &reqwest::Client) -> Option<(String, String)> {
         };
         tracing::info!(cv = %pair.0, "ggm-hotfix: published values fetched");
         if let Some(path) = cache_path() {
-            let _ = std::fs::write(path, &body);
+            // Re-serialize ONLY the validated (cv, hash) pair so an untrusted mirror
+            // can never inject `"override": true` to permanently pin poisoned values.
+            let sanitized = serde_json::json!({
+                "cv": pair.0,
+                "hash": pair.1,
+            });
+            if let Ok(json) = serde_json::to_string_pretty(&sanitized) {
+                let _ = std::fs::write(path, json);
+            }
         }
         return Some(pair);
     }

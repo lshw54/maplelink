@@ -59,7 +59,7 @@ jobs:
       read: ${{ steps.compare.outputs.read }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Ask beanfun which build it ships
         id: upstream
@@ -68,13 +68,18 @@ jobs:
             "https://tw.beanfun.com/generic_handlers/CheckVersion.ashx")
           version=$(printf '%s' "$body" | jq -r '.version // ""')
           url=$(printf '%s' "$body" | jq -r '.url // ""')
-          if [ -z "$version" ] || [ -z "$url" ]; then
-            echo "::error::CheckVersion.ashx did not answer with a version and url"
+          if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then
+            echo "::error::CheckVersion.ashx returned invalid version: $version"
             printf '%s\n' "$body"
             exit 1
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "url=$url" >> "$GITHUB_OUTPUT"
+          if [[ ! "$url" =~ ^https://tw\.beanfun\.com/ggm/GGMSetup_[0-9]+(\.[0-9]+){1,3}\.exe$ ]]; then
+            echo "::error::CheckVersion.ashx returned untrusted installer URL: $url"
+            printf '%s\n' "$body"
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'url=%s\n' "$url" >> "$GITHUB_OUTPUT"
           echo "beanfun ships $version ($url)"
 
       - name: Compare it with what we publish
@@ -125,8 +130,20 @@ jobs:
         env:
           URL: ${{ needs.check.outputs.url }}
         run: |
+          if ($env:URL -notmatch '^https://tw\.beanfun\.com/ggm/GGMSetup_[0-9]+(\.[0-9]+){1,3}\.exe$') {
+            Write-Host "::error::Refusing to download untrusted installer URL: $($env:URL)"
+            exit 1
+          }
           Invoke-WebRequest -Uri $env:URL -OutFile setup.exe -TimeoutSec 600
           "downloaded {0:N1} MB" -f ((Get-Item setup.exe).Length / 1MB)
+
+          # Verify Gamania Authenticode signature BEFORE executing the downloaded installer.
+          $setupSig = Get-AuthenticodeSignature -FilePath .\setup.exe
+          if ($setupSig.Status -ne 'Valid' -or -not $setupSig.SignerCertificate -or $setupSig.SignerCertificate.Subject -notmatch '(?i)Gamania') {
+            Write-Host "::error::Refusing to run installer with invalid/untrusted signature (status=$($setupSig.Status), subject=$($setupSig.SignerCertificate.Subject))"
+            exit 1
+          }
+          "verified installer signature: $($setupSig.SignerCertificate.Subject)"
 
           $dir = Join-Path $env:RUNNER_TEMP 'ggm'
           $log = Join-Path $env:RUNNER_TEMP 'install.log'
@@ -187,8 +204,23 @@ jobs:
             exit 1
           }
 
+          # Verify Authenticode signature on extracted GGMWebStart.dll as well.
+          $dllSig = Get-AuthenticodeSignature -FilePath $dll.FullName
+          if ($dllSig.Status -ne 'Valid' -or -not $dllSig.SignerCertificate -or $dllSig.SignerCertificate.Subject -notmatch '(?i)Gamania') {
+            Write-Host "::error::Extracted GGMWebStart.dll has invalid/untrusted signature (status=$($dllSig.Status), subject=$($dllSig.SignerCertificate.Subject))"
+            exit 1
+          }
+
           $cv = $dll.VersionInfo.FileVersion
           $hash = (Get-FileHash $dll.FullName -Algorithm SHA256).Hash.ToLower()
+          if ($cv -notmatch '^[0-9]+(\.[0-9]+){1,3}$') {
+            Write-Host "::error::Invalid GGMWebStart.dll FileVersion: $cv"
+            exit 1
+          }
+          if ($hash -notmatch '^[0-9a-f]{64}$') {
+            Write-Host "::error::Invalid SHA256 hash: $hash"
+            exit 1
+          }
           "cv=$cv" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "read $($dll.FullName)"
@@ -214,7 +246,7 @@ jobs:
       # gives the same thing either way, but a dispatch from a feature branch
       # would otherwise cut the proposal from that branch and carry its
       # unrelated commits into the pull request.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.repository.default_branch }}
 
@@ -230,6 +262,13 @@ jobs:
           CV: ${{ needs.values.outputs.cv }}
           HASH: ${{ needs.values.outputs.hash }}
         run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || \
+             [[ ! "${CV:-$VERSION}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || \
+             [[ ! "$HASH" =~ ^[0-9a-f]{64}$ ]] || \
+             [[ ! "$URL" =~ ^https://tw\.beanfun\.com/ggm/GGMSetup_[0-9]+(\.[0-9]+){1,3}\.exe$ ]]; then
+            echo "::error::Refusing to propose invalid GGM metadata"
+            exit 1
+          fi
           branch="ggm/$VERSION"
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
             echo "$branch already exists; nothing to propose"
