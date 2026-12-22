@@ -35,6 +35,7 @@ pub async fn apply_update(
     download_url: String,
     use_proxy: Option<bool>,
 ) -> Result<String, ErrorDto> {
+    update_service::validate_release_download_url(&download_url).map_err(to_dto)?;
     let forced_proxy = use_proxy.unwrap_or(false);
     let github_hosts = rt.state.config.read().await.github_hosts;
     let client = update_service::resolve_route(&rt.state.http_client, github_hosts).await;

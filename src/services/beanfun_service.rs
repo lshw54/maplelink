@@ -660,13 +660,28 @@ pub(super) fn url_host(region: &Region) -> &'static str {
 /// reqwest hands the raw bytes through. Sniff the gzip magic rather than trust
 /// the `Content-Encoding` header, which is what the original did too.
 async fn read_gamezone_body(resp: reqwest::Response, url: &str) -> Result<String, LoginError> {
-    let bytes = resp.bytes().await.map_err(|e| map_reqwest_error(url, e))?;
+    const MAX_RAW_BYTES: u64 = 4 * 1024 * 1024;
+    const MAX_DECOMPRESSED_BYTES: u64 = 8 * 1024 * 1024;
+    let safe_url = url.split('?').next().unwrap_or(url);
+    let bytes = crate::services::http_util::read_capped(resp, MAX_RAW_BYTES)
+        .await
+        .map_err(|reason| {
+            LoginError::Network(NetworkError::ConnectionFailed {
+                url: format!("{safe_url} ({reason})"),
+            })
+        })?;
     let bytes = if bytes.starts_with(&[0x1f, 0x8b]) {
         use std::io::Read;
-        let mut out = Vec::with_capacity(bytes.len() * 4);
-        flate2::read::GzDecoder::new(&bytes[..])
+        let mut out = Vec::with_capacity((bytes.len() * 4).min(MAX_DECOMPRESSED_BYTES as usize));
+        let mut limited = flate2::read::GzDecoder::new(&bytes[..]).take(MAX_DECOMPRESSED_BYTES + 1);
+        limited
             .read_to_end(&mut out)
             .map_err(|e| parse_error_str(&format!("gunzip of gamezone response failed: {e}")))?;
+        if out.len() as u64 > MAX_DECOMPRESSED_BYTES {
+            return Err(parse_error_str(
+                "gunzip of gamezone response exceeded limit",
+            ));
+        }
         out
     } else {
         bytes.to_vec()
@@ -1362,7 +1377,7 @@ async fn hk_wait_for_registered_device_approval(
                 sleep(POLL_INTERVAL).await;
             }
             "2" => {
-                let callback_url = normalize_registered_device_callback_url(str_result);
+                let callback_url = normalize_registered_device_callback_url(str_result)?;
                 let callback_body = http_get_text(client, &callback_url).await?;
                 let akey = extract_akey_from_url_or_body(str_result, &callback_body)?;
                 return hk_login_completed(client, skey, &akey).await;
@@ -2669,15 +2684,32 @@ fn extract_registered_device_continuation(body: &str) -> Option<RegisteredDevice
     Some(RegisteredDeviceContinuation { login_token })
 }
 
-fn normalize_registered_device_callback_url(raw: &str) -> String {
-    if raw.starts_with("https://") {
-        raw.to_string()
-    } else {
-        format!(
-            "https://tw.newlogin.beanfun.com/login/{}",
-            raw.trim_start_matches('/')
-        )
+fn normalize_registered_device_callback_url(raw: &str) -> Result<String, LoginError> {
+    let base = url::Url::parse("https://tw.newlogin.beanfun.com/login/")
+        .map_err(|_| parse_error_str("invalid base callback URL"))?;
+    let parsed = base
+        .join(raw.trim())
+        .map_err(|_| parse_error_str("invalid registered-device callback URL"))?;
+    const ALLOWED_HOSTS: &[&str] = &[
+        "tw.newlogin.beanfun.com",
+        "login.hk.beanfun.com",
+        "bfweb.hk.beanfun.com",
+        "tw.beanfun.com",
+    ];
+    let host_ok = parsed
+        .host_str()
+        .is_some_and(|h| ALLOWED_HOSTS.iter().any(|a| h.eq_ignore_ascii_case(a)));
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || !host_ok
+    {
+        return Err(parse_error_str(
+            "refusing untrusted registered-device callback URL",
+        ));
     }
+    Ok(parsed.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -3425,11 +3457,12 @@ mod tests {
 
     #[test]
     fn normalize_registered_device_callback_url_supports_relative_path() {
-        let url = normalize_registered_device_callback_url("callback.aspx?akey=HELLO");
+        let url = normalize_registered_device_callback_url("callback.aspx?akey=HELLO").unwrap();
         assert_eq!(
             url,
             "https://tw.newlogin.beanfun.com/login/callback.aspx?akey=HELLO"
         );
+        assert!(normalize_registered_device_callback_url("https://evil.example/cb").is_err());
     }
 
     #[test]

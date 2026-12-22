@@ -249,13 +249,13 @@ async fn race_providers(futs: Vec<GeoProbeFuture>) -> Option<(String, String)> {
 /// Two-tier concurrent geo-IP lookup. Returns `(public_ip, country_code)`,
 /// empty on complete failure. Best-effort — never errors.
 async fn geo_lookup(client: &reqwest::Client) -> (String, String) {
-    // Tier 1: Global HTTPS/edge providers (fast, zero-rate-limit Cloudflare
-    // trace + ip.sb + ipinfo + ip-api). First valid ISO code wins immediately.
+    // Tier 1: Global HTTPS-only edge providers (Cloudflare trace + ip.sb + ipinfo).
+    // Plaintext HTTP providers are intentionally excluded so an on-path MITM
+    // cannot win the race to force persistent proxy/rename prompts.
     let c1 = client.clone();
     let c2 = client.clone();
     let c3 = client.clone();
     let c4 = client.clone();
-    let c5 = client.clone();
     let tier1: Vec<GeoProbeFuture> = vec![
         Box::pin(async move {
             let body = fetch_text(&c1, "https://www.cloudflare.com/cdn-cgi/trace").await?;
@@ -271,14 +271,6 @@ async fn geo_lookup(client: &reqwest::Client) -> (String, String) {
         }),
         Box::pin(async move {
             let body = fetch_text(&c4, "https://ipinfo.io/json").await?;
-            parse_json_country(&body)
-        }),
-        Box::pin(async move {
-            let body = fetch_text(
-                &c5,
-                "http://ip-api.com/json/?fields=status,countryCode,query",
-            )
-            .await?;
             parse_json_country(&body)
         }),
     ];

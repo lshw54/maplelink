@@ -201,7 +201,7 @@ pub async fn open_gamepass_login_window(rt: Arc<AppRuntime>) -> Result<String, E
         let temp = std::env::temp_dir()
             .join("MapleLink")
             .join("gamepass-incognito")
-            .join(format!("{}", std::process::id()));
+            .join(uuid::Uuid::new_v4().to_string());
         let _ = std::fs::create_dir_all(&temp);
         temp
     } else if manager.is_some() {
@@ -213,29 +213,27 @@ pub async fn open_gamepass_login_window(rt: Arc<AppRuntime>) -> Result<String, E
         data_dir.clone()
     };
 
+    // Pin the IPC handler to our Rust-owned `session_id` (ignore untrusted JS fields).
     let rt_msg = rt.clone();
-    let on_msg: native_webview::MessageHandler = Arc::new(move |cmd, args| {
+    let pinned_sid = session_id.clone();
+    let on_msg: native_webview::MessageHandler = Arc::new(move |cmd, _args| {
         if cmd == "gamepass_webview_done" {
-            let sid = args
-                .get("sessionId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let wt = args
-                .get("webToken")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let html = args
-                .get("accountHtml")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let sid = pinned_sid.clone();
             let rt_c = rt_msg.clone();
             rt_msg.spawn(async move {
-                let _ = try_finalize_gamepass(&rt_c, &sid, &html, &wt).await;
+                let _ = try_finalize_gamepass(&rt_c, &sid, "", "").await;
             });
         }
+    });
+
+    let on_nav: native_webview::NavigationHandler = Arc::new(|raw| {
+        if raw == "about:blank" {
+            return true;
+        }
+        let Ok(u) = raw.parse::<url::Url>() else {
+            return false;
+        };
+        matches!(u.scheme(), "https" | "chrome-extension")
     });
 
     let rt_close = rt.clone();
@@ -270,7 +268,14 @@ pub async fn open_gamepass_login_window(rt: Arc<AppRuntime>) -> Result<String, E
         enable_extensions: manager.is_some(),
         user_agent: Some(WEBVIEW_USER_AGENT.to_string()),
         init_script: Some(init_script),
+        block_unmanaged_popups: false,
+        allowed_ipc_origins: vec![
+            format!("https://{TW_HOST}"),
+            "https://login.games.gamania.com".to_string(),
+            "https://tw.beanfun.com".to_string(),
+        ],
         on_message: Some(on_msg),
+        on_navigation: Some(on_nav),
         on_close: Some(on_close),
         ..Default::default()
     })
@@ -357,8 +362,9 @@ pub async fn try_finalize_gamepass(
     let ss = rt.state.require_session(session_id).await?;
     let all_cookies = extract_webview2_cookies("gamepass-login").await;
 
-    // Find bfWebToken from the extracted cookies (fall back to the JS value only
-    // when it's a real token, not the "cookie_auth" placeholder).
+    // Trust ONLY the real bfWebToken cookie extracted directly via WebView2's
+    // native CookieManager COM API (never JS-supplied token strings).
+    let _ = (account_html, js_web_token);
     let real_web_token = all_cookies
         .iter()
         .find(|(name, value, domain, _)| {
@@ -370,14 +376,7 @@ pub async fn try_finalize_gamepass(
                 )
         })
         .map(|(_, value, _, _)| value.clone())
-        .filter(|v| !v.is_empty())
-        .or_else(|| {
-            if js_web_token != "cookie_auth" && !js_web_token.is_empty() {
-                Some(js_web_token.to_string())
-            } else {
-                None
-            }
-        });
+        .filter(|v| !v.is_empty());
 
     let Some(real_web_token) = real_web_token else {
         // Not logged in yet — no token on any origin. Keep waiting.
@@ -409,7 +408,7 @@ pub async fn try_finalize_gamepass(
         totp_state: None,
     };
 
-    // Step 4: Fetch game accounts via reqwest (now has full cookies)
+    // Step 4: Fetch game accounts via reqwest (now has full cookies; never trust JS HTML)
     let accounts = crate::services::beanfun_service::get_game_accounts(
         &ss.http_client,
         &session,
@@ -417,13 +416,8 @@ pub async fn try_finalize_gamepass(
     )
     .await
     .unwrap_or_else(|e| {
-        tracing::warn!("GamePass: reqwest get_game_accounts failed: {e}, trying webview HTML");
-        crate::models::game_account::AccountList {
-            accounts: crate::services::beanfun_service::parse_tw_account_list_html(account_html),
-            limit_notice: crate::services::beanfun_service::parse_account_limit_notice(
-                account_html,
-            ),
-        }
+        tracing::warn!("GamePass: reqwest get_game_accounts failed: {e}");
+        Default::default()
     });
 
     tracing::info!("GamePass: got {} accounts", accounts.accounts.len());

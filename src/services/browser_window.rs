@@ -135,13 +135,12 @@ fn redact(url: &str) -> String {
 /// own browser — see the module docs for why the line is drawn here.
 const IN_SCOPE: [&str; 2] = ["beanfun.com", "gamania.com"];
 
-/// Whether the window may follow `url` itself.
+/// Whether the window may follow `url` itself (HTTPS-only + exact `about:blank`).
 fn in_scope(url: &url::Url) -> bool {
-    // The window is built on about:blank before its first real navigation.
-    if url.scheme() == "about" {
+    if url.as_str() == "about:blank" {
         return true;
     }
-    if !matches!(url.scheme(), "http" | "https") {
+    if url.scheme() != "https" {
         return false;
     }
     url.host_str().is_some_and(|host| {
@@ -184,7 +183,7 @@ pub fn sanitize_url(input: &str) -> Result<String, ErrorDto> {
         details: None,
     })?;
 
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if parsed.scheme() != "https" {
         return Err(ErrorDto {
             code: "BROWSER_BAD_SCHEME".to_string(),
             message: format!("Unsupported scheme: {}", parsed.scheme()),
@@ -311,14 +310,14 @@ pub async fn open(
 
     let rt_nav = rt.clone();
     let on_nav: native_webview::NavigationHandler = Arc::new(move |raw| {
-        if let Ok(u) = raw.parse::<url::Url>() {
-            if in_scope(&u) {
-                return true;
-            }
-            hand_off(&rt_nav, raw, "browser.notice.opened_externally");
+        let Ok(u) = raw.parse::<url::Url>() else {
             return false;
+        };
+        if in_scope(&u) {
+            return true;
         }
-        true
+        hand_off(&rt_nav, raw, "browser.notice.opened_externally");
+        false
     });
 
     let rt_load = rt.clone();

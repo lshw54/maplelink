@@ -544,16 +544,27 @@ async fn serve(mut client: TcpStream) -> std::io::Result<()> {
 /// proxy) continue taking the direct `connect_public` path through the
 /// `MapleStory.exe` helper socket.
 fn host_part(authority: &str) -> &str {
-    if let Some(rest) = authority.strip_prefix('[') {
-        rest.split(']').next().unwrap_or(authority)
+    // Strip any userinfo (`user@host`) and trailing DNS root dot (`localhost.`).
+    let no_user = authority.rsplit('@').next().unwrap_or(authority);
+    let raw = if let Some(rest) = no_user.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(no_user)
     } else {
-        authority.split(':').next().unwrap_or(authority)
-    }
+        no_user.split(':').next().unwrap_or(no_user)
+    };
+    raw.trim_end_matches('.')
 }
 
 async fn connect_upstream(authority: &str, is_connect: bool) -> std::io::Result<TcpStream> {
+    if authority.contains('@') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing authority with userinfo",
+        ));
+    }
     let host = host_part(authority);
-    if host.eq_ignore_ascii_case("localhost")
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
         || host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| !is_public(&ip))
@@ -562,6 +573,18 @@ async fn connect_upstream(authority: &str, is_connect: bool) -> std::io::Result<
             std::io::ErrorKind::PermissionDenied,
             "refusing non-public target",
         ));
+    }
+    // Resolve DNS and confirm every address is public BEFORE chaining to any
+    // configured SystemProxy so internal/loopback names cannot bypass is_public().
+    if let Ok(addrs) = tokio::net::lookup_host(authority).await {
+        for addr in addrs {
+            if !is_public(&addr.ip()) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "refusing hostname resolving to non-public IP",
+                ));
+            }
+        }
     }
     let sys = crate::services::system_proxy::SystemProxy::read();
     let probe_scheme = if is_connect { "https" } else { "http" };
@@ -670,6 +693,7 @@ async fn connect_public(authority: &str) -> std::io::Result<TcpStream> {
 fn is_public(ip: &std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
             !(v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
@@ -678,19 +702,28 @@ fn is_public(ip: &std::net::IpAddr) -> bool {
                 || v4.is_unspecified()
                 || v4.is_multicast()
                 // 100.64.0.0/10, carrier-grade NAT
-                || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
-                // 0.0.0.0/8
-                || v4.octets()[0] == 0)
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+                // 198.18.0.0/15 benchmarking, 240.0.0.0/4 reserved, 0.0.0.0/8
+                || (o[0] == 198 && (18..=19).contains(&o[1]))
+                || o[0] >= 240
+                || o[0] == 0)
         }
         std::net::IpAddr::V6(v6) => {
+            let s = v6.segments();
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                // fc00::/7 unique-local, fe80::/10 link-local
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
-                // IPv4 mapped/compatible addresses get judged as IPv4
-                || v6.to_ipv4_mapped().is_some_and(|m| !is_public(&m.into())))
+                // fc00::/7 unique-local, fe80::/10 link-local, fec0::/10 site-local
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0
+                // 2001:db8::/32 documentation, 64:ff9b::/96 NAT64, 2002::/16 6to4
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] == 0x0064 && s[1] == 0xff9b)
+                || s[0] == 0x2002
+                // IPv4-mapped and IPv4-compatible addresses get judged as IPv4
+                || v6.to_ipv4_mapped().is_some_and(|m| !is_public(&m.into()))
+                || v6.to_ipv4().is_some_and(|m| !is_public(&m.into())))
         }
     }
 }

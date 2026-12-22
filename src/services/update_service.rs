@@ -439,6 +439,40 @@ async fn github_get(
     Ok(Some(response))
 }
 
+/// Validate that an update download URL strictly points to MapleLink's official
+/// GitHub Releases asset (either direct or prefixed by a built-in proxy mirror).
+/// Prevents untrusted mirror release JSON from causing SSRF or HTTP downgrade.
+pub fn validate_release_download_url(raw: &str) -> Result<(), UpdateError> {
+    let direct = PROXY_MIRRORS
+        .iter()
+        .find_map(|m| raw.strip_prefix(*m))
+        .unwrap_or(raw);
+    let parsed = url::Url::parse(direct).map_err(|_| UpdateError::DownloadFailed {
+        reason: "invalid update download URL".to_string(),
+    })?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.host_str() != Some("github.com")
+    {
+        return Err(UpdateError::DownloadFailed {
+            reason: format!("untrusted update download URL host/scheme: {direct}"),
+        });
+    }
+    let path = parsed.path();
+    let expected_prefix = "/lshw54/maplelink/releases/download/";
+    if !path.starts_with(expected_prefix)
+        || !path.ends_with(&format!("/{UPDATE_ASSET}"))
+        || path.contains("..")
+    {
+        return Err(UpdateError::DownloadFailed {
+            reason: format!("unexpected update download path: {path}"),
+        });
+    }
+    Ok(())
+}
+
 /// Extract `UpdateInfo` from a GitHub release JSON object.
 fn extract_update_info(release: &serde_json::Value) -> Result<Option<UpdateInfo>, UpdateError> {
     let tag = release["tag_name"]
@@ -452,7 +486,10 @@ fn extract_update_info(release: &serde_json::Value) -> Result<Option<UpdateInfo>
             assets.iter().find_map(|a| {
                 let name = a["name"].as_str().unwrap_or("");
                 if name.eq_ignore_ascii_case(UPDATE_ASSET) {
-                    a["browser_download_url"].as_str().map(String::from)
+                    a["browser_download_url"]
+                        .as_str()
+                        .filter(|u| validate_release_download_url(u).is_ok())
+                        .map(String::from)
                 } else {
                     None
                 }
@@ -504,6 +541,7 @@ pub async fn download_update_with_progress(
 ) -> Result<Vec<u8>, UpdateError> {
     use futures_util::StreamExt;
 
+    validate_release_download_url(download_url)?;
     tracing::info!("downloading update from {download_url}");
 
     let response = client
@@ -697,7 +735,7 @@ async fn verify_published_signature(
         let Some(signature) = fetch_signature(client, &url).await else {
             continue;
         };
-        match update_signature::verify(bytes, &signature) {
+        match update_signature::verify_release(bytes, &signature, UPDATE_ASSET, current_version()) {
             Ok(()) => {
                 tracing::info!(%url, "update signature verified");
                 return Ok(());
@@ -931,11 +969,11 @@ mod tests {
             "assets": [
                 {
                     "name": "MapleLink-Setup.exe",
-                    "browser_download_url": "https://example.com/MapleLink-Setup.exe"
+                    "browser_download_url": "https://github.com/lshw54/maplelink/releases/download/v9.9.9/MapleLink-Setup.exe"
                 },
                 {
                     "name": "MapleLink.exe",
-                    "browser_download_url": "https://example.com/MapleLink.exe"
+                    "browser_download_url": "https://github.com/lshw54/maplelink/releases/download/v9.9.9/MapleLink.exe"
                 }
             ]
         })
@@ -944,7 +982,13 @@ mod tests {
     #[test]
     fn picks_the_standalone_exe_not_the_installer() {
         let info = extract_update_info(&release_json()).unwrap().unwrap();
-        assert_eq!(info.download_url, "https://example.com/MapleLink.exe");
+        assert_eq!(
+            info.download_url,
+            "https://github.com/lshw54/maplelink/releases/download/v9.9.9/MapleLink.exe"
+        );
+        // Untrusted / SSRF URLs from compromised mirrors must be rejected.
+        assert!(validate_release_download_url("https://example.com/MapleLink.exe").is_err());
+        assert!(validate_release_download_url("http://127.0.0.1/MapleLink.exe").is_err());
     }
 
     #[test]

@@ -41,6 +41,13 @@ pub struct WebviewOptions {
     pub user_agent: Option<String>,
     pub init_script: Option<String>,
     pub block_downloads: bool,
+    /// Block unmanaged `NewWindowRequested` popups by default (routing external
+    /// `https://` URLs to the unelevated system browser). Set to `false` only
+    /// when the caller registers a dedicated popup handler immediately after open.
+    pub block_unmanaged_popups: bool,
+    /// When non-empty, `WebMessageReceived` IPC messages are only dispatched if
+    /// `args.Source()` matches one of these origins (`scheme://host[:port]`).
+    pub allowed_ipc_origins: Vec<String>,
     pub on_message: Option<MessageHandler>,
     pub on_navigation: Option<NavigationHandler>,
     pub on_page_load: Option<PageLoadHandler>,
@@ -63,13 +70,29 @@ impl Default for WebviewOptions {
             enable_extensions: false,
             user_agent: None,
             init_script: None,
-            block_downloads: false,
+            block_downloads: true,
+            block_unmanaged_popups: true,
+            allowed_ipc_origins: Vec::new(),
             on_message: None,
             on_navigation: None,
             on_page_load: None,
             on_close: None,
         }
     }
+}
+
+/// Check whether a WebView2 `args.Source()` URL belongs to one of `allowed_origins`.
+pub(crate) fn ipc_source_allowed(source: &str, allowed_origins: &[String]) -> bool {
+    if allowed_origins.is_empty() {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(source) else {
+        return false;
+    };
+    let origin = parsed.origin().ascii_serialization();
+    allowed_origins
+        .iter()
+        .any(|allowed| origin.eq_ignore_ascii_case(allowed))
 }
 
 /// Small bridge injected at document-start so page init scripts can send
@@ -588,10 +611,25 @@ mod win {
 
                             // Register WebMessageReceived handler for JS -> Rust IPC
                             if let Some(on_msg) = opts.on_message.clone() {
+                                let allowed_origins = opts.allowed_ipc_origins.clone();
                                 let mut token = 0i64;
                                 let h = WebMessageReceivedEventHandler::create(Box::new(
                                     move |_sender, args| {
                                         if let Some(args) = args {
+                                            if !allowed_origins.is_empty() {
+                                                let mut src_raw = PWSTR::null();
+                                                let source = if args.Source(&mut src_raw).is_ok() {
+                                                    take_pwstr(src_raw)
+                                                } else {
+                                                    String::new()
+                                                };
+                                                if !ipc_source_allowed(&source, &allowed_origins) {
+                                                    tracing::warn!(
+                                                        "native_webview: rejected IPC from untrusted source '{source}'"
+                                                    );
+                                                    return Ok(());
+                                                }
+                                            }
                                             let mut raw = PWSTR::null();
                                             if args.TryGetWebMessageAsString(&mut raw).is_ok() {
                                                 let text = take_pwstr(raw);
@@ -614,6 +652,30 @@ mod win {
                                     },
                                 ));
                                 let _ = core.add_WebMessageReceived(&h, &mut token);
+                            }
+
+                            // Default fail-safe popup blocker for elevated WebView2 windows
+                            if opts.block_unmanaged_popups {
+                                let mut token = 0i64;
+                                let h = webview2_com::NewWindowRequestedEventHandler::create(
+                                    Box::new(move |_sender, args| {
+                                        if let Some(args) = args {
+                                            let mut raw = PWSTR::null();
+                                            if args.Uri(&mut raw).is_ok() {
+                                                let uri = take_pwstr(raw);
+                                                if uri.starts_with("https://") {
+                                                    let _ =
+                                                        crate::utils::shell_open::open_external_url(
+                                                            &uri,
+                                                        );
+                                                }
+                                            }
+                                            let _ = args.SetHandled(true);
+                                        }
+                                        Ok(())
+                                    }),
+                                );
+                                let _ = core.add_NewWindowRequested(&h, &mut token);
                             }
 
                             // Register NavigationStarting handler
@@ -724,22 +786,26 @@ mod win {
                         }),
                     );
 
-                    // Support InPrivate (incognito) controller options when requested
+                    // Support InPrivate (incognito) controller options — fail CLOSED so
+                    // incognito isolation never silently degrades to a persistent disk profile.
                     let created = if opts.incognito {
-                        if let Ok(env10) = env.cast::<ICoreWebView2Environment10>() {
-                            if let Ok(ctrl_opts) = env10.CreateCoreWebView2ControllerOptions() {
-                                let _ = ctrl_opts.SetIsInPrivateModeEnabled(true);
-                                create_controller_with_options(
-                                    &env10,
-                                    hwnd_win,
-                                    &ctrl_opts,
-                                    &ctrl_handler,
-                                )
-                            } else {
-                                create_controller(&env, hwnd_win, &ctrl_handler)
-                            }
-                        } else {
-                            create_controller(&env, hwnd_win, &ctrl_handler)
+                        match env.cast::<ICoreWebView2Environment10>() {
+                            Ok(env10) => match env10.CreateCoreWebView2ControllerOptions() {
+                                Ok(ctrl_opts) => {
+                                    if let Err(e) = ctrl_opts.SetIsInPrivateModeEnabled(true) {
+                                        Err(e)
+                                    } else {
+                                        create_controller_with_options(
+                                            &env10,
+                                            hwnd_win,
+                                            &ctrl_opts,
+                                            &ctrl_handler,
+                                        )
+                                    }
+                                }
+                                Err(e) => Err(e),
+                            },
+                            Err(e) => Err(e),
                         }
                     } else {
                         create_controller(&env, hwnd_win, &ctrl_handler)
@@ -913,6 +979,20 @@ mod win {
         });
     }
 
+    pub fn count_prefix(prefix: &str) -> usize {
+        if STA_HOST.get().is_none() {
+            return 0;
+        }
+        let pref = prefix.to_string();
+        let (tx, rx) = mpsc::channel();
+        post_to_sta(move || {
+            let n = WINDOWS.with(|w| w.borrow().keys().filter(|k| k.starts_with(&pref)).count());
+            let _ = tx.send(n);
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap_or(0)
+    }
+
     pub fn close_prefix(prefix: &str) {
         if STA_HOST.get().is_none() {
             return;
@@ -988,6 +1068,11 @@ pub fn resize(_label: &str, _width: i32, _height: i32) {}
 
 #[cfg(not(target_os = "windows"))]
 pub fn close(_label: &str) {}
+
+#[cfg(not(target_os = "windows"))]
+pub fn count_prefix(_prefix: &str) -> usize {
+    0
+}
 
 #[cfg(not(target_os = "windows"))]
 pub fn close_prefix(_prefix: &str) {}

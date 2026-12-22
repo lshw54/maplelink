@@ -36,6 +36,7 @@ pub fn seed_cookies_native(label: &str, cookies: &[SeedCookie]) -> Result<(), St
                 let h_path = windows_core::HSTRING::from(path.as_str());
                 match cookie_manager.CreateCookie(&h_name, &h_value, &h_domain, &h_path) {
                     Ok(cookie) => {
+                        let _ = cookie.SetIsSecure(true);
                         let _ = cookie_manager.AddOrUpdateCookie(&cookie);
                         count += 1;
                     }
@@ -106,6 +107,7 @@ pub fn clear_and_seed_cookies_native(label: &str, cookies: &[SeedCookie]) -> Res
                 let h_path = windows_core::HSTRING::from(path.as_str());
                 match cookie_manager.CreateCookie(&h_name, &h_value, &h_domain, &h_path) {
                     Ok(cookie) => {
+                        let _ = cookie.SetIsSecure(true);
                         let _ = cookie_manager.AddOrUpdateCookie(&cookie);
                         count += 1;
                     }
@@ -145,8 +147,14 @@ pub fn register_new_window_handler(label: &str) -> Result<(), String> {
                             windows_core::imp::CoTaskMemFree(uri.as_ptr() as _);
                         }
                         if !url.is_empty() && url != "about:blank" {
-                            let h_url = windows_core::HSTRING::from(url.as_str());
-                            let _ = core_for_nav.Navigate(&h_url);
+                            if url.starts_with("https://") {
+                                let h_url = windows_core::HSTRING::from(url.as_str());
+                                let _ = core_for_nav.Navigate(&h_url);
+                            } else {
+                                tracing::warn!(
+                                    "register_new_window_handler: blocked non-HTTPS popup URL"
+                                );
+                            }
                         }
                         args.SetHandled(true)?;
                     }
@@ -170,7 +178,7 @@ pub fn register_new_window_handler(_label: &str) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 pub fn register_external_uri_handler<F>(label: &str, on_launch: F) -> Result<(), String>
 where
-    F: Fn(&str) + Send + Sync + 'static,
+    F: Fn(&str, &str) + Send + Sync + 'static,
 {
     let on_launch = Arc::new(on_launch);
     crate::services::native_webview::with_controller(label, move |controller| {
@@ -195,10 +203,22 @@ where
                         if !uri.is_null() {
                             windows_core::imp::CoTaskMemFree(uri.as_ptr() as _);
                         }
+                        let mut origin_raw = windows_core::PWSTR::null();
+                        let _ = args.InitiatingOrigin(&mut origin_raw);
+                        let origin = if !origin_raw.is_null() {
+                            let s = origin_raw.to_string().unwrap_or_default();
+                            windows_core::imp::CoTaskMemFree(origin_raw.as_ptr() as _);
+                            s
+                        } else {
+                            String::new()
+                        };
                         args.SetCancel(true)?;
                         if !url.is_empty() {
-                            tracing::info!("intercepted external-scheme launch: {url}");
-                            cb(&url);
+                            tracing::info!(
+                                origin = %origin,
+                                "intercepted external-scheme launch"
+                            );
+                            cb(&origin, &url);
                         }
                     }
                     Ok(())
@@ -217,7 +237,7 @@ where
 #[cfg(not(target_os = "windows"))]
 pub fn register_external_uri_handler<F>(_label: &str, _on_launch: F) -> Result<(), String>
 where
-    F: Fn(&str) + Send + Sync + 'static,
+    F: Fn(&str, &str) + Send + Sync + 'static,
 {
     Err("external-uri interception is only supported on Windows".to_string())
 }

@@ -279,6 +279,10 @@ pub async fn open_gash_popup(session_id: String, rt: Arc<AppRuntime>) -> Result<
         }
     });
 
+    let on_nav_gash: native_webview::NavigationHandler = Arc::new(|raw| {
+        raw == "about:blank" || raw.parse::<url::Url>().is_ok_and(|u| u.scheme() == "https")
+    });
+
     native_webview::open_window(WebviewOptions {
         label: label.to_string(),
         title: "Beanfun 儲值與購點".to_string(),
@@ -291,7 +295,9 @@ pub async fn open_gash_popup(session_id: String, rt: Arc<AppRuntime>) -> Result<
         browser_args,
         user_agent: Some(WEBVIEW_USER_AGENT.to_string()),
         init_script: Some(init_script),
+        block_unmanaged_popups: false,
         on_message: Some(on_msg),
+        on_navigation: Some(on_nav_gash),
         ..Default::default()
     })
     .map_err(|e| ErrorDto {
@@ -344,6 +350,17 @@ pub async fn open_auth_popup(
     title: String,
     rt: Arc<AppRuntime>,
 ) -> Result<(), ErrorDto> {
+    if !url
+        .parse::<url::Url>()
+        .is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some())
+    {
+        return Err(ErrorDto {
+            code: "SYS_INVALID_URL".to_string(),
+            message: format!("Invalid or non-HTTPS auth popup URL: {url}"),
+            category: ErrorCategory::Process,
+            details: None,
+        });
+    }
     let state = &rt.state;
     let ss = state.require_session(&session_id).await?;
     let label = "auth-popup";
@@ -382,6 +399,9 @@ pub async fn open_auth_popup(
             native_webview::resize("auth-popup", w.clamp(780, 1260), h.clamp(540, 880));
         }
     });
+    let on_nav_auth: native_webview::NavigationHandler = Arc::new(|raw| {
+        raw == "about:blank" || raw.parse::<url::Url>().is_ok_and(|u| u.scheme() == "https")
+    });
     native_webview::open_window(WebviewOptions {
         label: label.to_string(),
         title: title.clone(),
@@ -394,7 +414,9 @@ pub async fn open_auth_popup(
         browser_args,
         user_agent: Some(WEBVIEW_USER_AGENT.to_string()),
         init_script: Some(format!("{KEEP_LINKS_IN_WINDOW}\n{auto_fit_js}")),
+        block_unmanaged_popups: false,
         on_message: Some(on_msg),
+        on_navigation: Some(on_nav_auth),
         ..Default::default()
     })
     .map_err(|e| ErrorDto {
@@ -428,10 +450,13 @@ pub async fn open_web_popup(
     rt: Arc<AppRuntime>,
 ) -> Result<(), ErrorDto> {
     let label = "web-popup";
-    if url.parse::<url::Url>().is_err() {
+    if !url
+        .parse::<url::Url>()
+        .is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some())
+    {
         return Err(ErrorDto {
             code: "SYS_INVALID_URL".to_string(),
-            message: format!("Invalid URL: {url}"),
+            message: format!("Invalid or non-HTTPS URL: {url}"),
             category: ErrorCategory::Process,
             details: None,
         });
@@ -442,6 +467,19 @@ pub async fn open_web_popup(
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
 
+    // Isolate unauthenticated public popups in an InPrivate temp profile so
+    // they can never access another account's persisted bfWebToken cookies.
+    let temp_dir = std::env::temp_dir()
+        .join("MapleLink")
+        .join("web-popup-incognito")
+        .join(uuid::Uuid::new_v4().to_string());
+    let _ = std::fs::create_dir_all(&temp_dir);
+    let cleanup_dir = temp_dir.clone();
+
+    let on_nav: native_webview::NavigationHandler = Arc::new(|raw| {
+        raw == "about:blank" || raw.parse::<url::Url>().is_ok_and(|u| u.scheme() == "https")
+    });
+
     let browser_args = crate::services::webview_util::browser_args(&rt.state).await;
     native_webview::open_window(WebviewOptions {
         label: label.to_string(),
@@ -451,9 +489,11 @@ pub async fn open_web_popup(
         height: 600,
         resizable: true,
         visible: true,
-        user_data_folder: Some(rt.dirs.data_dir.clone()),
+        incognito: true,
+        user_data_folder: Some(temp_dir),
         browser_args,
         user_agent: Some(WEBVIEW_USER_AGENT.to_string()),
+        on_navigation: Some(on_nav),
         ..Default::default()
     })
     .map_err(|e| ErrorDto {
@@ -462,6 +502,17 @@ pub async fn open_web_popup(
         category: ErrorCategory::Process,
         details: None,
     })?;
+
+    rt.spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            if !native_webview::exists(label) {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let _ = std::fs::remove_dir_all(&cleanup_dir);
+                break;
+            }
+        }
+    });
 
     Ok(())
 }
