@@ -38,19 +38,44 @@
   --docusaurus-highlighted-code-line-bg: rgba(255, 255, 255, 0.08);
 }
 
-/* The ticker is fixed at the top; push the sticky navbar and anchors down. */
+/* The ticker is fixed at the top; push the sticky navbar, TOC and anchors down. */
 body {
   padding-top: var(--ticker-height);
 }
+/* Apply backdrop-filter on a pseudo-element rather than .navbar itself:
+   setting backdrop-filter directly on .navbar creates a containing block for
+   fixed descendants, trapping .navbar-sidebar and .navbar-sidebar__backdrop
+   inside the 60px navbar on mobile. */
 .navbar {
   top: var(--ticker-height);
+  background-color: transparent;
+}
+.navbar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-color: var(--ifm-navbar-background-color);
+  -webkit-backdrop-filter: saturate(140%) blur(10px);
   backdrop-filter: saturate(140%) blur(10px);
+  pointer-events: none;
 }
 html {
   scroll-padding-top: calc(var(--ifm-navbar-height) + var(--ticker-height) + 8px);
 }
+.navbar-sidebar__backdrop {
+  top: var(--ticker-height);
+  /* Sit above .searchIcon (z-index: 1) inside .navbar's stacking context. */
+  z-index: 2;
+}
 .navbar-sidebar {
   top: var(--ticker-height);
+  z-index: 3;
+  background-color: var(--ifm-background-color);
+}
+.theme-doc-toc-desktop {
+  top: calc(var(--ifm-navbar-height) + var(--ticker-height) + 1rem);
+  max-height: calc(100vh - (var(--ifm-navbar-height) + var(--ticker-height) + 2rem));
 }
 
 /* GitHub icon in the navbar */
