@@ -4,6 +4,7 @@
 //! custom draggable borderless titlebar, banners, page routing, and modal stack.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -139,6 +140,9 @@ pub struct MapleLinkApp {
     pub next_toast_id: u64,
     pub auto_login_attempted: bool,
     pub last_window_size: (f32, f32),
+    pub window_resize_gen: Arc<AtomicU64>,
+    pub window_resize_in_flight: Arc<AtomicBool>,
+    pub window_drift_attempts: u8,
     pub fg: gpui::ForegroundExecutor,
     pub position_restored: bool,
 }
@@ -443,6 +447,9 @@ impl MapleLinkApp {
             next_toast_id: 1,
             auto_login_attempted: false,
             last_window_size: (0.0, 0.0),
+            window_resize_gen: Arc::new(AtomicU64::new(0)),
+            window_resize_in_flight: Arc::new(AtomicBool::new(false)),
+            window_drift_attempts: 0,
             fg: cx.foreground_executor().clone(),
             position_restored,
         };
@@ -510,15 +517,29 @@ impl MapleLinkApp {
             .detach();
         }
 
-        // Re-apply DWM borderless attributes and track live physical position
-        // across drags, resizes, and focus changes (mirrors original lib.rs).
+        // Re-apply DWM borderless attributes, track live physical position, and
+        // immediately correct any external OS/DPI/restore size drift across drags,
+        // resizes, display changes, restores, and focus changes.
         cx.observe_window_bounds(window, |this, window, _| {
             crate::ui::win32_window::apply_borderless_dwm(window);
             this.capture_window_position(window);
+            this.sync_window_size(window);
         })
         .detach();
-        cx.observe_window_activation(window, |_this, window, _| {
+        cx.observe_window_activation(window, |this, window, _| {
             crate::ui::win32_window::apply_borderless_dwm(window);
+            this.sync_window_size(window);
+        })
+        .detach();
+        cx.observe_window_display(window, |this, window, _| {
+            this.sync_window_size(window);
+        })
+        .detach();
+        cx.observe_window_visibility(window, |this, visibility, window, _| {
+            if visibility == gpui::WindowVisibility::Visible {
+                crate::ui::win32_window::apply_borderless_dwm(window);
+                this.sync_window_size(window);
+            }
         })
         .detach();
 
@@ -767,7 +788,7 @@ impl MapleLinkApp {
         }
     }
 
-    pub fn sync_window_size(&mut self, window: &mut Window) {
+    pub fn desired_window_size(&self) -> (f32, f32) {
         let onboarding_active = self.onboarding_open && !self.announcement_open;
         let (mut w, mut h) = sys_cmd::page_logical_size(
             self.page_size_key(),
@@ -784,19 +805,97 @@ impl MapleLinkApp {
         let (dock_r, dock_b, ribbon_h) = self.onboarding_dock_layout();
         w += dock_r;
         h += dock_b + ribbon_h;
-        if (w - self.last_window_size.0).abs() > 0.5 || (h - self.last_window_size.1).abs() > 0.5 {
+        (w, h)
+    }
+
+    pub fn sync_window_size(&mut self, window: &mut Window) {
+        let (w, h) = self.desired_window_size();
+
+        // Never resize (or mark a resize applied) while minimized/maximized:
+        // Windows reports iconic sentinel rects (e.g. 237×39 outer, 0×0 client),
+        // and the pending target size will be applied cleanly upon restore.
+        if crate::ui::win32_window::is_window_minimized_or_maximized(window) {
+            return;
+        }
+
+        let desired_changed =
+            (w - self.last_window_size.0).abs() > 0.5 || (h - self.last_window_size.1).abs() > 0.5;
+
+        if let Some(raw_hwnd) = crate::ui::win32_window::raw_hwnd_from_window(window) {
+            let actual = crate::ui::win32_window::get_client_size_and_scale(window);
+            let drifted = actual.map(|(client_px, scale)| {
+                let target_px =
+                    crate::ui::win32_window::logical_to_physical_client_size(w, h, scale);
+                (
+                    crate::ui::win32_window::client_size_drifted(client_px, target_px),
+                    client_px,
+                    target_px,
+                    scale,
+                )
+            });
+
+            if let Some((false, _, _, _)) = drifted {
+                if desired_changed {
+                    // Cancel any superseded in-flight resize targeting an old size.
+                    self.window_resize_gen.fetch_add(1, Ordering::Relaxed);
+                    self.window_resize_in_flight.store(false, Ordering::Relaxed);
+                    self.last_window_size = (w, h);
+                }
+                if !self.window_resize_in_flight.load(Ordering::Relaxed) {
+                    self.window_drift_attempts = 0;
+                }
+                return;
+            }
+
+            let keep_on_screen = if desired_changed {
+                self.last_window_size = (w, h);
+                self.window_drift_attempts = 0;
+                self.position_restored
+            } else {
+                let Some((true, client_px, target_px, scale)) = drifted else {
+                    return;
+                };
+                if self.window_resize_in_flight.load(Ordering::Relaxed)
+                    || self.window_drift_attempts >= 2
+                {
+                    return;
+                }
+                self.window_drift_attempts += 1;
+                tracing::info!(
+                    "correcting window client size drift: actual={}x{}, expected={}x{} (logical {}x{} @ {:.2}x)",
+                    client_px.0,
+                    client_px.1,
+                    target_px.0,
+                    target_px.1,
+                    w,
+                    h,
+                    scale
+                );
+                false
+            };
+
+            let gen = self.window_resize_gen.fetch_add(1, Ordering::Relaxed) + 1;
+            self.window_resize_in_flight.store(true, Ordering::Relaxed);
+            let gen_ref = self.window_resize_gen.clone();
+            let in_flight_ref = self.window_resize_in_flight.clone();
+            self.fg
+                .spawn(async move {
+                    if gen_ref.load(Ordering::Relaxed) == gen {
+                        crate::ui::win32_window::resize_client_hwnd(raw_hwnd, w, h, keep_on_screen);
+                        if gen_ref.load(Ordering::Relaxed) == gen {
+                            in_flight_ref.store(false, Ordering::Relaxed);
+                        }
+                    }
+                })
+                .detach();
+            return;
+        }
+
+        // Non-Windows fallback via GPUI's platform window resize.
+        if desired_changed {
             self.last_window_size = (w, h);
             window.resize(size(px(w), px(h)));
             crate::ui::win32_window::apply_borderless_dwm(window);
-            if self.position_restored {
-                if let Some(raw_hwnd) = crate::ui::win32_window::raw_hwnd_from_window(window) {
-                    self.fg
-                        .spawn(async move {
-                            crate::ui::win32_window::keep_on_screen_hwnd(raw_hwnd);
-                        })
-                        .detach();
-                }
-            }
         }
     }
 
@@ -1521,10 +1620,15 @@ impl MapleLinkApp {
                     .flatten();
                 if let Some(raw_hwnd) = raw_hwnd {
                     let wh = win_handle;
-                    cx.spawn(async move |_, cx| {
+                    cx.spawn(async move |this, cx| {
                         crate::ui::win32_window::show_from_tray_hwnd(raw_hwnd);
-                        let _ = wh.update(cx, |_, window, _| {
+                        let _ = wh.update(cx, |_, window, cx| {
                             window.activate_window();
+                            if let Some(app) = this.upgrade() {
+                                app.update(cx, |app, _| {
+                                    app.sync_window_size(window);
+                                });
+                            }
                         });
                     })
                     .detach();
