@@ -153,6 +153,7 @@ pub async fn launch_game(
         let ss_clone = ss.clone();
         let initial_pid = (pid > 0).then_some(pid);
         let acct = account_id_for_track.clone();
+        let game_path_for_track = config.game_path.clone();
         rt.spawn(async move {
             // Continuously track MapleStory.exe PID.
             // Poll every 2s for up to 10 minutes. Anti-cheat may restart the
@@ -163,7 +164,7 @@ pub async fn launch_game(
             for _ in 0..300 {
                 tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
 
-                let found_pid = game_launch_service::find_process_pid_by_name("MapleStory.exe");
+                let found_pid = game_launch_service::find_running_game_pid(&game_path_for_track);
 
                 match (found_pid, current_pid) {
                     (Some(new_pid), Some(old_pid)) if new_pid != old_pid => {
@@ -277,7 +278,7 @@ pub async fn launch_game_direct(
                 details: None,
             });
         }
-        if let Some(pid) = game_launch_service::find_process_pid_by_name("MapleStory.exe") {
+        if let Some(pid) = game_launch_service::find_running_game_pid(&config.game_path) {
             return Ok(pid);
         }
     }
@@ -334,13 +335,14 @@ pub async fn launch_game_direct(
     {
         let ss_clone = ss.clone();
         let initial_pid = (pid > 0).then_some(pid);
+        let game_path_for_track = config.game_path.clone();
         rt.spawn(async move {
             let mut current_pid: Option<u32> = initial_pid;
             let mut consecutive_missing = 0u32;
 
             for _ in 0..300 {
                 tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
-                let found_pid = game_launch_service::find_process_pid_by_name("MapleStory.exe");
+                let found_pid = game_launch_service::find_running_game_pid(&game_path_for_track);
 
                 match (found_pid, current_pid) {
                     (Some(new_pid), Some(old_pid)) if new_pid != old_pid => {
@@ -439,7 +441,10 @@ pub async fn kill_game(state: &AppState) -> Result<bool, ErrorDto> {
     for ss in sessions.values() {
         let pids: Vec<u32> = ss.active_processes.read().await.keys().copied().collect();
         for pid in &pids {
-            if *pid > 0 && process_service::is_process_running(*pid) {
+            if *pid > 0
+                && !game_launch_service::is_excluded_game_pid(*pid)
+                && process_service::is_process_running(*pid)
+            {
                 let _ = process_service::terminate_process(*pid).await;
                 tracing::info!(pid, "killed tracked game process");
             }

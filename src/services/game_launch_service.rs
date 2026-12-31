@@ -267,23 +267,286 @@ fn find_and_kill_patcher(expected_path_lower: &str) -> bool {
     killed
 }
 
+/// Normalise a Windows path string for case-insensitive comparison.
+/// Strips the verbatim `\\?\` prefix, converts `/` to `\`, lowercases, and trims trailing `\`.
+fn normalize_windows_path(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    stripped
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn paths_match(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let na = normalize_windows_path(a);
+    let nb = normalize_windows_path(b);
+    !na.is_empty() && na == nb
+}
+
+/// Pure path check identifying MapleLink's own disguised `MapleStory.exe` VPN
+/// helpers (`%TEMP%\MapleLink-VPN-*\MapleStory.exe`, `%TEMP%\MapleLink-*\MapleStory.exe`,
+/// any temporary copy inside `%TEMP%`, or MapleLink itself).
+fn is_helper_image_path(
+    image_path: &std::path::Path,
+    current_exe: Option<&std::path::Path>,
+    temp_dir: Option<&std::path::Path>,
+) -> bool {
+    if let Some(cur) = current_exe {
+        if paths_match(image_path, cur) {
+            return true;
+        }
+    }
+
+    let norm = normalize_windows_path(image_path);
+
+    if let Some(tmp) = temp_dir {
+        let tmp_norm = normalize_windows_path(tmp);
+        if !tmp_norm.is_empty()
+            && norm.starts_with(&tmp_norm)
+            && norm.as_bytes().get(tmp_norm.len()) == Some(&b'\\')
+        {
+            return true;
+        }
+    }
+
+    // Fallback for 8.3 short paths or alternate TEMP directories:
+    // match `<...>\temp\maplelink-*\...` or `<...>\tmp\maplelink-*\...`.
+    if let Some(parent) = image_path.parent() {
+        let parent_name = parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if parent_name.starts_with("maplelink-") {
+            if let Some(grandparent) = parent.parent() {
+                let gp_norm = normalize_windows_path(grandparent);
+                if gp_norm.ends_with(r"\temp") || gp_norm.ends_with(r"\tmp") {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
+
+/// Whether a PE VersionInfo string (`OriginalFilename`, `ProductName`, or
+/// `InternalName`) identifies a MapleLink binary.
+fn is_maplelink_version_value(val: &str) -> bool {
+    let lower = val.trim().to_ascii_lowercase();
+    lower == "maplelink" || lower == "maplelink.exe"
+}
+
+#[cfg(target_os = "windows")]
+enum ProcessImageQuery {
+    Path(std::path::PathBuf),
+    Protected,
+    Exited,
+    Unknown,
+}
+
+#[cfg(target_os = "windows")]
+fn query_process_image_path(pid: u32) -> ProcessImageQuery {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return match GetLastError() {
+                ERROR_ACCESS_DENIED => ProcessImageQuery::Protected,
+                ERROR_INVALID_PARAMETER => ProcessImageQuery::Exited,
+                _ => ProcessImageQuery::Unknown,
+            };
+        }
+
+        let mut buf = [0u16; 1024];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size);
+        CloseHandle(handle);
+
+        if ok != 0 && size > 0 {
+            let path = OsString::from_wide(&buf[..size as usize]);
+            ProcessImageQuery::Path(std::path::PathBuf::from(path))
+        } else {
+            ProcessImageQuery::Unknown
+        }
+    }
+}
+
+/// Inspect a Windows executable's PE VersionInfo strings to detect any copy of
+/// `MapleLink.exe` that was renamed to `MapleStory.exe` (even outside `%TEMP%`
+/// or spawned by another MapleLink instance).
+#[cfg(target_os = "windows")]
+fn is_maplelink_binary(path: &std::path::Path) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    };
+
+    fn to_wide(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let wide_path = to_wide(path.as_os_str());
+    unsafe {
+        let size = GetFileVersionInfoSizeW(wide_path.as_ptr(), std::ptr::null_mut());
+        if size == 0 {
+            return false;
+        }
+        let mut buf = vec![0u8; size as usize];
+        if GetFileVersionInfoW(wide_path.as_ptr(), 0, size, buf.as_mut_ptr().cast()) == 0 {
+            return false;
+        }
+
+        let mut translations: Vec<(u16, u16)> = Vec::new();
+        let trans_sub = to_wide(OsStr::new(r"\VarFileInfo\Translation"));
+        let mut trans_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        let mut trans_len: u32 = 0;
+        if VerQueryValueW(
+            buf.as_ptr().cast(),
+            trans_sub.as_ptr(),
+            &mut trans_ptr,
+            &mut trans_len,
+        ) != 0
+            && !trans_ptr.is_null()
+            && trans_len >= 4
+        {
+            let count = (trans_len as usize) / 4;
+            let pairs = std::slice::from_raw_parts(trans_ptr as *const [u16; 2], count);
+            for &[lang, cp] in pairs {
+                translations.push((lang, cp));
+            }
+        }
+        if translations.is_empty() {
+            translations.push((0x0409, 0x04B0));
+            translations.push((0x0000, 0x04B0));
+        }
+
+        for (lang, cp) in translations {
+            for field in ["OriginalFilename", "ProductName", "InternalName"] {
+                let query = format!(r"\StringFileInfo\{lang:04x}{cp:04x}\{field}");
+                let wide_query = to_wide(OsStr::new(&query));
+                let mut val_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+                let mut val_len: u32 = 0;
+                if VerQueryValueW(
+                    buf.as_ptr().cast(),
+                    wide_query.as_ptr(),
+                    &mut val_ptr,
+                    &mut val_len,
+                ) != 0
+                    && !val_ptr.is_null()
+                    && val_len > 0
+                {
+                    let slice = std::slice::from_raw_parts(val_ptr as *const u16, val_len as usize);
+                    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+                    let text = String::from_utf16_lossy(&slice[..end]);
+                    if is_maplelink_version_value(&text) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if `pid` must NEVER be treated as a running MapleStory game
+/// client — covering MapleLink itself, registered `--vpn-proxy` / `--client-vpn`
+/// helpers, any helper inside `%TEMP%\MapleLink-*` (even across spawn/teardown
+/// races, crashes, or separate `--web-launch` processes), and any renamed copy
+/// of MapleLink detected via PE VersionInfo.
+#[cfg(target_os = "windows")]
+pub fn is_excluded_game_pid(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return true;
+    }
+    if crate::services::local_proxy::is_helper_pid(pid) {
+        return true;
+    }
+
+    match query_process_image_path(pid) {
+        ProcessImageQuery::Path(image_path) => {
+            let current_exe = std::env::current_exe()
+                .ok()
+                .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+            let temp_dir = {
+                let raw = std::env::temp_dir();
+                std::fs::canonicalize(&raw).unwrap_or(raw)
+            };
+            let canonical_image =
+                std::fs::canonicalize(&image_path).unwrap_or_else(|_| image_path.clone());
+            if is_helper_image_path(&canonical_image, current_exe.as_deref(), Some(&temp_dir))
+                || is_helper_image_path(&image_path, current_exe.as_deref(), Some(&temp_dir))
+            {
+                return true;
+            }
+            is_maplelink_binary(&image_path)
+        }
+        // Process already exited mid-scan.
+        ProcessImageQuery::Exited => true,
+        // Real MapleStory protected by anti-cheat (e.g. BlackCipher) may deny
+        // OpenProcess; never falsely exclude it.
+        ProcessImageQuery::Protected | ProcessImageQuery::Unknown => false,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_excluded_game_pid(pid: u32) -> bool {
+    pid == 0 || pid == std::process::id() || crate::services::local_proxy::is_helper_pid(pid)
+}
+
+#[cfg(target_os = "windows")]
+fn find_game_pid_by_name(name: &str, preferred_path: Option<&std::path::Path>) -> Option<u32> {
+    let name_lower = name.to_lowercase();
+    let preferred_canonical =
+        preferred_path.map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+
+    let mut fallback = None;
+    let mut exact = None;
+
+    for_each_process(|exe_name, pid| {
+        if exe_name != name_lower || is_excluded_game_pid(pid) {
+            return false;
+        }
+        if let Some(ref pref) = preferred_canonical {
+            if let ProcessImageQuery::Path(img) = query_process_image_path(pid) {
+                let img_canon = std::fs::canonicalize(&img).unwrap_or(img);
+                if paths_match(&img_canon, pref) {
+                    exact = Some(pid);
+                    return true;
+                }
+            }
+        } else {
+            exact = Some(pid);
+            return true;
+        }
+        if fallback.is_none() {
+            fallback = Some(pid);
+        }
+        false
+    });
+
+    exact.or(fallback)
+}
+
 /// Find a running process by executable name and return its PID.
 ///
 /// Enumerates processes in-process (no console popups). Returns the first
-/// matching PID, or `None` if not found.
+/// matching non-helper PID, or `None` if not found.
 #[cfg(target_os = "windows")]
 pub fn find_process_pid_by_name(name: &str) -> Option<u32> {
-    let name_lower = name.to_lowercase();
-    let mut found = None;
-    for_each_process(|exe_name, pid| {
-        if exe_name == name_lower && !crate::services::local_proxy::is_helper_pid(pid) {
-            found = Some(pid);
-            true
-        } else {
-            false
-        }
-    });
-    found
+    find_game_pid_by_name(name, None)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -294,22 +557,33 @@ pub fn find_process_pid_by_name(_name: &str) -> Option<u32> {
 /// Find a running MapleStory process PID by checking the configured executable
 /// filename (if any) and falling back to `MapleStory.exe`.
 ///
-/// Automatically excludes MapleLink's own `--vpn-proxy` helper process.
+/// Automatically excludes MapleLink itself and MapleLink's disguised
+/// `MapleStory.exe` VPN/accelerator helpers (`--vpn-proxy` / `--client-vpn`).
 pub fn find_running_game_pid(configured_game_path: &str) -> Option<u32> {
     let trimmed = configured_game_path.trim();
-    if !trimmed.is_empty() {
-        if let Some(name) = std::path::Path::new(trimmed)
-            .file_name()
-            .and_then(|n| n.to_str())
-        {
+    let configured_path = (!trimmed.is_empty()).then(|| std::path::Path::new(trimmed));
+    if let Some(path) = configured_path {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
             if !name.is_empty() && !name.eq_ignore_ascii_case("MapleStory.exe") {
+                #[cfg(target_os = "windows")]
+                if let Some(pid) = find_game_pid_by_name(name, Some(path)) {
+                    return Some(pid);
+                }
+                #[cfg(not(target_os = "windows"))]
                 if let Some(pid) = find_process_pid_by_name(name) {
                     return Some(pid);
                 }
             }
         }
     }
-    find_process_pid_by_name("MapleStory.exe")
+    #[cfg(target_os = "windows")]
+    {
+        find_game_pid_by_name("MapleStory.exe", configured_path)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        find_process_pid_by_name("MapleStory.exe")
+    }
 }
 
 /// Auto-close MapleStory's "Play" startup window (StartUpDlgClass).
@@ -406,4 +680,109 @@ pub async fn launch_with_lr(
         path: launch_cmd.executable.clone(),
         reason: format!("MapleLE launch task failed: {e}"),
     })?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn excludes_vpn_proxy_and_client_vpn_helper_paths() {
+        let cur = Path::new(r"C:\Apps\MapleLink\MapleLink.exe");
+        let tmp = Path::new(r"C:\Users\william\AppData\Local\Temp");
+
+        assert!(is_helper_image_path(
+            Path::new(r"C:\Users\william\AppData\Local\Temp\MapleLink-VPN-a1b2c3\MapleStory.exe"),
+            Some(cur),
+            Some(tmp),
+        ));
+        assert!(is_helper_image_path(
+            Path::new(
+                r"C:\Users\william\AppData\Local\Temp\MapleLink-VPN-Client-xyz\MapleStory.exe"
+            ),
+            Some(cur),
+            Some(tmp),
+        ));
+        assert!(is_helper_image_path(
+            Path::new(r"C:\Users\william\AppData\Local\Temp\MapleLink-legacy\MapleStory.exe"),
+            Some(cur),
+            Some(tmp),
+        ));
+        // Verbatim \\?\ path prefix
+        assert!(is_helper_image_path(
+            Path::new(r"\\?\C:\Users\william\AppData\Local\Temp\MapleLink-VPN-abc\MapleStory.exe"),
+            Some(cur),
+            Some(tmp),
+        ));
+        // 8.3 short-path mismatch against long temp_dir
+        assert!(is_helper_image_path(
+            Path::new(r"C:\Users\WILLIA~1\AppData\Local\Temp\MapleLink-VPN-abc\MapleStory.exe"),
+            Some(cur),
+            Some(tmp),
+        ));
+        // Renamed MapleLink itself
+        assert!(is_helper_image_path(
+            Path::new(r"c:/apps/maplelink/maplelink.exe"),
+            Some(cur),
+            Some(tmp),
+        ));
+    }
+
+    #[test]
+    fn does_not_exclude_real_game_install_paths() {
+        let cur = Path::new(r"C:\Apps\MapleLink\MapleLink.exe");
+        let tmp = Path::new(r"C:\Users\william\AppData\Local\Temp");
+
+        assert!(!is_helper_image_path(
+            Path::new(r"C:\Nexon\MapleStory\MapleStory.exe"),
+            Some(cur),
+            Some(tmp),
+        ));
+        assert!(!is_helper_image_path(
+            Path::new(r"D:\Games\MapleStory\MapleStory.exe"),
+            Some(cur),
+            Some(tmp),
+        ));
+        // Prefix boundary: `TempGames` is NOT inside `Temp`.
+        assert!(!is_helper_image_path(
+            Path::new(r"C:\Users\william\AppData\Local\TempGames\MapleStory.exe"),
+            Some(cur),
+            Some(tmp),
+        ));
+    }
+
+    #[test]
+    fn detects_maplelink_version_info_strings() {
+        assert!(is_maplelink_version_value("maplelink"));
+        assert!(is_maplelink_version_value("MapleLink"));
+        assert!(is_maplelink_version_value("maplelink.exe"));
+        assert!(is_maplelink_version_value("  MapleLink.EXE  "));
+        assert!(!is_maplelink_version_value("MapleStory"));
+        assert!(!is_maplelink_version_value("MapleStory.exe"));
+        assert!(!is_maplelink_version_value(""));
+    }
+
+    #[test]
+    fn paths_match_handles_case_slashes_and_verbatim_prefix() {
+        assert!(paths_match(
+            Path::new(r"\\?\C:\Games\MapleStory\MapleStory.exe"),
+            Path::new("c:/games/maplestory/maplestory.exe"),
+        ));
+        assert!(!paths_match(
+            Path::new(r"C:\Games\MapleStory\MapleStory.exe"),
+            Path::new(r"D:\Games\MapleStory\MapleStory.exe"),
+        ));
+    }
+
+    #[test]
+    fn excludes_zero_self_and_registered_helper_pid() {
+        assert!(is_excluded_game_pid(0));
+        assert!(is_excluded_game_pid(std::process::id()));
+
+        let fake_pid = u32::MAX - 42;
+        crate::services::local_proxy::register_helper_pid(fake_pid);
+        assert!(is_excluded_game_pid(fake_pid));
+        crate::services::local_proxy::unregister_helper_pid(fake_pid);
+    }
 }

@@ -60,6 +60,7 @@ enum ProxyKind {
         _stdin: tokio::process::ChildStdin,
         alive: std::sync::Arc<AtomicBool>,
         stop_tx: Option<tokio::sync::oneshot::Sender<()>>,
+        watcher: Option<tokio::task::JoinHandle<()>>,
     },
     InProcess {
         task: tokio::task::JoinHandle<()>,
@@ -213,24 +214,42 @@ async fn spawn_helper_proxy() -> std::io::Result<RunningProxy> {
         .ok_or_else(|| std::io::Error::other("missing helper stdout"))?;
 
     let mut lines = tokio::io::BufReader::new(stdout).lines();
-    let line = tokio::time::timeout(std::time::Duration::from_secs(6), lines.next_line())
-        .await
-        .map_err(|_| std::io::Error::other("timed out waiting for MapleStory.exe proxy port"))??
-        .ok_or_else(|| std::io::Error::other("MapleStory.exe proxy exited before binding"))?;
+    let port_res: std::io::Result<u16> = async {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(6), lines.next_line())
+            .await
+            .map_err(|_| std::io::Error::other("timed out waiting for MapleStory.exe proxy port"))??
+            .ok_or_else(|| std::io::Error::other("MapleStory.exe proxy exited before binding"))?;
+        line.trim()
+            .parse()
+            .map_err(|_| std::io::Error::other(format!("invalid helper proxy port: {line}")))
+    }
+    .await;
 
-    let port: u16 = line
-        .trim()
-        .parse()
-        .map_err(|_| std::io::Error::other(format!("invalid helper proxy port: {line}")))?;
+    let port = match port_res {
+        Ok(p) => p,
+        Err(e) => {
+            drop(stdin);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            if pid != 0 && !crate::services::process_service::is_process_running(pid) {
+                unregister_helper_pid(pid);
+            }
+            return Err(e);
+        }
+    };
 
     let alive = std::sync::Arc::new(AtomicBool::new(true));
     let alive_watch = alive.clone();
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-    tokio::spawn(async move {
+    let watcher = tokio::spawn(async move {
         tokio::select! {
             _ = stop_rx => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
+                alive_watch.store(false, Ordering::Release);
+                if pid != 0 {
+                    unregister_helper_pid(pid);
+                }
             }
             status = child.wait() => {
                 alive_watch.store(false, Ordering::Release);
@@ -258,6 +277,7 @@ async fn spawn_helper_proxy() -> std::io::Result<RunningProxy> {
             _stdin: stdin,
             alive,
             stop_tx: Some(stop_tx),
+            watcher: Some(watcher),
         },
     })
 }
@@ -406,6 +426,7 @@ async fn cleanup_running(running: RunningProxy) {
             _stdin,
             alive,
             mut stop_tx,
+            mut watcher,
             _work,
         } => {
             alive.store(false, Ordering::Release);
@@ -413,9 +434,13 @@ async fn cleanup_running(running: RunningProxy) {
             if let Some(tx) = stop_tx.take() {
                 let _ = tx.send(());
             }
-            // Give the helper process a brief moment to exit before cleaning tempdir.
-            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-            if pid != 0 {
+            // Wait for the helper process to exit before unregistering its PID
+            // and removing the temp dir, preventing a teardown race where
+            // game-running checks could observe an exiting MapleStory.exe helper.
+            if let Some(handle) = watcher.take() {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+            }
+            if pid != 0 && !crate::services::process_service::is_process_running(pid) {
                 unregister_helper_pid(pid);
             }
             drop(_work);

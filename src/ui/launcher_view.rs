@@ -197,7 +197,10 @@ impl MapleLinkApp {
             return true;
         }
         if let Some(pid) = self.game_pid {
-            if pid > 0 && crate::services::process_service::is_process_running(pid) {
+            if pid > 0
+                && !crate::services::game_launch_service::is_excluded_game_pid(pid)
+                && crate::services::process_service::is_process_running(pid)
+            {
                 self.game_running = true;
                 return true;
             }
