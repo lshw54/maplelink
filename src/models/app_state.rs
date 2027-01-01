@@ -105,7 +105,7 @@ impl AppState {
             let mut dead_pids = Vec::new();
 
             for pid in pids {
-                if pid == 0 {
+                if pid == 0 || crate::services::game_launch_service::is_excluded_game_pid(pid) {
                     dead_pids.push(pid);
                     continue;
                 }

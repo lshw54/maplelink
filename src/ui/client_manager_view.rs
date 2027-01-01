@@ -210,6 +210,7 @@ pub struct ClientManagerView {
     auto_check: bool,
     auto_check_ran: bool,
     concurrency: usize,
+    concurrency_menu_open: bool,
     launch_after_update: bool,
     search_input: Entity<TextInput>,
     search_query: String,
@@ -276,7 +277,7 @@ impl ClientManagerView {
         );
         let concurrency = client_cmd::pref_get("client.concurrency", &rt)
             .and_then(|s| s.parse::<usize>().ok())
-            .filter(|n| (1..=8).contains(n))
+            .filter(|n| [1, 2, 4, 6, 8].contains(n))
             .unwrap_or(6);
         let launch_after_update = matches!(
             client_cmd::pref_get("client.launch_after_update", &rt).as_deref(),
@@ -340,6 +341,7 @@ impl ClientManagerView {
             auto_check,
             auto_check_ran: false,
             concurrency,
+            concurrency_menu_open: false,
             launch_after_update,
             search_input,
             search_query: String::new(),
@@ -1378,8 +1380,9 @@ impl Render for ClientManagerView {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.manifest_menu_open {
+                    if this.manifest_menu_open || this.concurrency_menu_open {
                         this.manifest_menu_open = false;
+                        this.concurrency_menu_open = false;
                         cx.notify();
                     }
                 }),
@@ -2689,6 +2692,7 @@ impl ClientManagerView {
                                                 if !(this.busy || this.manifest_loading) {
                                                     this.manifest_menu_open =
                                                         !this.manifest_menu_open;
+                                                    this.concurrency_menu_open = false;
                                                     cx.notify();
                                                 }
                                             }))
@@ -3822,36 +3826,194 @@ impl ClientManagerView {
                                                     cx.notify();
                                                 })),
                                             )
+                                            // Compact concurrency dropdown (`size="sm"`, opens upward from footer)
                                             .child(
-                                                widgets::row_button(
-                                                    "cm-conc",
-                                                    format!(
-                                                        "{}: {}",
-                                                        t(lang, "client.concurrency"),
-                                                        self.concurrency
+                                                div()
+                                                    .flex()
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .gap(px(5.0))
+                                                    .child(
+                                                        div()
+                                                            .whitespace_nowrap()
+                                                            .text_size(px(11.0))
+                                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                            .text_color(p.text_dim)
+                                                            .child(t(lang, "client.concurrency")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .relative()
+                                                            .child(
+                                                                div()
+                                                                    .id("cm-conc-dropdown")
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap(px(5.0))
+                                                                    .h(px(22.0))
+                                                                    .px(px(8.0))
+                                                                    .rounded(px(5.0))
+                                                                    .bg(p.surface)
+                                                                    .border_1()
+                                                                    .border_color(
+                                                                        if self.concurrency_menu_open
+                                                                            && !self.busy
+                                                                        {
+                                                                            p.accent
+                                                                        } else {
+                                                                            p.tb_border
+                                                                        },
+                                                                    )
+                                                                    .text_size(px(11.0))
+                                                                    .font_weight(
+                                                                        gpui::FontWeight::MEDIUM,
+                                                                    )
+                                                                    .text_color(p.text_dim)
+                                                                    .when(!self.busy, |d| {
+                                                                        d.cursor_pointer().hover(
+                                                                            |s| {
+                                                                                s.bg(
+                                                                                    p.surface_hover,
+                                                                                )
+                                                                                .text_color(p.text)
+                                                                            },
+                                                                        )
+                                                                    })
+                                                                    .when(self.busy, |d| {
+                                                                        d.opacity(0.5)
+                                                                    })
+                                                                    .on_mouse_down(
+                                                                        gpui::MouseButton::Left,
+                                                                        |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                        },
+                                                                    )
+                                                                    .on_click(cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            if !this.busy {
+                                                                                this.concurrency_menu_open =
+                                                                                    !this.concurrency_menu_open;
+                                                                                this.manifest_menu_open =
+                                                                                    false;
+                                                                                cx.notify();
+                                                                            }
+                                                                        },
+                                                                    ))
+                                                                    .child(
+                                                                        self.concurrency
+                                                                            .to_string(),
+                                                                    )
+                                                                    .child(
+                                                                        icons::icon(
+                                                                            "chevron-down",
+                                                                            9.0,
+                                                                        )
+                                                                        .text_color(p.text_faint),
+                                                                    ),
+                                                            )
+                                                            .when(
+                                                                self.concurrency_menu_open
+                                                                    && !self.busy,
+                                                                |d| {
+                                                                    d.child(
+                                                                        gpui::deferred(
+                                                                            div()
+                                                                                .absolute()
+                                                                                .bottom(px(26.0))
+                                                                                .left_0()
+                                                                                .min_w(px(72.0))
+                                                                                .py(px(3.0))
+                                                                                .rounded(px(7.0))
+                                                                                .bg(p.tb_card)
+                                                                                .border_1()
+                                                                                .border_color(
+                                                                                    p.tb_border,
+                                                                                )
+                                                                                .shadow_lg()
+                                                                                .on_mouse_down(
+                                                                                    gpui::MouseButton::Left,
+                                                                                    |_, _, cx| {
+                                                                                        cx.stop_propagation();
+                                                                                    },
+                                                                                )
+                                                                                .children(
+                                                                                    [1usize, 2, 4, 6, 8]
+                                                                                        .into_iter()
+                                                                                        .map(|n| {
+                                                                                            let active =
+                                                                                                self.concurrency
+                                                                                                    == n;
+                                                                                            div()
+                                                                                                .id(
+                                                                                                    SharedString::from(
+                                                                                                        format!(
+                                                                                                            "cm-conc-opt-{n}"
+                                                                                                        ),
+                                                                                                    ),
+                                                                                                )
+                                                                                                .flex()
+                                                                                                .items_center()
+                                                                                                .justify_between()
+                                                                                                .gap(px(8.0))
+                                                                                                .px(px(9.0))
+                                                                                                .py(px(5.0))
+                                                                                                .text_size(px(11.0))
+                                                                                                .font_weight(
+                                                                                                    if active {
+                                                                                                        gpui::FontWeight::SEMIBOLD
+                                                                                                    } else {
+                                                                                                        gpui::FontWeight::NORMAL
+                                                                                                    },
+                                                                                                )
+                                                                                                .text_color(
+                                                                                                    if active {
+                                                                                                        p.accent
+                                                                                                    } else {
+                                                                                                        p.text_dim
+                                                                                                    },
+                                                                                                )
+                                                                                                .cursor_pointer()
+                                                                                                .hover(|s| {
+                                                                                                    s.bg(
+                                                                                                        p.surface_hover,
+                                                                                                    )
+                                                                                                    .text_color(
+                                                                                                        p.text,
+                                                                                                    )
+                                                                                                })
+                                                                                                .on_click(cx.listener(
+                                                                                                    move |this, _, _, cx| {
+                                                                                                        this.concurrency_menu_open =
+                                                                                                            false;
+                                                                                                        if this.concurrency != n {
+                                                                                                            this.concurrency = n;
+                                                                                                            let _ = client_cmd::pref_set(
+                                                                                                                "client.concurrency",
+                                                                                                                &n.to_string(),
+                                                                                                                &this.rt,
+                                                                                                            );
+                                                                                                        }
+                                                                                                        cx.notify();
+                                                                                                    },
+                                                                                                ))
+                                                                                                .child(n.to_string())
+                                                                                                .when(active, |d| {
+                                                                                                    d.child(
+                                                                                                        icons::icon(
+                                                                                                            "check",
+                                                                                                            10.0,
+                                                                                                        )
+                                                                                                        .text_color(p.accent),
+                                                                                                    )
+                                                                                                })
+                                                                                        }),
+                                                                                ),
+                                                                        )
+                                                                        .with_priority(20),
+                                                                    )
+                                                                },
+                                                            ),
                                                     ),
-                                                    false,
-                                                    self.busy,
-                                                    p,
-                                                )
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    if this.busy {
-                                                        return;
-                                                    }
-                                                    this.concurrency = match this.concurrency {
-                                                        1 => 2,
-                                                        2 => 4,
-                                                        4 => 6,
-                                                        6 => 8,
-                                                        _ => 1,
-                                                    };
-                                                    let _ = client_cmd::pref_set(
-                                                        "client.concurrency",
-                                                        &this.concurrency.to_string(),
-                                                        &this.rt,
-                                                    );
-                                                    cx.notify();
-                                                })),
                                             ),
                                     ),
                             )
