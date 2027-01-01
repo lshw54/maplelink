@@ -249,7 +249,7 @@ async fn measure_speed(client: &reqwest::Client, url: &str) -> Option<u64> {
     .await;
 
     let secs = started.elapsed().as_secs_f64();
-    (got > 0 && secs > 0.0).then(|| (got as f64 / secs) as u64)
+    (got > 0 && secs > 0.0).then_some((got as f64 / secs) as u64)
 }
 
 /// Pick the fastest way to fetch `url`, by racing the candidates against each
